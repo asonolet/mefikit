@@ -1,0 +1,84 @@
+name: Spack
+
+on:
+  push:
+    branches: ["master", "dev"]
+    paths:
+      - "packaging/spack_repo/**"
+      - "spack-repo-index.yaml"
+      - "crates/mefikit-ffi/**"
+      - "crates/mefikit/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/spack.yml"
+  pull_request:
+    branches: ["master", "dev"]
+    paths:
+      - "packaging/spack_repo/**"
+      - "spack-repo-index.yaml"
+      - "crates/mefikit-ffi/**"
+      - "crates/mefikit/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/spack.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: mefikit-ffi Spack package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and consume mefikit-ffi through Spack
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SPACK_ROOT="$RUNNER_TEMP/spack"
+          git clone --depth 1 --branch v1.2.2 \
+            https://github.com/spack/spack.git "$SPACK_ROOT"
+
+          export SPACK_USER_CONFIG_PATH="$RUNNER_TEMP/spack-config"
+          export SPACK_USER_CACHE_PATH="$RUNNER_TEMP/spack-cache"
+          mkdir -p "$SPACK_USER_CONFIG_PATH" "$SPACK_USER_CACHE_PATH"
+
+          source "$SPACK_ROOT/share/spack/setup-env.sh"
+
+          spack repo add "$GITHUB_WORKSPACE/packaging/spack_repo/mefikit"
+          spack compiler find
+          spack external find rust
+          spack audit packages mefikit-ffi
+
+          ENV_DIR="$RUNNER_TEMP/mefikit-spack-env"
+          spack env create -d "$ENV_DIR"
+          spack -e "$ENV_DIR" develop \
+            --path "$GITHUB_WORKSPACE" mefikit-ffi@2026.11.28
+          spack -e "$ENV_DIR" add mefikit-ffi@2026.11.28
+          spack -e "$ENV_DIR" install -y
+
+          PREFIX=$(spack -e "$ENV_DIR" location -i mefikit-ffi@2026.11.28)
+
+          CONSUMER="$RUNNER_TEMP/mefikit-consumer"
+          mkdir -p "$CONSUMER"
+          cat > "$CONSUMER/CMakeLists.txt" <<CMAKE
+          cmake_minimum_required(VERSION 3.20)
+          project(mefikit_consumer LANGUAGES CXX)
+
+          find_package(mefikit CONFIG REQUIRED)
+          add_executable(consumer
+            "$GITHUB_WORKSPACE/crates/mefikit-ffi/examples/tests/test_transfers.cpp")
+          target_link_libraries(consumer PRIVATE mefikit::mefikit)
+          CMAKE
+
+          cmake -S "$CONSUMER" -B "$CONSUMER/build" \
+            -Dmefikit_DIR="$PREFIX/lib/cmake/mefikit" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$CONSUMER/build" -j 2
+          "$CONSUMER/build/consumer"
