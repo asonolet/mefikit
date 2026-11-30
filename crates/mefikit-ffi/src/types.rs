@@ -53,6 +53,7 @@ mirrored_enum! {
         QUAD8 => QUAD8,
         QUAD9 => QUAD9,
         PGON => PGON,
+        QPOLY => QPOLY,
         TET4 => TET4,
         TET10 => TET10,
         HEX8 => HEX8,

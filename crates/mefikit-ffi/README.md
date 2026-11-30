@@ -23,13 +23,15 @@ auto tgt = mefikit::UMesh::from_coords(tgt_coords, tgt_n_nodes, 2);
 tgt->add_regular_block(mefikit::ElementType::QUAD4, tgt_conn, tgt_n_cells);
 
 auto transfer = mefikit::Transfer::prepare_conservative_p0(*src, *tgt, 0.0);
-transfer->apply_update(*src, "T", *tgt, "T_target",
-                       mefikit::FieldNature::Intensive);
+mefikit::apply_update(*transfer, *src, "T", *tgt, "T_target",
+                      mefikit::FieldNature::Intensive);
 std::vector<double> result =
     mefikit::field_values(*tgt, "T_target", mefikit::ElementType::QUAD4);
 ```
 
-The other methods use the same `Transfer` type:
+`mefikit::apply_update` rejects using the same mesh as source and target (which
+would alias the Rust references) with `std::invalid_argument`. The other
+methods use the same `Transfer` type:
 
 ```cpp
 auto cpw = mefikit::Transfer::prepare_constant_piecewise(*src, *tgt, 0.0);
@@ -39,7 +41,9 @@ auto mls = mefikit::Transfer::prepare_moving_least_squares(
 ```
 
 `exponent` is only used by the `InverseDistance` and `CompactSupport`
-weightings. All fallible calls throw `rust::Error`.
+weightings. All fallible calls throw `rust::Error`; the only exception is the
+source/target alias check in `mefikit::apply_update`, which throws
+`std::invalid_argument`.
 
 ## Build and test
 

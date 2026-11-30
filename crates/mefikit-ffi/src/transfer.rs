@@ -85,7 +85,11 @@ impl Transfer {
     }
 
     /// Applies the prepared operator to one source field.
-    pub fn apply_update(
+    ///
+    /// This is the raw bridge entry point and requires `src` and `tgt` to be
+    /// distinct objects. C++ callers should use the checked `mefikit::apply_update`
+    /// wrapper instead.
+    pub fn apply_update_unchecked(
         &self,
         src: &UMesh,
         field_name: &str,
@@ -93,6 +97,12 @@ impl Transfer {
         tgt_field_name: &str,
         nature: FieldNature,
     ) -> Result<(), Error> {
+        if std::ptr::eq(src, tgt) {
+            return Err(Error::InvalidArgument(
+                "source and target meshes must be distinct".to_owned(),
+            ));
+        }
+
         let src_dim = src
             .mesh
             .topological_dimension()

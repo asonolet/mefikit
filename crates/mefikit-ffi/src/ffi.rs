@@ -112,6 +112,7 @@ pub mod bridge {
         QUAD8,
         QUAD9,
         PGON,
+        QPOLY,
         TET4,
         TET10,
         HEX8,
@@ -244,7 +245,11 @@ pub mod bridge {
         ///
         /// Target cells not covered by the source keep the `default_value`
         /// passed to the `prepare_*` method.
-        fn apply_update(
+        ///
+        /// This is the raw bridge entry point: it must only be called with two
+        /// distinct meshes. C++ callers should use `mefikit::apply_update` from
+        /// the umbrella header, which enforces that precondition.
+        fn apply_update_unchecked(
             self: &Transfer,
             src: &UMesh,
             field_name: &str,

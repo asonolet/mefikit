@@ -1,3 +1,4 @@
+# The Version field is filled in by the Spack recipe at install time.
 prefix=${pcfiledir}/../..
 exec_prefix=${prefix}
 libdir=${prefix}/lib
@@ -5,6 +6,6 @@ includedir=${prefix}/include
 
 Name: mefikit-ffi
 Description: C++ bindings for the mefikit mesh library
-Version: 0.7.1
+Version: @VERSION@
 Libs: -L${libdir} -lmefikit_cxx_glue -lmefikit_ffi
 Cflags: -I${includedir}

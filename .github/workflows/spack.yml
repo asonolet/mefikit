@@ -59,11 +59,11 @@ jobs:
           ENV_DIR="$RUNNER_TEMP/mefikit-spack-env"
           spack env create -d "$ENV_DIR"
           spack -e "$ENV_DIR" develop \
-            --path "$GITHUB_WORKSPACE" mefikit-ffi@2026.11.28
-          spack -e "$ENV_DIR" add mefikit-ffi@2026.11.28
+            --path "$GITHUB_WORKSPACE" mefikit-ffi@2026.11.30
+          spack -e "$ENV_DIR" add mefikit-ffi@2026.11.30
           spack -e "$ENV_DIR" install -y
 
-          PREFIX=$(spack -e "$ENV_DIR" location -i mefikit-ffi@2026.11.28)
+          PREFIX=$(spack -e "$ENV_DIR" location -i mefikit-ffi@2026.11.30)
 
           CONSUMER="$RUNNER_TEMP/mefikit-consumer"
           mkdir -p "$CONSUMER"
@@ -82,3 +82,19 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build "$CONSUMER/build" -j 2
           "$CONSUMER/build/consumer"
+
+          # The develop install above exercises the working tree. Also install
+          # the pinned spec so the recipe's pinned source cannot silently rot.
+          PINNED_ENV="$RUNNER_TEMP/mefikit-spack-pinned"
+          spack env create -d "$PINNED_ENV"
+          spack -e "$PINNED_ENV" add mefikit-ffi@2026.11.30
+          spack -e "$PINNED_ENV" install -y
+
+          PINNED_PREFIX=$(spack -e "$PINNED_ENV" location -i mefikit-ffi@2026.11.30)
+          test -f "$PINNED_PREFIX/include/mefikit/mefikit.hpp"
+          test -f "$PINNED_PREFIX/lib/libmefikit_cxx_glue.a"
+          test -f "$PINNED_PREFIX/lib/cmake/mefikit/mefikitConfig.cmake"
+          PINNED_VERSION=$(PKG_CONFIG_PATH="$PINNED_PREFIX/lib/pkgconfig" \
+            pkg-config --modversion mefikit-ffi)
+          test -n "$PINNED_VERSION"
+          test "$PINNED_VERSION" != "@VERSION@"

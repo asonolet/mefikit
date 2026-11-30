@@ -50,7 +50,7 @@ void check_close(double actual, double expected, const char *what) {
 
 void check_uniform_transfer(const char *name, mefikit::Transfer &transfer,
                             mefikit::UMesh &src, mefikit::UMesh &tgt) {
-  transfer.apply_update(src, "T", tgt, "T_target",
+  mefikit::apply_update(transfer, src, "T", tgt, "T_target",
                         mefikit::FieldNature::Intensive);
   const std::vector<double> result =
       mefikit::field_values(tgt, "T_target", mefikit::ElementType::QUAD4);
@@ -143,6 +143,23 @@ int main() {
     }
     check_close(poly_values[0], 42.0, "PGON field value");
 
+    // QPOLY uses the same poly-block API.
+    const std::vector<double> qpoly_coords = {
+        0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
+        0.5, 0.0, 1.0, 0.5, 0.5, 1.0, 0.0, 0.5,
+    };
+    const std::vector<std::size_t> qpoly = {0, 1, 2, 3, 4, 5, 6, 7};
+    const std::vector<std::size_t> qpoly_offsets = {8};
+    auto quadratic = mefikit::UMesh::from_coords(qpoly_coords, 8, 2);
+    quadratic->add_poly_block(mefikit::ElementType::QPOLY, qpoly, qpoly_offsets);
+    quadratic->set_field("Q", mefikit::ElementType::QPOLY, 1, {11.0});
+    const std::vector<double> qpoly_values =
+        mefikit::field_values(*quadratic, "Q", mefikit::ElementType::QPOLY);
+    if (qpoly_values.size() != 1) {
+      throw std::runtime_error("unexpected QPOLY field length");
+    }
+    check_close(qpoly_values[0], 11.0, "QPOLY field value");
+
     // A field spanning several element types is staged until the last block
     // arrives, then committed to the mesh.
     const std::vector<double> mixed_coords = {
@@ -163,6 +180,20 @@ int main() {
     check_close(mixed_quad[0], 10.0, "mixed QUAD4 value");
     check_close(mixed_tri[0], 20.0, "mixed TRI3 value 0");
     check_close(mixed_tri[1], 30.0, "mixed TRI3 value 1");
+
+    // The checked wrapper rejects aliasing the source as the target.
+    auto self_transfer =
+        mefikit::Transfer::prepare_conservative_p0(*src, *src, 0.0);
+    bool alias_rejected = false;
+    try {
+      mefikit::apply_update(*self_transfer, *src, "T", *src, "T_alias",
+                            mefikit::FieldNature::Intensive);
+    } catch (const std::invalid_argument &) {
+      alias_rejected = true;
+    }
+    if (!alias_rejected) {
+      throw std::runtime_error("source/target aliasing should be rejected");
+    }
 
     std::cout << "C++ transfer wrappers: OK\n";
     return 0;

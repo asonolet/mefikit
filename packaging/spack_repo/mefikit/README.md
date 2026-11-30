@@ -8,10 +8,11 @@ Add the repository and install a pinned build:
 
 ```console
 spack repo add /path/to/mefikit/packaging/spack_repo/mefikit
-spack install mefikit-ffi@2026.11.28
+spack install mefikit-ffi@2026.11.30
 ```
 
-`mefikit-ffi@develop` follows the `ast/cxx_minimal` branch.
+`mefikit-ffi@develop` follows the `dev` branch. The `2026.11.30` version is a
+temporary snapshot until the first release tag is available.
 
 ## Consume from CMake
 

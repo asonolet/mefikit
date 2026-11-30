@@ -81,11 +81,15 @@ fn stage(from: PathBuf, to: PathBuf, what: &str) {
 
 fn public_cxxbridge_dir() -> PathBuf {
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set by cargo"));
-    // OUT_DIR = <target>/<profile>/build/<pkg>-<hash>/out
+    // Cargo has used both of these layouts:
+    //   <target>/<profile>/build/<pkg>-<hash>/out
+    //   <target>/<profile>/build/<pkg>/<hash>/out
+    // The ancestor named `build` is the cargo build directory in both cases.
     let profile_dir = out_dir
         .ancestors()
-        .nth(3)
-        .expect("OUT_DIR has at least four components");
+        .find(|path| path.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .expect("OUT_DIR is below cargo's build directory");
     profile_dir.join("cxxbridge")
 }
 

@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: 2026 mefikit contributors
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 
+import json
+import os
+
 from spack.package import *
 from spack_repo.builtin.build_systems.generic import Package
 
@@ -12,21 +15,43 @@ class MefikitFfi(Package):
     git = "https://github.com/asonolet/mefikit.git"
 
     maintainers("asonolet")
-    license("MIT")
+    license("MIT OR Apache-2.0")
 
-    # The C++ bindings currently live on this branch. Replace with a release
-    # tag once the branch is merged and released.
+    # The C++ bindings are not in a release yet. Replace this pin with the
+    # release tag once the branch is merged and released.
     version(
-        "2026.11.28",
-        commit="72614c321dfa8629436e1e8fe680818212117ff2",
+        "2026.11.30",
+        commit="be4739118a616acf1856778f6072e75adcd4325c",
     )
-    version("develop", branch="ast/cxx_minimal")
+    version("develop", branch="dev")
 
     depends_on("c", type="build")
     depends_on("cxx", type="build")
     depends_on("rust@1.90:", type="build")
 
     conflicts("platform=windows", msg="mefikit-ffi currently supports Linux and macOS")
+
+    def _cxxbridge_dir(self, release):
+        """Locate the staged cxx header/glue tree.
+
+        Newer Cargo versions changed the build-script directory layout, and a
+        pinned source may predate the matching build.rs fix. Accept both known
+        layouts, then fall back to searching for the umbrella header.
+        """
+        candidates = (
+            join_path(release, "cxxbridge"),
+            join_path(release, "build", "cxxbridge"),
+        )
+        for candidate in candidates:
+            if os.path.isdir(join_path(candidate, "include")) and os.path.isdir(
+                join_path(candidate, "src")
+            ):
+                return candidate
+
+        headers = find(release, "mefikit.hpp", recursive=True)
+        if headers:
+            return os.path.dirname(os.path.dirname(os.path.dirname(headers[0])))
+        raise InstallError(f"cannot find the staged cxx bridge under {release}")
 
     def install(self, spec, prefix):
         cargo = which("cargo", required=True)
@@ -35,10 +60,25 @@ class MefikitFfi(Package):
 
         source = self.stage.source_path
         release = join_path(source, "target", "release")
-        bridge = join_path(release, "cxxbridge")
 
         with working_dir(source):
             cargo("build", "--release", "--locked", "-p", "mefikit-ffi")
+            metadata = json.loads(
+                cargo(
+                    "metadata",
+                    "--no-deps",
+                    "--format-version",
+                    "1",
+                    output=str,
+                )
+            )
+
+        crate_version = next(
+            package["version"]
+            for package in metadata["packages"]
+            if package["name"] == "mefikit-ffi"
+        )
+        bridge = self._cxxbridge_dir(release)
 
         mkdirp(prefix.lib, prefix.include)
 
@@ -79,4 +119,6 @@ class MefikitFfi(Package):
 
         pkgconfig_dir = join_path(prefix.lib, "pkgconfig")
         mkdirp(pkgconfig_dir)
-        install(join_path(self.package_dir, "mefikit-ffi.pc"), pkgconfig_dir)
+        pc_file = join_path(pkgconfig_dir, "mefikit-ffi.pc")
+        install(join_path(self.package_dir, "mefikit-ffi.pc"), pc_file)
+        filter_file("@VERSION@", crate_version, pc_file)

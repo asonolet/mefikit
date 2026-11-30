@@ -1,8 +1,9 @@
 [package]
 name = "mefikit-ffi"
-version = "0.6.2"
+version = "0.7.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+publish = false
 readme = "README.md"
 repository = "https://github.com/asonolet/mefikit"
 description = "Minimal C++ bindings for mefikit, generated with cxx."
