@@ -4,15 +4,19 @@ This repository contains the Spack recipe for the mefikit C++ bindings.
 
 ## Use
 
-Add the repository and install a pinned build:
+Add the repository and install a build:
 
 ```console
 spack repo add /path/to/mefikit/packaging/spack_repo/mefikit
-spack install mefikit-ffi@2026.11.30
+spack install mefikit-ffi@develop   # follows the dev branch
+spack install mefikit-ffi@0.8.0     # example of a tagged release
 ```
 
-`mefikit-ffi@develop` follows the `dev` branch. The `2026.11.30` version is a
-temporary snapshot until the first release tag is available.
+Pinned versions are mefikit release tags: the recipe's managed block maps
+`version("X.Y.Z", tag="vX.Y.Z")`. `update_release_pin.py` keeps it in sync with
+the release PR, and the Spack workflow rejects a release PR that lacks the
+matching pin. `2026.11.30` is a temporary pre-release snapshot (a commit pin)
+until the first release tag contains the C++ bindings.
 
 ## Consume from CMake
 

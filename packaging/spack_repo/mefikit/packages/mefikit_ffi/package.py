@@ -17,12 +17,15 @@ class MefikitFfi(Package):
     maintainers("asonolet")
     license("MIT OR Apache-2.0")
 
-    # The C++ bindings are not in a release yet. Replace this pin with the
-    # release tag once the branch is merged and released.
+    # Pinned versions are release tags. `update_release_pin.py` rewrites this
+    # block while preparing a release PR and drops the pre-release snapshot.
+    # BEGIN release pins
+    # Pre-release snapshot until the first release tag contains the bindings.
     version(
         "2026.11.30",
         commit="9bf3865f5bb86c10d1d36d6e3ca26f71a1c67ae6",
     )
+    # END release pins
     version("develop", branch="dev")
 
     depends_on("c", type="build")

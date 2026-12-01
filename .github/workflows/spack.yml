@@ -3,6 +3,7 @@ name: Spack
 on:
   push:
     branches: ["master", "dev"]
+    tags: ["v*"]
     paths:
       - "packaging/spack_repo/**"
       - "spack-repo-index.yaml"
@@ -36,8 +37,31 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Check the release pin on release PRs
+        if: startsWith(github.head_ref, 'release-plz-')
+        shell: bash
+        run: |
+          python3 packaging/spack_repo/mefikit/update_release_pin.py \
+            --check --from-cargo
+
+      - name: Resolve the pinned version
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=$(python3 \
+            packaging/spack_repo/mefikit/update_release_pin.py --print-pin)
+          read -r kind version ref <<< "$pin"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - name: Build and consume mefikit-ffi through Spack
         shell: bash
+        env:
+          MEFIKIT_SPACK_VERSION: ${{ steps.pin.outputs.version }}
+          MEFIKIT_SPACK_KIND: ${{ steps.pin.outputs.kind }}
+          MEFIKIT_SPACK_REF: ${{ steps.pin.outputs.ref }}
         run: |
           set -euo pipefail
 
@@ -59,12 +83,11 @@ jobs:
 
           ENV_DIR="$RUNNER_TEMP/mefikit-spack-env"
           spack env create -d "$ENV_DIR"
-          spack -e "$ENV_DIR" develop \
-            --path "$GITHUB_WORKSPACE" mefikit-ffi@2026.11.30
-          spack -e "$ENV_DIR" add mefikit-ffi@2026.11.30
+          spack -e "$ENV_DIR" develop --path "$GITHUB_WORKSPACE" mefikit-ffi@develop
+          spack -e "$ENV_DIR" add mefikit-ffi@develop
           spack -e "$ENV_DIR" install -y
 
-          PREFIX=$(spack -e "$ENV_DIR" location -i mefikit-ffi@2026.11.30)
+          PREFIX=$(spack -e "$ENV_DIR" location -i mefikit-ffi@develop)
 
           CONSUMER="$RUNNER_TEMP/mefikit-consumer"
           mkdir -p "$CONSUMER"
@@ -90,16 +113,32 @@ jobs:
 
           # The develop install above exercises the working tree. Also install
           # the pinned spec so the recipe's pinned source cannot silently rot.
-          PINNED_ENV="$RUNNER_TEMP/mefikit-spack-pinned"
-          spack env create -d "$PINNED_ENV"
-          spack -e "$PINNED_ENV" add mefikit-ffi@2026.11.30
-          spack -e "$PINNED_ENV" install -y
+          # A release PR adds the pin before release-plz creates the tag, so
+          # skip the pinned build until that tag exists. Tag pushes run this
+          # workflow again with the tag checked out.
+          TAG_STATUS=0
+          if [ "$MEFIKIT_SPACK_KIND" = "tag" ]; then
+            git ls-remote --exit-code --tags origin \
+              "refs/tags/$MEFIKIT_SPACK_REF" >/dev/null 2>&1 || TAG_STATUS=$?
+          fi
+          if [ "$TAG_STATUS" -eq 2 ]; then
+            echo "tag $MEFIKIT_SPACK_REF is not published yet; skipping pin"
+          elif [ "$TAG_STATUS" -ne 0 ]; then
+            echo "cannot query tags from origin (git ls-remote exit $TAG_STATUS)"
+            exit "$TAG_STATUS"
+          else
+            PINNED_ENV="$RUNNER_TEMP/mefikit-spack-pinned"
+            spack env create -d "$PINNED_ENV"
+            spack -e "$PINNED_ENV" add "mefikit-ffi@$MEFIKIT_SPACK_VERSION"
+            spack -e "$PINNED_ENV" install -y
 
-          PINNED_PREFIX=$(spack -e "$PINNED_ENV" location -i mefikit-ffi@2026.11.30)
-          test -f "$PINNED_PREFIX/include/mefikit/mefikit.hpp"
-          test -f "$PINNED_PREFIX/lib/libmefikit_cxx_glue.a"
-          test -f "$PINNED_PREFIX/lib/cmake/mefikit/mefikitConfig.cmake"
-          PINNED_VERSION=$(PKG_CONFIG_PATH="$PINNED_PREFIX/lib/pkgconfig" \
-            pkg-config --modversion mefikit-ffi)
-          test -n "$PINNED_VERSION"
-          test "$PINNED_VERSION" != "@VERSION@"
+            PINNED_PREFIX=$(spack -e "$PINNED_ENV" \
+              location -i "mefikit-ffi@$MEFIKIT_SPACK_VERSION")
+            test -f "$PINNED_PREFIX/include/mefikit/mefikit.hpp"
+            test -f "$PINNED_PREFIX/lib/libmefikit_cxx_glue.a"
+            test -f "$PINNED_PREFIX/lib/cmake/mefikit/mefikitConfig.cmake"
+            PINNED_VERSION=$(PKG_CONFIG_PATH="$PINNED_PREFIX/lib/pkgconfig" \
+              pkg-config --modversion mefikit-ffi)
+            test -n "$PINNED_VERSION"
+            test "$PINNED_VERSION" != "@VERSION@"
+          fi

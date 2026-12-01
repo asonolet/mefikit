@@ -299,9 +299,13 @@ standard release-plz workflow on GitHub:
    versions in `crates/*/Cargo.toml`, updates `Cargo.lock` and appends the
    generated changes to `CHANGELOG.md`. Review it (you can polish the
    changelog or the version) and merge it.
-3. `release-plz` then releases that version: `cargo publish` to crates.io, a
+3. Before merging the release PR, pin the matching Spack release tag:
+   `python3 packaging/spack_repo/mefikit/update_release_pin.py --from-cargo`
+   and commit the change to the PR. The Spack workflow rejects release PRs
+   without the matching pin.
+4. `release-plz` then releases that version: `cargo publish` to crates.io, a
    `vX.Y.Z` git tag and a GitHub Release with the changelog.
-4. The tag triggers the `Maturin-CI` workflow, which builds wheels for all
+5. The tag triggers the `Maturin-CI` workflow, which builds wheels for all
    platforms and publishes them to PyPI.
 
 The version bump follows the commit types: `fix:` bumps the patch version,
