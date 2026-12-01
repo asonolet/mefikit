@@ -33,6 +33,12 @@ fn map_io_err(err: mf::MefikitIOError) -> PyErr {
     }
 }
 
+/// `(ids, values)` pair returned by `UMesh.node_field`.
+type PyNodeField<'py> = (
+    Bound<'py, np::PyArray1<usize>>,
+    Bound<'py, np::PyArrayDyn<f64>>,
+);
+
 #[pyclass(str)]
 #[pyo3(name = "UMesh")]
 #[derive(PartialEq)]
@@ -228,6 +234,62 @@ impl PyUMesh {
             .map(|(et, f)| (str_to_etype(et), f.as_array().to_shared()))
             .collect();
         self.inner.update_field(name, FieldArcD::new(field));
+    }
+
+    /// Node ids of the optional node-support block, or None.
+    fn field_node_ids<'py>(&self, py: Python<'py>) -> Option<Bound<'py, np::PyArray1<usize>>> {
+        self.inner
+            .field_node_ids()
+            .map(|ids| np::PyArray1::from_array(py, &ids))
+    }
+
+    /// Create or replace the node-support block from ascending unique node ids.
+    fn set_field_nodes(&mut self, ids: Vec<usize>) -> PyResult<()> {
+        self.inner
+            .set_field_nodes(ids)
+            .map_err(pyo3::exceptions::PyValueError::new_err)
+    }
+
+    /// Remove the node-support block and all node fields.
+    fn remove_field_nodes(&mut self) {
+        self.inner.remove_field_nodes();
+    }
+
+    /// Names of the fields carried by the node support.
+    fn node_field_names(&self) -> Vec<String> {
+        self.inner.node_field_names()
+    }
+
+    /// Node field as (ids, values), or None when it does not exist.
+    fn node_field<'py>(&self, py: Python<'py>, name: &str) -> Option<PyNodeField<'py>> {
+        self.inner.node_field(name).map(|field| {
+            (
+                np::PyArray1::from_array(py, &field.ids),
+                np::PyArrayDyn::from_array(py, &field.values),
+            )
+        })
+    }
+
+    /// Set a node field on the existing node support.
+    fn set_node_field(
+        &mut self,
+        name: &str,
+        values: np::PyReadonlyArray<'_, f64, nd::IxDyn>,
+    ) -> PyResult<()> {
+        self.inner
+            .set_node_field(name, values.as_array().to_shared().into_dyn())
+            .map_err(pyo3::exceptions::PyValueError::new_err)
+    }
+
+    /// Remove a node field, returning its values when it existed.
+    fn remove_node_field<'py>(
+        &mut self,
+        py: Python<'py>,
+        name: &str,
+    ) -> Option<Bound<'py, np::PyArrayDyn<f64>>> {
+        self.inner
+            .remove_node_field(name)
+            .map(|values| np::PyArrayDyn::from_array(py, &values))
     }
 
     #[staticmethod]

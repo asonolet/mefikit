@@ -1,7 +1,10 @@
-use crate::mesh::{ElementLike, IndirectIndexOwned, UMesh, UMeshView};
+use crate::mesh::{
+    Connectivity, ElementBlock, ElementLike, ElementType, IndirectIndexOwned, UMesh, UMeshView,
+};
 
 use itertools::Itertools;
 use rustc_hash::FxHashMap;
+use std::collections::BTreeSet;
 
 fn sorted_indices_for<const T: usize>(points: &[[f64; T]]) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..points.len()).collect();
@@ -235,6 +238,51 @@ pub fn merge_nodes(mesh: &mut UMesh, eps: f64) {
                 *n = dups[grp][0];
             }
         }
+    }
+
+    // Node support ids follow the merged geometry. Duplicate support entries
+    // collapse onto the first node of their group; the corresponding field rows
+    // are kept in order (keep-first policy).
+    if let Some(block) = mesh.field_nodes() {
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut entries: Vec<(usize, usize)> = Vec::new();
+        for (row, &node) in block.connectivity.iter().flatten().enumerate() {
+            let merged =
+                find_group(&node, &sorted_nodes, &sorted_grps).map_or(node, |group| dups[group][0]);
+            if seen.insert(merged) {
+                entries.push((merged, row));
+            }
+        }
+        entries.sort_by_key(|(node, _)| *node);
+        let new_ids: Vec<usize> = entries.iter().map(|(node, _)| *node).collect();
+        let kept_rows: Vec<usize> = entries.iter().map(|(_, row)| *row).collect();
+        let fields = block
+            .fields
+            .iter()
+            .map(|(name, field)| {
+                (
+                    name.clone(),
+                    field
+                        .select(ndarray::Axis(0), kept_rows.as_slice())
+                        .into_shared(),
+                )
+            })
+            .collect();
+        let families = block
+            .families()
+            .select(ndarray::Axis(0), kept_rows.as_slice())
+            .to_owned()
+            .into_shared();
+        let n = new_ids.len();
+        let connectivity = ndarray::Array2::from_shape_vec((n, 1), new_ids)
+            .expect("one node id per support entry");
+        mesh.set_field_nodes_block(ElementBlock::new_with_metadata(
+            ElementType::VERTEX,
+            Connectivity::new_regular(connectivity.into_shared()),
+            families,
+            fields,
+            block.arc_groups().clone(),
+        ));
     }
 }
 

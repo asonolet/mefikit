@@ -367,13 +367,17 @@ fn resolve_steps(
 
 fn mesh_field_names(mesh: &UMesh) -> BTreeSet<(String, Dimension)> {
     let mut names = BTreeSet::new();
+    let base_name = |name: &String| {
+        crate::tools::timeseries::FieldKey::parse(name).map_or_else(|| name.clone(), |key| key.base)
+    };
     for (element_type, block) in mesh.blocks() {
         for name in block.fields.keys() {
-            let name = match crate::tools::timeseries::FieldKey::parse(name) {
-                Some(key) => key.base,
-                None => name.clone(),
-            };
-            names.insert((name, element_type.dimension()));
+            names.insert((base_name(name), element_type.dimension()));
+        }
+    }
+    if let Some(block) = mesh.field_nodes() {
+        for name in block.fields.keys() {
+            names.insert((base_name(name), Dimension::D0));
         }
     }
     names
@@ -431,59 +435,66 @@ fn inspect_file(file: &File) -> Result<MedFileStructure, MefikitIOError> {
         );
     }
 
-    let cha = match file.group("CHA") {
-        Ok(group) => group,
-        Err(_) => return Ok(structure),
-    };
+    let roots: Vec<Group> = ["CHA", "DDA"]
+        .iter()
+        .filter_map(|name| file.group(name).ok())
+        .collect();
 
-    for field_name in cha.member_names().unwrap_or_default() {
-        let field_grp = cha.group(&field_name)?;
-        let mesh_name = read_group_attr(&field_grp, "MAI")
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let components = med_io::read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
+    for root in roots {
+        for field_name in root.member_names().unwrap_or_default() {
+            let field_grp = root.group(&field_name)?;
+            let mesh_name = read_group_attr(&field_grp, "MAI")
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let components =
+                med_io::read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
 
-        let mut steps = Vec::new();
-        for step_name in field_grp.member_names().unwrap_or_default() {
-            let Ok(step_grp) = field_grp.group(&step_name) else {
-                continue;
+            let mut steps = Vec::new();
+            for step_name in field_grp.member_names().unwrap_or_default() {
+                let Ok(step_grp) = field_grp.group(&step_name) else {
+                    continue;
+                };
+                let iteration = med_io::read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
+                let order = med_io::read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
+                let time = med_io::read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
+                steps.push((iteration, order, time));
+            }
+            steps.sort_by_key(|(iteration, order, _)| (*iteration, *order));
+            let steps: Vec<MedStepInfo> = steps
+                .into_iter()
+                .enumerate()
+                .map(|(index, (iteration, order, time))| MedStepInfo {
+                    index,
+                    iteration,
+                    order,
+                    time,
+                })
+                .collect();
+
+            let dimension = if med_io::field_has_node_support(&field_grp) {
+                Some(Dimension::D0)
+            } else {
+                field_dimension(&field_grp)
             };
-            let iteration = med_io::read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
-            let order = med_io::read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
-            let time = med_io::read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
-            steps.push((iteration, order, time));
-        }
-        steps.sort_by_key(|(iteration, order, _)| (*iteration, *order));
-        let steps: Vec<MedStepInfo> = steps
-            .into_iter()
-            .enumerate()
-            .map(|(index, (iteration, order, time))| MedStepInfo {
-                index,
-                iteration,
-                order,
-                time,
-            })
-            .collect();
-
-        let dimension = field_dimension(&field_grp);
-        if structure
-            .fields
-            .insert(
-                field_name.clone(),
-                MedFieldInfo {
-                    name: field_name,
-                    mesh_name,
-                    dimension,
-                    components,
-                    steps,
-                },
-            )
-            .is_some()
-        {
-            return Err(MefikitIOError::MalformedFile(
-                "duplicate field name in MED file".into(),
-            ));
+            if structure
+                .fields
+                .insert(
+                    field_name.clone(),
+                    MedFieldInfo {
+                        name: field_name,
+                        mesh_name,
+                        dimension,
+                        components,
+                        steps,
+                    },
+                )
+                .is_some()
+            {
+                return Err(MefikitIOError::MalformedFile(
+                    "duplicate field name in MED file".into(),
+                ));
+            }
         }
     }
 

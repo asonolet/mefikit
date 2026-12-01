@@ -12,6 +12,54 @@ use std::{
 
 use crate::mesh::{Dimension, ElementIds, ElementType};
 
+/// A node field: support ids together with one value row per support id.
+///
+/// `values[i]` corresponds to `ids[i]`, not to coordinate row `i`. Use
+/// [`NodeFieldView::to_coordinate_order`] to scatter the values onto the
+/// coordinate table.
+#[derive(Clone, Debug)]
+pub struct NodeFieldView<'a> {
+    /// Mesh node ids carrying the values, in the field's support order.
+    pub ids: nd::ArrayView1<'a, usize>,
+    /// Values shaped `(n_field_nodes, ...)`.
+    pub values: nd::ArrayViewD<'a, f64>,
+}
+
+impl NodeFieldView<'_> {
+    /// Returns the field values scattered into coordinate order.
+    ///
+    /// Coordinates that are not part of the support receive `NaN`, which keeps
+    /// a partial support explicit instead of silently filling it with zeros.
+    /// Returns an error when the support references a node outside
+    /// `0..n_nodes` or when the value axis does not match the support length.
+    pub fn to_coordinate_order(&self, n_nodes: usize) -> Result<nd::ArrayD<f64>, String> {
+        if self.values.ndim() == 0 {
+            return Err("a node field must have a support axis".to_string());
+        }
+        if self.values.shape()[0] != self.ids.len() {
+            return Err(format!(
+                "node field has {} support ids but {} value rows",
+                self.ids.len(),
+                self.values.shape()[0]
+            ));
+        }
+        if let Some(&id) = self.ids.iter().find(|&&id| id >= n_nodes) {
+            return Err(format!(
+                "node field references node {id}, but the mesh has {n_nodes} nodes"
+            ));
+        }
+        let mut shape = self.values.shape().to_vec();
+        shape[0] = n_nodes;
+        let mut result = nd::ArrayD::from_elem(nd::IxDyn(&shape), f64::NAN);
+        for (support_index, &node) in self.ids.iter().enumerate() {
+            result
+                .index_axis_mut(Axis(0), node)
+                .assign(&self.values.index_axis(Axis(0), support_index));
+        }
+        Ok(result)
+    }
+}
+
 /// A generic field container mapping element types to data arrays.
 ///
 /// Fields store per-element data (e.g., temperature, displacement) organized

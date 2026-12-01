@@ -396,6 +396,15 @@ fn aggregate_with_family_mode(
     if meshes.is_empty() {
         return Err("aggregate requires at least one mesh.".to_string());
     }
+    if let Some((index, _)) = meshes
+        .iter()
+        .enumerate()
+        .find(|(_, mesh)| mesh.field_nodes().is_some())
+    {
+        return Err(format!(
+            "aggregate does not support node supports; mesh {index} carries one"
+        ));
+    }
     let space_dim = meshes[0].coords().ncols();
     for (i, m) in meshes.iter().enumerate() {
         if m.coords().ncols() != space_dim {
@@ -729,6 +738,9 @@ pub fn from_mesh(
 pub fn duplicate(mesh: &UMeshView, step: &Transform, n: usize) -> Result<UMesh, String> {
     if n == 0 {
         return Err("duplicate requires at least one copy (n >= 1).".to_string());
+    }
+    if mesh.field_nodes().is_some() {
+        return Err("duplicate does not support node supports".to_string());
     }
     let mut current = Transform::identity();
     let mut copies: Vec<UMesh> = Vec::with_capacity(n);

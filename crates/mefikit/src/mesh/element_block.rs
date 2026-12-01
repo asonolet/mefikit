@@ -201,11 +201,6 @@ where
         &self.groups
     }
 
-    /// Set the groups on this block view.
-    pub(crate) fn set_groups(&mut self, groups: ArcGroups) {
-        self.groups = groups;
-    }
-
     /// Get all element indices belonging to a group (local to this block).
     /// Scans all elements and returns those whose family ID is in the group's set.
     pub fn group_elements_local(&self, group: &str) -> Vec<usize> {

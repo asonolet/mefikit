@@ -522,6 +522,38 @@ pub mod bridge {
             element_type: ElementType,
         ) -> Result<&'a [f64]>;
 
+        /// Whether the mesh carries a node-support block.
+        fn has_field_nodes(self: &UMesh) -> bool;
+
+        /// Node ids of the node support, in support order; empty if absent.
+        fn field_node_ids(self: &UMesh) -> Vec<usize>;
+
+        /// Creates or replaces the node support from ascending unique node ids.
+        fn set_field_nodes(self: &mut UMesh, ids: &CxxVector<usize>) -> Result<()>;
+
+        /// Removes the node support and all its fields.
+        fn remove_field_nodes(self: &mut UMesh);
+
+        /// Names of the fields carried by the node support, sorted.
+        fn node_field_names(self: &UMesh) -> Vec<String>;
+
+        /// Shape of node field `name`, where `n_elements` is the support size.
+        fn node_field_info(self: &UMesh, name: &str) -> Result<FieldInfo>;
+
+        /// Sets a node field from `n_support * n_components` row-major values.
+        fn set_node_field(
+            self: &mut UMesh,
+            name: &str,
+            n_components: usize,
+            values: &CxxVector<f64>,
+        ) -> Result<()>;
+
+        /// Copies the row-major values of node field `name`.
+        fn node_field_values(self: &UMesh, name: &str) -> Result<Vec<f64>>;
+
+        /// Removes node field `name`, returning its row-major values.
+        fn remove_node_field(self: &mut UMesh, name: &str) -> Vec<f64>;
+
         /// Number of nodes in the mesh.
         fn n_nodes(self: &UMesh) -> usize;
 

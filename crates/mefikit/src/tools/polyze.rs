@@ -32,9 +32,12 @@ pub fn polyze(mesh: &UMeshView) -> UMesh {
         new_mesh.add_element(poly_et, &poly_conn, None);
     }
 
+    if let Some(block) = mesh.clone_field_nodes() {
+        new_mesh.set_field_nodes_block(block);
+    }
+
     new_mesh
 }
-
 /// Converts poly elements back to their regular equivalents.
 ///
 /// - PLINE cannot be converted (ambiguous).
@@ -51,6 +54,10 @@ pub fn unpolyze(mesh: &UMeshView) -> Result<UMesh, String> {
     for elem in mesh.elements() {
         let (et, conn) = elem.from_poly()?;
         new_mesh.add_element(et, &conn, None);
+    }
+
+    if let Some(block) = mesh.clone_field_nodes() {
+        new_mesh.set_field_nodes_block(block);
     }
 
     Ok(new_mesh)
@@ -70,6 +77,10 @@ pub fn polyze_dim(mesh: &UMeshView, dim: Dimension) -> UMesh {
         } else {
             new_mesh.add_element(elem.element_type, elem.connectivity, None);
         }
+    }
+
+    if let Some(block) = mesh.clone_field_nodes() {
+        new_mesh.set_field_nodes_block(block);
     }
 
     new_mesh

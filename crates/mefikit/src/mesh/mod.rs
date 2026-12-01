@@ -21,7 +21,7 @@ pub use element_ids::ElementIds;
 pub use element_ids_set::ElementIdsSet;
 pub use fields::{
     FieldArc, FieldArcD, FieldBase, FieldCow, FieldCowD, FieldOwned, FieldOwnedD, FieldView,
-    FieldViewD,
+    FieldViewD, NodeFieldView,
 };
 pub use indirect_index::{
     IndirectIndexIntoIter, IndirectIndexIter, IndirectIndexIterMut, IndirectIndexOwned,

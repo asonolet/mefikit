@@ -1,4 +1,4 @@
-use crate::mesh::{ElementLike, FieldBase, FieldView};
+use crate::mesh::{ElementLike, FieldBase, FieldView, NodeFieldView};
 
 use super::dimension::Dimension;
 use super::element::{Element, ElementId, ElementMut, ElementType, Regularity};
@@ -33,6 +33,13 @@ where
 {
     pub(crate) coords: nd::ArrayBase<N, nd::Ix2>,
     pub(crate) element_blocks: BTreeMap<ElementType, ElementBlockBase<C, F, G>>,
+    /// Optional node support carrying `ON_NODES` fields.
+    ///
+    /// This is a `VERTEX` block with one cell per field node. It is deliberately
+    /// kept outside `element_blocks`, so it is not a geometric element and does
+    /// not affect element iteration, topological dimension or MED cell output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) field_nodes: Option<ElementBlockBase<C, F, G>>,
 }
 
 /// An owned unstructured mesh with reference-counted data.
@@ -50,6 +57,30 @@ pub type UMeshView<'a> = UMeshBase<
     nd::ViewRepr<&'a f64>,
     nd::ViewRepr<&'a usize>,
 >;
+
+/// Deep-copies a borrowed block into an owned one, keeping metadata.
+pub(crate) fn clone_block(block: &ElementBlockView<'_>) -> ElementBlock {
+    let connectivity = match &block.connectivity {
+        super::connectivity::ConnectivityView::Regular(regular) => {
+            Connectivity::Regular(regular.to_shared())
+        }
+        super::connectivity::ConnectivityView::Poly(poly) => {
+            Connectivity::new_poly(poly.data.to_shared(), poly.offsets.to_shared())
+        }
+    };
+    let fields = block
+        .fields
+        .iter()
+        .map(|(name, field)| (name.clone(), field.to_owned().into_shared()))
+        .collect();
+    ElementBlock::new_with_metadata(
+        block.cell_type,
+        connectivity,
+        block.families().to_owned().into_shared(),
+        fields,
+        block.arc_groups().clone(),
+    )
+}
 
 impl<N, C, F, G> UMeshBase<N, C, F, G>
 where
@@ -69,24 +100,9 @@ where
     > {
         let mut view = UMeshView::new(self.coords.view());
         for (&et, block) in self.element_blocks.iter() {
-            match &block.connectivity {
-                ConnectivityBase::Regular(arr) => {
-                    view.add_regular_block(et, arr.view(), block.families())
-                }
-                ConnectivityBase::Poly(conn) => {
-                    view.add_poly_block(et, conn.data.view(), conn.offsets.view(), block.families())
-                }
-            };
-            view.element_blocks.get_mut(&et).unwrap().fields = block
-                .fields
-                .iter()
-                .map(|(k, v)| (k.clone(), v.view()))
-                .collect();
-            view.element_blocks
-                .get_mut(&et)
-                .unwrap()
-                .set_groups(block.arc_groups().clone());
+            view.element_blocks.insert(et, block.view());
         }
+        view.field_nodes = self.field_nodes.as_ref().map(ElementBlockBase::view);
         view
     }
 
@@ -285,12 +301,158 @@ where
         used_nodes
     }
 
+    // ==================== Node support ====================
+
+    /// Returns the optional node-support block.
+    ///
+    /// The block is a `VERTEX` block with one cell per field node. It is not a
+    /// geometric element and does not appear in [`Self::blocks`].
+    pub fn field_nodes(&self) -> Option<&ElementBlockBase<C, F, G>> {
+        self.field_nodes.as_ref()
+    }
+
+    /// Returns a mutable reference to the node-support block, when present.
+    ///
+    /// Mutating the block directly bypasses the support and field-shape checks;
+    /// call [`Self::validate_field_nodes`] afterwards.
+    pub fn field_nodes_mut(&mut self) -> Option<&mut ElementBlockBase<C, F, G>> {
+        self.field_nodes.as_mut()
+    }
+
+    /// Returns the node ids of the node-support block, in support order.
+    pub fn field_node_ids(&self) -> Option<nd::ArrayView1<'_, usize>> {
+        let block = self.field_nodes.as_ref()?;
+        match &block.connectivity {
+            ConnectivityBase::Regular(connectivity) if connectivity.ncols() == 1 => {
+                Some(connectivity.column(0))
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the names of the fields carried by the node-support block.
+    pub fn node_field_names(&self) -> Vec<String> {
+        self.field_nodes
+            .as_ref()
+            .map(|block| block.fields.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Returns a node field together with its support ids.
+    ///
+    /// `values[i]` corresponds to `ids[i]`, not to `coords[i]`.
+    pub fn node_field<'a>(&'a self, name: &str) -> Option<NodeFieldView<'a>> {
+        let block = self.field_nodes.as_ref()?;
+        let values = block.fields.get(name)?.view();
+        let ids = self.field_node_ids()?;
+        Some(NodeFieldView { ids, values })
+    }
+
+    /// Checks the node-support block against its invariants and the mesh geometry.
+    ///
+    /// The support must be a regular `VERTEX` connectivity with one unique,
+    /// ascending node id per cell. Every node of the highest-dimensional
+    /// geometric elements must belong to the support. Fields must have one value
+    /// row per support node.
+    pub fn validate_field_nodes(&self) -> Result<(), String> {
+        let Some(block) = self.field_nodes.as_ref() else {
+            return Ok(());
+        };
+        if block.cell_type != ElementType::VERTEX {
+            return Err(format!(
+                "the node-support block must be VERTEX, got {:?}.",
+                block.cell_type
+            ));
+        }
+        let ConnectivityBase::Regular(connectivity) = &block.connectivity else {
+            return Err("the node-support connectivity must be regular.".to_string());
+        };
+        if connectivity.ncols() != 1 {
+            return Err(format!(
+                "the node-support connectivity must have one node per cell, got {}.",
+                connectivity.ncols()
+            ));
+        }
+        if block.families().len() != block.len() {
+            return Err(format!(
+                "the node-support block has {} cells but {} family entries.",
+                block.len(),
+                block.families().len()
+            ));
+        }
+        let mut previous = None;
+        for (index, &node) in connectivity.column(0).iter().enumerate() {
+            if node >= self.coords.nrows() {
+                return Err(format!(
+                    "Node support entry {index} references node {node}, but the mesh has {} \
+                     nodes.",
+                    self.coords.nrows()
+                ));
+            }
+            match previous {
+                Some(previous) if node <= previous => {
+                    return Err(format!(
+                        "Node support ids must be unique and sorted ascending; entry {index} is \
+                         {node} after {previous}."
+                    ));
+                }
+                _ => previous = Some(node),
+            }
+        }
+        for (name, field) in &block.fields {
+            if field.ndim() == 0 || field.shape()[0] != block.len() {
+                return Err(format!(
+                    "Node field '{name}' has shape {:?} for {} support nodes.",
+                    field.shape(),
+                    block.len()
+                ));
+            }
+        }
+
+        if let Some((dimension, nodes)) = self.top_dimension_nodes() {
+            let support: BTreeSet<usize> = connectivity.column(0).iter().copied().collect();
+            if let Some(&node) = nodes.iter().find(|node| !support.contains(node)) {
+                return Err(format!(
+                    "Node support does not cover node {node} of the highest-dimensional \
+                     ({dimension:?}) geometric elements."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the set of nodes referenced by the highest-dimensional geometric
+    /// blocks, or `None` when the mesh has no geometric block.
+    fn top_dimension_nodes(&self) -> Option<(Dimension, BTreeSet<usize>)> {
+        let dimension = self
+            .element_blocks
+            .keys()
+            .map(ElementType::dimension)
+            .max()?;
+        let mut nodes = BTreeSet::new();
+        for block in self
+            .element_blocks
+            .values()
+            .filter(|block| block.cell_type.dimension() == dimension)
+        {
+            for cell in block.connectivity.iter() {
+                nodes.extend(cell.iter().copied().filter(|&node| node != usize::MAX));
+            }
+        }
+        Some((dimension, nodes))
+    }
+
     /// Returns a new mesh with only the coordinates referenced by elements.
     ///
     /// Connectivity is renumbered onto the compact coordinate indices. Fields, groups and
     /// families are carried over unchanged.
     pub fn remove_unused_coords(&self) -> UMesh {
-        let used_nodes = self.used_nodes();
+        let mut used_nodes = self.used_nodes();
+        if let Some(ids) = self.field_node_ids() {
+            used_nodes.extend(ids.iter().copied());
+            used_nodes.sort_unstable();
+            used_nodes.dedup();
+        }
         let coords = self
             .coords
             .select(nd::Axis(0), used_nodes.as_slice())
@@ -326,6 +488,23 @@ where
             result.insert_block(ElementBlock::new_with_metadata(
                 et,
                 connectivity,
+                block.families().to_owned().into_shared(),
+                fields,
+                block.arc_groups().clone(),
+            ));
+        }
+        if let Some(block) = &self.field_nodes {
+            let ConnectivityBase::Regular(connectivity) = &block.connectivity else {
+                unreachable!("field_nodes connectivity is validated before compaction");
+            };
+            let fields = block
+                .fields
+                .iter()
+                .map(|(name, field)| (name.clone(), field.to_owned().into_shared()))
+                .collect();
+            result.field_nodes = Some(ElementBlock::new_with_metadata(
+                ElementType::VERTEX,
+                Connectivity::new_regular(connectivity.mapv(remap).into_shared()),
                 block.families().to_owned().into_shared(),
                 fields,
                 block.arc_groups().clone(),
@@ -522,7 +701,13 @@ impl<'a> UMeshView<'a> {
         Self {
             coords,
             element_blocks: BTreeMap::new(),
+            field_nodes: None,
         }
+    }
+
+    /// Returns an owned copy of the node-support block, if present.
+    pub(crate) fn clone_field_nodes(&self) -> Option<ElementBlock> {
+        self.field_nodes.as_ref().map(clone_block)
     }
 
     /// Converts this view into an owned mesh.
@@ -568,6 +753,11 @@ impl<'a> UMeshView<'a> {
                 eb.arc_groups().clone(),
             ));
         }
+        if let Some(field_nodes) = self.field_nodes.as_ref()
+            && selected.is_none()
+        {
+            umesh.field_nodes = Some(clone_block(field_nodes));
+        }
         umesh
     }
 
@@ -603,7 +793,80 @@ impl UMesh {
         Self {
             coords,
             element_blocks: BTreeMap::new(),
+            field_nodes: None,
         }
+    }
+
+    /// Creates or replaces the node-support block from explicit node ids.
+    ///
+    /// Ids must be unique, sorted ascending and reference an existing
+    /// coordinate row. Replacing the block clears all existing node fields;
+    /// node fields are therefore never silently reinterpreted on a new support.
+    /// Call [`Self::validate_field_nodes`] or [`Self::validate_structure`] to
+    /// check the coverage rule.
+    pub fn set_field_nodes(&mut self, ids: Vec<usize>) -> Result<(), String> {
+        if let Some(window) = ids.windows(2).find(|window| window[0] >= window[1]) {
+            return Err(format!(
+                "Node support ids must be unique and sorted ascending; found {} before {}.",
+                window[0], window[1]
+            ));
+        }
+        if let Some(&node) = ids.iter().find(|&&node| node >= self.coords.nrows()) {
+            return Err(format!(
+                "Node support references node {node}, but the mesh has {} nodes.",
+                self.coords.nrows()
+            ));
+        }
+        let n = ids.len();
+        let connectivity =
+            nd::Array2::from_shape_vec((n, 1), ids).map_err(|error| error.to_string())?;
+        let block =
+            ElementBlock::new_regular(ElementType::VERTEX, connectivity.into_shared(), None, None);
+        self.field_nodes = Some(block);
+        self.validate_field_nodes()
+    }
+
+    /// Removes the node-support block and every node field it carries.
+    pub fn remove_field_nodes(&mut self) {
+        self.field_nodes = None;
+    }
+
+    /// Replaces the node-support block without validating it.
+    ///
+    /// Used by topology-preserving tools that already maintain the support
+    /// invariants.
+    pub(crate) fn set_field_nodes_block(&mut self, block: ElementBlock) {
+        self.field_nodes = Some(block);
+    }
+
+    /// Sets a node field on the existing node support.
+    ///
+    /// Returns an error when the mesh has no node support or when the first
+    /// axis of `values` does not match the support size. The support is never
+    /// created implicitly: its coverage must be chosen explicitly with
+    /// [`Self::set_field_nodes`].
+    pub fn set_node_field(&mut self, name: &str, values: nd::ArcArrayD<f64>) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("a node field name may not be empty.".to_string());
+        }
+        let values = values.into_dyn();
+        let block = self.field_nodes.as_mut().ok_or_else(|| {
+            "the mesh has no node support; call set_field_nodes first.".to_string()
+        })?;
+        if values.ndim() == 0 || values.shape()[0] != block.len() {
+            return Err(format!(
+                "Node field '{name}' has shape {:?} but the node support has {} nodes.",
+                values.shape(),
+                block.len()
+            ));
+        }
+        block.fields.insert(name.to_string(), values);
+        Ok(())
+    }
+
+    /// Removes a node field, returning it when it existed.
+    pub fn remove_node_field(&mut self, name: &str) -> Option<nd::ArcArrayD<f64>> {
+        self.field_nodes.as_mut()?.fields.remove(name)
     }
 
     pub fn validate_structure(&self) -> Result<(), String> {
@@ -765,6 +1028,7 @@ impl UMesh {
                 ));
             }
         }
+        self.validate_field_nodes()?;
         Ok(())
     }
 
@@ -782,6 +1046,7 @@ impl UMesh {
         UMesh {
             coords,
             element_blocks: self.element_blocks.clone(),
+            field_nodes: self.field_nodes.clone(),
         }
     }
 
@@ -989,6 +1254,13 @@ impl UMesh {
                 }
             };
         }
+        if let Some(field_nodes) = &self.field_nodes {
+            let mut field_nodes = field_nodes.clone();
+            if !with_fields {
+                field_nodes.fields.clear();
+            }
+            extracted.field_nodes = Some(field_nodes);
+        }
         extracted
     }
 
@@ -1041,6 +1313,13 @@ impl UMesh {
                     )
                 }
             };
+        }
+        if let Some(field_nodes) = &self.field_nodes {
+            let mut field_nodes = field_nodes.clone();
+            if !with_fields {
+                field_nodes.fields.clear();
+            }
+            extracted.field_nodes = Some(field_nodes);
         }
         extracted
     }
@@ -1103,6 +1382,9 @@ impl UMesh {
         for et in new_elems {
             let block = other.element_blocks.remove(&et).unwrap();
             self.element_blocks.insert(et, block);
+        }
+        if other.field_nodes.is_some() {
+            self.field_nodes = other.field_nodes.take();
         }
         old_mesh
     }
@@ -1349,6 +1631,166 @@ mod tests {
     fn test_umesh_view() {
         let mesh = me::make_imesh_3d(40);
         mesh.view();
+    }
+
+    #[test]
+    fn test_field_nodes_support_and_fields() {
+        use ndarray as nd;
+
+        let mut mesh = me::make_mesh_2d_quad();
+        assert!(mesh.field_nodes().is_none());
+
+        mesh.set_field_nodes(vec![0, 1, 2, 3]).unwrap();
+        assert_eq!(mesh.field_node_ids().unwrap().to_vec(), vec![0, 1, 2, 3]);
+        assert_eq!(
+            mesh.field_nodes().unwrap().element_type(),
+            ElementType::VERTEX
+        );
+        // The sidecar is not a geometric block.
+        assert!(!mesh.element_types().any(|et| *et == ElementType::VERTEX));
+        assert_eq!(mesh.num_elements(), 1);
+
+        mesh.set_node_field(
+            "T",
+            nd::array![[1.0], [2.0], [3.0], [4.0]]
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+        let field = mesh.node_field("T").unwrap();
+        assert_eq!(field.ids.to_vec(), vec![0, 1, 2, 3]);
+        assert_eq!(
+            field.values,
+            nd::array![[1.0], [2.0], [3.0], [4.0]].into_dyn().view()
+        );
+        assert_eq!(
+            field.to_coordinate_order(4).unwrap(),
+            nd::array![[1.0], [2.0], [3.0], [4.0]].into_dyn()
+        );
+
+        // Generic geometric fields are unaffected by the node field.
+        assert!(!mesh.fields().any(|(name, _)| name == "T"));
+        mesh.validate_structure().unwrap();
+
+        assert!(mesh.remove_node_field("T").is_some());
+        assert!(mesh.node_field("T").is_none());
+        mesh.remove_field_nodes();
+        assert!(mesh.field_nodes().is_none());
+    }
+
+    #[test]
+    fn test_field_nodes_rejects_invalid_support() {
+        let mut mesh = me::make_mesh_2d_quad();
+        assert!(mesh.set_field_nodes(vec![1, 0]).is_err());
+        assert!(mesh.set_field_nodes(vec![0, 0]).is_err());
+        assert!(mesh.set_field_nodes(vec![0, 1, 99]).is_err());
+        // Missing a top-dimensional node.
+        assert!(mesh.set_field_nodes(vec![0, 1, 2]).is_err());
+        // Extra support nodes are allowed.
+        mesh.set_field_nodes(vec![0, 1, 2, 3]).unwrap();
+    }
+
+    #[test]
+    fn test_field_nodes_validate_detects_missing_coverage() {
+        let mut mesh = me::make_mesh_2d_quad();
+        mesh.set_field_nodes(vec![0, 1, 2, 3]).unwrap();
+        // Break the coverage invariant behind the API's back to exercise validation.
+        mesh.field_nodes.as_mut().unwrap().connectivity =
+            Connectivity::new_regular(nd::arr2(&[[0], [1], [2]]).into_shared());
+        assert!(mesh.validate_field_nodes().is_err());
+    }
+
+    #[test]
+    fn test_field_nodes_serde_round_trip() {
+        use ndarray as nd;
+
+        let mut mesh = me::make_mesh_2d_quad();
+        mesh.set_field_nodes(vec![0, 1, 2, 3]).unwrap();
+        mesh.set_node_field(
+            "T",
+            nd::array![[1.0], [2.0], [3.0], [4.0]]
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+        let json = serde_json::to_string(&mesh).unwrap();
+        let restored: UMesh = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            restored.field_node_ids().unwrap().to_vec(),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(
+            restored.node_field("T").unwrap().values,
+            nd::array![[1.0], [2.0], [3.0], [4.0]].into_dyn().view()
+        );
+
+        // Old files without the optional key remain readable.
+        let legacy = serde_json::to_string(&me::make_mesh_2d_quad()).unwrap();
+        let restored: UMesh = serde_json::from_str(&legacy).unwrap();
+        assert!(restored.field_nodes().is_none());
+    }
+
+    #[test]
+    fn test_field_nodes_view_propagation() {
+        use ndarray as nd;
+
+        let mut mesh = me::make_mesh_2d_quad();
+        mesh.set_field_nodes(vec![0, 1, 2, 3]).unwrap();
+        mesh.set_node_field(
+            "T",
+            nd::array![[1.0], [2.0], [3.0], [4.0]]
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+        let view = mesh.view();
+        assert_eq!(view.field_node_ids().unwrap().to_vec(), vec![0, 1, 2, 3]);
+        assert_eq!(
+            view.node_field("T").unwrap().values,
+            nd::array![[1.0], [2.0], [3.0], [4.0]].into_dyn().view()
+        );
+        let owned = view.to_shared();
+        assert_eq!(owned.field_node_ids().unwrap().to_vec(), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn test_field_nodes_remove_unused_coords() {
+        use ndarray as nd;
+
+        let coords = nd::arr2(&[
+            [10.0, 10.0],
+            [0.0, 0.0],
+            [20.0, 20.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ]);
+        let mut mesh = UMesh::new(coords.into_shared());
+        mesh.add_regular_block(
+            ElementType::TRI3,
+            nd::arr2(&[[1, 3, 4]]).into_shared(),
+            None,
+        );
+        mesh.set_field_nodes(vec![1, 3, 4, 5]).unwrap();
+        mesh.set_node_field(
+            "T",
+            nd::array![[1.0], [2.0], [3.0], [4.0]]
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+
+        let compacted = mesh.remove_unused_coords();
+        assert_eq!(compacted.coords().nrows(), 4);
+        assert_eq!(
+            compacted.field_node_ids().unwrap().to_vec(),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(
+            compacted.node_field("T").unwrap().values,
+            nd::array![[1.0], [2.0], [3.0], [4.0]].into_dyn().view()
+        );
+        compacted.validate_structure().unwrap();
     }
 }
 
