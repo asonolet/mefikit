@@ -78,3 +78,115 @@ best-effort quadratic/concave policy; they are follow-ups.
   row removed from the reference table.
 - `slice`: add a MedCoupling cross-check for length/area if its slicing API is
   usable from Python.
+
+## C++ bindings for existing MED and mesh functionality
+
+The Python layer already exposes much more than the C++ FFI. The immediate work
+is to bind what mefikit already implements, not to add new MED features.
+
+### Expected division of responsibility
+
+TRUST will keep its own TRUST↔`UMesh` conversion: element/node permutations,
+polyhedra encoding, boundary and dual mesh construction, sub-domains, joints,
+and parallel file naming. mefikit should expose the generic data and MED
+container operations, not TRUST-specific mapping.
+
+The bindings should therefore:
+
+- expose raw mesh data in a stable order: coordinates, per-element-type
+  regular/poly connectivity, groups, field names and values;
+- document explicitly that connectivity is returned in mefikit's internal
+  (VTK-like) order and where MED permutations are applied;
+- read/write MED meshes by name, preserving group names/ids and field support;
+- allow a `UMesh` read from MED to be cached and reused; a field-only read API
+  does not exist today, so callers use `MedSelection` to avoid loading
+  unrelated fields/steps;
+- report failures as C++ exceptions crossing the FFI, never `abort`/`exit`;
+- not require Python at runtime.
+
+Priority: `MedFile` I/O and `UMesh` accessors first, the transfer matrix second,
+optional mesh operations last.
+
+### Bind `MedFile` and named MED I/O
+
+`MedFile` already supports multiple named meshes, field/step selection,
+metadata inspection and `Create`/`Overwrite`/`Update`. None of this is exposed
+in C++ today; `UMesh::read/write` in `ast/cxx` only handles a single mesh and
+fixes the mesh name to `"mesh"`.
+
+- Add `read_med(path, mesh_name, selection)` and
+  `write_med(path, mesh_name, mode)`.
+- Add `inspect_med(path)` exposing `MedFileStructure`, `MedMeshInfo` and
+  `MedFieldInfo`.
+- Expose `MedSelection` (per-mesh fields and step selection) so callers can
+  avoid loading everything.
+- Expose `MedWriteMode` and the `Update` semantics. `Update` currently unlinks
+  and rewrites the mesh and all fields present in the `UMesh`; a field-only
+  append API is not available, so incremental output either rewrites the mesh
+  or buffers fields in the `UMesh`.
+- Expose multi-mesh containers (`MedFile` keys/values) rather than forcing one
+  `UMesh` per file.
+
+### Bind mesh introspection
+
+These are already implemented in Rust/Python and missing from the C++ API:
+
+- `coords()`, `n_nodes()`, `space_dimension()`, `topological_dimension()`;
+- `element_types()`, `n_elements_of(et)`;
+- `regular_connectivity(et)`, `poly_connectivity(et)`;
+- group names and per-element-type group ids, plus add/remove group;
+- `field_names()`, `field_info(name, et)`, `field_values(name, et)`;
+- time-series/field-step metadata if output steps are written incrementally.
+
+`ast/cxx` already has `element_types`, `field_names`, `field_info` and
+zero-copy `field_values`; the missing pieces are coordinates, connectivity,
+groups and named MED I/O. Decide whether to port those bindings into
+`ast/cxx_minimal` or make `ast/cxx` the base before extending it.
+
+### Existing mesh operations (optional, not on the MED I/O critical path)
+
+These tools are implemented and Python-visible but not bound. Bind only those
+that TRUST actually uses, to avoid widening the C++ API for no reason:
+
+- `descend` / `boundaries` for face/boundary mesh construction;
+- `merge_nodes` / `snap` for coincident vertices;
+- `polyze` / `unpolyze` for convert-all-to-poly workflows;
+- `select` / `GroupRef::to_mesh` / `connected_components` for submesh
+  extraction.
+
+### Expose the existing transfer matrix
+
+`TransferOperator` already builds a row-sparse representation with source
+indices, raw overlap weights and target measures. Expose it read-only instead
+of re-deriving intersections downstream:
+
+- target element type/index, source element type/index, weight, target measure;
+- a documented helper for normalized row weights (`weight / target_measure`);
+- keep the `FieldNature::Intensive`/`Extensive` semantics documented.
+
+This is not a new algorithm; it is exposing data that the operator already
+computes.
+
+### Out of scope for this binding pass
+
+These are real gaps but they are not bindings of existing functionality. TRUST
+must keep a fallback or schedule them as separate features:
+
+- node fields (`UMesh` has no node-field storage; MED node supports are skipped);
+- MED axis type (`REP`) and other mesh metadata;
+- component names/units and other field metadata;
+- profiles/partial supports, joints, `PYRA5`/`HEXGP12`;
+- C++ distributed transfer;
+- mesh/field merge (`Merge_MED`-style operations).
+
+### Tests and documentation
+
+- Add C++ round-trip tests: read named MED mesh + fields, inspect
+  coords/connectivity/groups/fields, write back, compare with a
+  Python/MEDCoupling reference.
+- Add accessor tests for regular and poly connectivity, groups, field names and
+  field values.
+- Add an FFI ownership/lifetime section: borrowed slices, `UMesh` mutability,
+  and error/panic behaviour.
+- Reconcile the `ast/cxx` and `ast/cxx_minimal` FFI surfaces before adding more
+  API, so there is a single documented C++ surface.
