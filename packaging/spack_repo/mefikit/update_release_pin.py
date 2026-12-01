@@ -137,7 +137,7 @@ def main() -> int:
         candidates = tagged or entries
         if not candidates:
             raise SystemExit("no pinned version in the release pin block")
-        kind, version, reference = max(
+        version, kind, reference = max(
             candidates, key=lambda item: version_key(item[0])
         )
         print(f"{kind} {version} {reference}")
