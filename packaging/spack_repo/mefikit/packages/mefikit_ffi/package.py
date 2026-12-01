@@ -21,7 +21,7 @@ class MefikitFfi(Package):
     # release tag once the branch is merged and released.
     version(
         "2026.11.30",
-        commit="ab3a434e45a0a4d7448ec32fdf58a5234a274633",
+        commit="9bf3865f5bb86c10d1d36d6e3ca26f71a1c67ae6",
     )
     version("develop", branch="dev")
 
