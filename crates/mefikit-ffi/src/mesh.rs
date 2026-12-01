@@ -1,6 +1,7 @@
 //! `UMesh` construction and field access for C++.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use cxx::CxxVector;
 use ndarray as nd;
@@ -8,6 +9,7 @@ use ndarray as nd;
 use mefikit::mesh::ElementType as CoreElementType;
 use mefikit::prelude as mf;
 
+use crate::error::boundary;
 use crate::ffi::bridge::{Dimension, ElementType, FieldInfo, TimeSeriesInfo, TimeStepInfo};
 use crate::ffi::{Error, UMesh};
 
@@ -21,29 +23,84 @@ pub fn nodes_per_element(element_type: ElementType) -> usize {
         .unwrap_or(0)
 }
 
-/// Trailing field shape, with scalar trailing singleton axes normalized away.
-fn component_shape(shape: &[usize]) -> Vec<usize> {
-    let mut trailing = shape.get(1..).unwrap_or(&[]).to_vec();
-    while trailing.last() == Some(&1) {
-        trailing.pop();
+/// One element type's share of a field inside a flat value array.
+#[derive(Copy, Clone)]
+struct Block {
+    element_type: ElementType,
+    offset: usize,
+    len: usize,
+}
+
+/// Splits a field array into `(n_elements, n_components)`.
+pub(crate) struct FieldComponents;
+
+impl FieldComponents {
+    pub(crate) fn of<A, D>(array: &nd::ArrayBase<A, D>) -> (usize, usize)
+    where
+        A: nd::Data,
+        D: nd::Dimension,
+    {
+        if array.ndim() == 0 {
+            (1, 1)
+        } else {
+            (array.shape()[0], array.shape()[1..].iter().product())
+        }
     }
-    trailing
+}
+
+/// Sets `name` over every element type of one dimension.
+///
+/// `element_types` holds one raw `ElementType` discriminant per block, and
+/// `values` holds those blocks back to back in the same order. C++ callers
+/// should use the `mefikit::set_field` wrapper in the umbrella header.
+pub fn set_field(
+    mesh: &mut UMesh,
+    name: &str,
+    element_types: &CxxVector<u8>,
+    n_components: usize,
+    values: &CxxVector<f64>,
+) -> Result<(), Error> {
+    let values = values.as_slice();
+    let mut blocks = Vec::with_capacity(element_types.len());
+    let mut expected = 0;
+    for &code in element_types.as_slice() {
+        let element_type = ElementType::from_code(code)?;
+        let n_elements = mesh.n_elements_of(element_type);
+        let len = n_elements.checked_mul(n_components).ok_or_else(|| {
+            Error::InvalidArgument(format!(
+                "field '{name}' on {element_type:?} has {n_elements} elements x \
+                 {n_components} components, which overflows"
+            ))
+        })?;
+        blocks.push(Block {
+            element_type,
+            offset: expected,
+            len,
+        });
+        expected = expected.checked_add(len).ok_or_else(|| {
+            Error::InvalidArgument(format!("field '{name}' block range overflows"))
+        })?;
+    }
+    if expected != values.len() {
+        return Err(Error::InvalidArgument(format!(
+            "field '{name}' was given {} values but its {} blocks hold {expected}",
+            values.len(),
+            blocks.len()
+        )));
+    }
+    mesh.set_field_blocks(name, &blocks, n_components, values)
 }
 
 impl UMesh {
     /// Wraps an owned core mesh.
     pub(crate) fn from_core(mesh: mf::UMesh) -> Self {
-        Self {
-            mesh,
-            pending_fields: BTreeMap::new(),
-        }
+        Self { mesh }
     }
 
-    /// Clones a mesh wrapper, including any staged field blocks.
+    /// Clones a mesh wrapper.
     pub(crate) fn clone_from_ref(other: &Self) -> Self {
         Self {
             mesh: other.mesh.clone(),
-            pending_fields: other.pending_fields.clone(),
         }
     }
 
@@ -70,35 +127,6 @@ impl UMesh {
         let array = nd::Array2::from_shape_vec((n_nodes, space_dim), coords.as_slice().to_vec())?;
         Ok(Box::new(Self {
             mesh: mf::UMesh::new(array.into_shared()),
-            pending_fields: BTreeMap::new(),
-        }))
-    }
-
-    /// Slice variant of [`Self::from_coords`], avoiding a `std::vector`
-    /// intermediate on the C++ side.
-    pub fn from_coords_slice(
-        coords: &[f64],
-        n_nodes: usize,
-        space_dim: usize,
-    ) -> Result<Box<Self>, Error> {
-        if !(1..=3).contains(&space_dim) {
-            return Err(Error::InvalidArgument(format!(
-                "space_dim must be 1, 2 or 3, got {space_dim}"
-            )));
-        }
-        let expected = n_nodes
-            .checked_mul(space_dim)
-            .ok_or_else(|| Error::InvalidArgument("coordinate count overflows usize".to_owned()))?;
-        if coords.len() != expected {
-            return Err(Error::InvalidArgument(format!(
-                "coordinates hold {} values but n_nodes * space_dim = {expected}",
-                coords.len()
-            )));
-        }
-        let array = nd::Array2::from_shape_vec((n_nodes, space_dim), coords.to_vec())?;
-        Ok(Box::new(Self {
-            mesh: mf::UMesh::new(array.into_shared()),
-            pending_fields: BTreeMap::new(),
         }))
     }
 
@@ -165,14 +193,72 @@ impl UMesh {
         Ok(())
     }
 
-    /// Sets field `name` on one element type, keeping the other blocks of that
-    /// field at the same topological dimension.
-    pub fn set_field(
+    /// Checks the mesh is internally consistent.
+    pub fn validate_structure(&self) -> Result<(), Error> {
+        self.mesh
+            .validate_structure()
+            .map_err(Error::InvalidArgument)
+    }
+
+    /// Reads a mesh; the format follows the file extension.
+    pub fn read(path: &str) -> Result<Box<Self>, Error> {
+        boundary(|| {
+            let mesh = mf::read(Path::new(path))?;
+            Ok(Box::new(Self::from_core(mesh)))
+        })
+    }
+
+    /// Writes the mesh; the format follows the file extension.
+    pub fn write(&self, path: &str) -> Result<(), Error> {
+        boundary(|| {
+            mf::write(Path::new(path), self.mesh.view())?;
+            Ok(())
+        })
+    }
+
+    /// Sets a field on a mesh with a single block at its dimension.
+    pub fn set_field_uniform(
         &mut self,
         name: &str,
         element_type: ElementType,
         n_components: usize,
         values: &CxxVector<f64>,
+    ) -> Result<(), Error> {
+        let core_type = element_type.to_core()?;
+        if self.mesh.block(core_type).is_none() {
+            return Err(Error::InvalidArgument(format!(
+                "mesh has no {element_type:?} block"
+            )));
+        }
+        let dimension = core_type.dimension();
+        let blocks_at_dim = self
+            .mesh
+            .element_types()
+            .filter(|candidate| candidate.dimension() == dimension)
+            .count();
+        if blocks_at_dim != 1 {
+            return Err(Error::InvalidArgument(format!(
+                "set_field_uniform needs a single block at dimension {} but the mesh has \
+                 {blocks_at_dim}; use set_field instead",
+                u8::from(dimension)
+            )));
+        }
+
+        let values = values.as_slice();
+        let block = Block {
+            element_type,
+            offset: 0,
+            len: values.len(),
+        };
+        self.set_field_blocks(name, std::slice::from_ref(&block), n_components, values)
+    }
+
+    fn set_field_blocks(
+        &mut self,
+        name: &str,
+        blocks: &[Block],
+        n_components: usize,
+        values: &[f64],
     ) -> Result<(), Error> {
         if name.is_empty() {
             return Err(Error::InvalidArgument(
@@ -184,78 +270,86 @@ impl UMesh {
                 "field '{name}' declares 0 components"
             )));
         }
-        let element_type = element_type.to_core()?;
-        let n_elements = self
-            .mesh
-            .block(element_type)
-            .ok_or_else(|| Error::InvalidArgument(format!("mesh has no {element_type:?} block")))?
-            .len();
-        let expected = n_elements.checked_mul(n_components).ok_or_else(|| {
-            Error::InvalidArgument(format!("field '{name}' size overflows usize"))
+        let first = blocks.first().ok_or_else(|| {
+            Error::InvalidArgument("set_field needs at least one field block".to_owned())
         })?;
-        if values.len() != expected {
+        let dimension = first.element_type.to_core()?.dimension();
+
+        let mut seen = BTreeSet::new();
+        for block in blocks {
+            let element_type = block.element_type.to_core()?;
+            if element_type.dimension() != dimension {
+                return Err(Error::InvalidArgument(format!(
+                    "field '{name}' mixes dimensions: {element_type:?} is D{} but the first \
+                     block is D{}",
+                    u8::from(element_type.dimension()),
+                    u8::from(dimension)
+                )));
+            }
+            if !seen.insert(element_type) {
+                return Err(Error::InvalidArgument(format!(
+                    "field '{name}' lists {element_type:?} more than once"
+                )));
+            }
+        }
+
+        let present: BTreeSet<CoreElementType> = self
+            .mesh
+            .element_types()
+            .filter(|element_type| element_type.dimension() == dimension)
+            .copied()
+            .collect();
+        let provided: BTreeSet<CoreElementType> = blocks
+            .iter()
+            .map(|block| block.element_type.to_core())
+            .collect::<Result<_, _>>()?;
+        if present != provided {
             return Err(Error::InvalidArgument(format!(
-                "field '{name}' on {element_type:?} holds {} values but {n_elements} elements x \
-                 {n_components} components = {expected}",
-                values.len()
+                "field '{name}' covers {provided:?} but the mesh has {present:?} at dimension {}",
+                u8::from(dimension)
             )));
         }
 
-        // Scalar fields use a one-dimensional element axis, matching the shape
-        // produced by the MED reader. Tensor fields keep their explicit trailing
-        // axes.
-        let shape = if n_components == 1 {
-            nd::IxDyn(&[n_elements])
-        } else {
-            nd::IxDyn(&[n_elements, n_components])
-        };
-        let array = nd::Array::from_shape_vec(shape, values.as_slice().to_vec())?.into_shared();
-        let dimension = element_type.dimension();
-        let trailing_shape = component_shape(array.shape());
-
-        let mut blocks: BTreeMap<CoreElementType, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
-        if let Some(existing) = self.mesh.field(name, Some(dimension)) {
-            for (other_type, other_array) in existing.0 {
-                if component_shape(other_array.shape()) != trailing_shape {
-                    return Err(Error::InvalidArgument(format!(
-                        "field '{name}' has {} components on {other_type:?} but \
-                         {n_components} on {element_type:?}",
-                        other_array.shape()[1..].iter().product::<usize>()
-                    )));
-                }
-                blocks.insert(other_type, other_array.to_owned().into_shared());
+        let mut map: BTreeMap<CoreElementType, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
+        for block in blocks {
+            let element_type = block.element_type.to_core()?;
+            let n_elements = self.n_elements_of(block.element_type);
+            let expected = n_elements.checked_mul(n_components).ok_or_else(|| {
+                Error::InvalidArgument(format!(
+                    "field '{name}' on {element_type:?} has {n_elements} elements x \
+                     {n_components} components, which overflows"
+                ))
+            })?;
+            if block.len != expected {
+                return Err(Error::InvalidArgument(format!(
+                    "field '{name}' on {element_type:?} holds {} values but {n_elements} \
+                     elements x {n_components} components were expected",
+                    block.len
+                )));
             }
-        }
-        if let Some(pending) = self.pending_fields.get(name) {
-            for (other_type, other_array) in pending {
-                if other_type.dimension() != dimension {
-                    continue;
-                }
-                if component_shape(other_array.shape()) != trailing_shape {
-                    return Err(Error::InvalidArgument(format!(
-                        "field '{name}' has {} components on {other_type:?} but \
-                         {n_components} on {element_type:?}",
-                        other_array.shape()[1..].iter().product::<usize>()
-                    )));
-                }
-                blocks.insert(*other_type, other_array.clone());
-            }
-        }
-        blocks.insert(element_type, array);
+            let end = block.offset.checked_add(block.len).ok_or_else(|| {
+                Error::InvalidArgument(format!("field '{name}' block range overflows"))
+            })?;
+            let data = values.get(block.offset..end).ok_or_else(|| {
+                Error::InvalidArgument(format!(
+                    "field '{name}' block reads values[{}..{end}] but only {} were given",
+                    block.offset,
+                    values.len()
+                ))
+            })?;
 
-        let expected: BTreeSet<CoreElementType> = self
-            .mesh
-            .element_types()
-            .filter(|other| other.dimension() == dimension)
-            .copied()
-            .collect();
-        let provided: BTreeSet<CoreElementType> = blocks.keys().copied().collect();
-        if provided == expected {
-            self.mesh.update_field(name, mf::FieldArcD::new(blocks));
-            self.pending_fields.remove(name);
-        } else {
-            self.pending_fields.insert(name.to_owned(), blocks);
+            let shape = if n_components == 1 {
+                nd::IxDyn(&[n_elements])
+            } else {
+                nd::IxDyn(&[n_elements, n_components])
+            };
+            map.insert(
+                element_type,
+                nd::Array::from_shape_vec(shape, data.to_vec())?.into_shared(),
+            );
         }
+
+        self.mesh.update_field(name, mf::FieldArcD::new(map));
         Ok(())
     }
 
@@ -275,16 +369,6 @@ impl UMesh {
         array
             .as_slice()
             .ok_or_else(|| Error::InvalidArgument(format!("field '{name}' is not contiguous")))
-    }
-
-    /// Number of cells carried by one element type.
-    #[must_use]
-    pub fn num_elements(&self, element_type: ElementType) -> usize {
-        element_type
-            .to_core()
-            .ok()
-            .and_then(|element_type| self.mesh.block(element_type))
-            .map_or(0, |block| block.len())
     }
 
     /// Number of nodes in the mesh.
@@ -311,7 +395,11 @@ impl UMesh {
     /// Number of cells carried by one element type, or 0 if the block is absent.
     #[must_use]
     pub fn n_elements_of(&self, element_type: ElementType) -> usize {
-        self.num_elements(element_type)
+        element_type
+            .to_core()
+            .ok()
+            .and_then(|element_type| self.mesh.block(element_type))
+            .map_or(0, |block| block.len())
     }
 
     /// Zero-copy view of the row-major coordinates.
@@ -449,13 +537,9 @@ impl UMesh {
                 "mesh has no field named '{name}' on {element_type:?}"
             ))
         })?;
-        let n_components = if array.ndim() <= 1 {
-            1
-        } else {
-            array.shape()[1..].iter().product()
-        };
+        let (n_elements, n_components) = FieldComponents::of(array);
         Ok(FieldInfo {
-            n_elements: block.len(),
+            n_elements,
             n_components,
         })
     }

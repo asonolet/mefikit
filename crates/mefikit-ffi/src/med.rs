@@ -1,17 +1,16 @@
 //! MED file and selection bindings.
 
-use std::any::Any;
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use cxx::CxxVector;
 
 use mefikit::prelude as mf;
 
+use crate::error::boundary;
 use crate::ffi::bridge::{
     MedElementCount, MedFieldInfo, MedMeshInfo, MedStepInfo, MedWriteMode, OptionalDimension,
 };
-use crate::ffi::{Error, MedFile, MedFileStructure, MedSelection, UMesh};
+use crate::ffi::{Error, MedFile, MedFileStructure, MedSelection, MeshSelection, UMesh};
 
 impl MedSelection {
     /// Selects every mesh, field and step.
@@ -85,23 +84,6 @@ impl MedSelection {
         (!self.all).then_some(&self.selection)
     }
 
-    /// Per-mesh selection used by the single-mesh reader.
-    ///
-    /// A mesh that is not listed is read as geometry and groups only.
-    pub(crate) fn mesh_selection(&self, mesh: &str) -> Option<mf::MeshSelection> {
-        if self.all {
-            None
-        } else {
-            Some(
-                self.selection
-                    .meshes
-                    .get(mesh)
-                    .cloned()
-                    .unwrap_or_else(|| mf::MeshSelection::Fields(BTreeMap::new())),
-            )
-        }
-    }
-
     fn fields_for(&mut self, mesh: &str) -> &mut BTreeMap<String, mf::StepSelection> {
         self.all = false;
         let entry = self
@@ -113,6 +95,74 @@ impl MedSelection {
             *entry = mf::MeshSelection::Fields(BTreeMap::new());
         }
         match entry {
+            mf::MeshSelection::Fields(fields) => fields,
+            mf::MeshSelection::All => unreachable!("the All variant was just replaced"),
+        }
+    }
+}
+
+impl MeshSelection {
+    /// Selects every field and step of the mesh.
+    #[must_use]
+    pub fn all() -> Box<Self> {
+        Box::new(Self {
+            all: true,
+            selection: mf::MeshSelection::Fields(BTreeMap::new()),
+        })
+    }
+
+    /// Selects only the mesh geometry and groups.
+    #[must_use]
+    pub fn none() -> Box<Self> {
+        Box::new(Self {
+            all: false,
+            selection: mf::MeshSelection::Fields(BTreeMap::new()),
+        })
+    }
+
+    /// Clears the selection, leaving geometry and groups only.
+    pub fn clear(&mut self) {
+        self.all = false;
+        self.selection = mf::MeshSelection::Fields(BTreeMap::new());
+    }
+
+    /// Selects every field and step of the mesh.
+    pub fn select_all(&mut self) {
+        self.all = true;
+        self.selection = mf::MeshSelection::Fields(BTreeMap::new());
+    }
+
+    /// Selects one field with all its steps.
+    pub fn add_field_all(&mut self, field: &str) {
+        self.fields_for()
+            .insert(field.to_owned(), mf::StepSelection::All);
+    }
+
+    /// Selects one field step; negative indices count from the end.
+    pub fn add_field_step(&mut self, field: &str, index: i64) {
+        self.fields_for()
+            .insert(field.to_owned(), mf::StepSelection::Index(index));
+    }
+
+    /// Selects several field steps; negative indices count from the end.
+    pub fn add_field_steps(&mut self, field: &str, indices: &CxxVector<i64>) {
+        self.fields_for().insert(
+            field.to_owned(),
+            mf::StepSelection::Indices(indices.as_slice().to_vec()),
+        );
+    }
+
+    pub(crate) fn to_core(&self) -> Option<&mf::MeshSelection> {
+        (!self.all).then_some(&self.selection)
+    }
+
+    fn fields_for(&mut self) -> &mut BTreeMap<String, mf::StepSelection> {
+        self.all = false;
+        let selection = &mut self.selection;
+        if matches!(selection, mf::MeshSelection::All) {
+            *selection = mf::MeshSelection::Fields(BTreeMap::new());
+        }
+        match selection {
             mf::MeshSelection::Fields(fields) => fields,
             mf::MeshSelection::All => unreachable!("the All variant was just replaced"),
         }
@@ -133,16 +183,28 @@ impl MedFile {
         })
     }
 
-    /// Reads one named mesh with the corresponding part of a selection.
+    /// Reads one named mesh with a per-mesh selection.
     pub fn read_mesh(
         path: &str,
         mesh_name: &str,
-        selection: &MedSelection,
+        selection: &MeshSelection,
     ) -> Result<Box<UMesh>, Error> {
         boundary(|| {
-            let selection = selection.mesh_selection(mesh_name);
-            let mesh = mf::MedFile::read_mesh(path, mesh_name, selection.as_ref())?;
+            let mesh = mf::MedFile::read_mesh(path, mesh_name, selection.to_core())?;
             Ok(Box::new(UMesh::from_core(mesh)))
+        })
+    }
+
+    /// Writes one named mesh to a MED file.
+    pub fn write_mesh(
+        path: &str,
+        mesh_name: &str,
+        mode: MedWriteMode,
+        mesh: &UMesh,
+    ) -> Result<(), Error> {
+        boundary(|| {
+            mefikit::io::write_named_meshes(path, mode.to_core()?, &[(mesh_name, &mesh.mesh)])?;
+            Ok(())
         })
     }
 
@@ -240,6 +302,18 @@ impl MedFile {
 }
 
 impl MedFileStructure {
+    /// Number of meshes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.structure.meshes.len()
+    }
+
+    /// Whether the file has no mesh.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.structure.meshes.is_empty()
+    }
+
     /// Mesh names, sorted.
     #[must_use]
     pub fn mesh_names(&self) -> Vec<String> {
@@ -333,49 +407,5 @@ impl From<mf::MedFieldInfo> for MedFieldInfo {
             components: info.components,
             steps: info.steps.into_iter().map(Into::into).collect(),
         }
-    }
-}
-
-/// Reads one named MED mesh with a selection.
-pub fn read_med(
-    path: &str,
-    mesh_name: &str,
-    selection: &MedSelection,
-) -> Result<Box<UMesh>, Error> {
-    MedFile::read_mesh(path, mesh_name, selection)
-}
-
-/// Writes one named mesh to a MED file.
-pub fn write_med(
-    path: &str,
-    mesh_name: &str,
-    mode: MedWriteMode,
-    mesh: &UMesh,
-) -> Result<(), Error> {
-    boundary(|| {
-        mefikit::io::write_named_meshes(path, mode.to_core()?, &[(mesh_name, &mesh.mesh)])?;
-        Ok(())
-    })
-}
-
-/// Reads MED metadata without loading mesh or field arrays.
-pub fn inspect_med(path: &str) -> Result<Box<MedFileStructure>, Error> {
-    MedFile::inspect(path)
-}
-
-fn boundary<T>(operation: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-    match catch_unwind(AssertUnwindSafe(operation)) {
-        Ok(result) => result,
-        Err(payload) => Err(Error::InvalidArgument(panic_message(payload))),
-    }
-}
-
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        (*message).to_owned()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        "the MED operation could not be completed".to_owned()
     }
 }

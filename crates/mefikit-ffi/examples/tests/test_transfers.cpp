@@ -48,12 +48,14 @@ void check_close(double actual, double expected, const char *what) {
   }
 }
 
-void check_uniform_transfer(const char *name, mefikit::Transfer &transfer,
-                            mefikit::UMesh &src, mefikit::UMesh &tgt) {
-  mefikit::apply_update(transfer, src, "T", tgt, "T_target",
+void check_uniform_transfer(const char *name,
+                            const mefikit::TransferOperator &op,
+                            mefikit::UMesh &src, mefikit::UMesh &tgt,
+                            double default_value) {
+  mefikit::apply_update(op, src, "T", tgt, "T_target", default_value,
                         mefikit::FieldNature::Intensive);
-  const std::vector<double> result =
-      mefikit::field_values(tgt, "T_target", mefikit::ElementType::QUAD4);
+  const auto result =
+      tgt.field_values("T_target", mefikit::ElementType::QUAD4);
   if (result.size() != 16 * 2) {
     throw std::runtime_error(std::string(name) +
                              ": unexpected target field length");
@@ -71,10 +73,10 @@ int main() {
     auto src = make_grid(2, 0.0, 1.0);
     auto tgt = make_grid(4, 0.05, 0.95);
 
-    if (src->num_elements(mefikit::ElementType::QUAD4) != 4) {
+    if (src->n_elements_of(mefikit::ElementType::QUAD4) != 4) {
       throw std::runtime_error("source should have four QUAD4 cells");
     }
-    if (tgt->num_elements(mefikit::ElementType::QUAD4) != 16) {
+    if (tgt->n_elements_of(mefikit::ElementType::QUAD4) != 16) {
       throw std::runtime_error("target should have sixteen QUAD4 cells");
     }
 
@@ -84,48 +86,66 @@ int main() {
       values.push_back(7.0);
       values.push_back(3.0);
     }
-    src->set_field("T", mefikit::ElementType::QUAD4, 2, values);
+    src->set_field_uniform("T", mefikit::ElementType::QUAD4, 2, values);
+    src->validate_structure();
 
-    // Conservative P0.
-    auto conservative =
-        mefikit::Transfer::prepare_conservative_p0(*src, *tgt, 0.0);
-    check_uniform_transfer("conservative P0", *conservative, *src, *tgt);
+    auto check_method = [&](const char *name,
+                            const mefikit::TransferMethod &method) {
+      auto op = mefikit::TransferOperator::prepare(*src, *tgt, method);
+      check_uniform_transfer(name, *op, *src, *tgt, 0.0);
+    };
 
-    // Piecewise-constant.
-    auto constant =
-        mefikit::Transfer::prepare_constant_piecewise(*src, *tgt, 0.0);
-    check_uniform_transfer("constant piecewise", *constant, *src, *tgt);
+    check_method("conservative P0", mefikit::conservative_p0());
+    check_method("constant piecewise",
+                 mefikit::constant_piecewise(mefikit::PointLocation::Centroid));
+    check_method("inverse distance", mefikit::inverse_distance(4, 2.0));
+    check_method("MLS constant",
+                 mefikit::moving_least_squares(
+                     4, mefikit::DistanceWeighting::Constant));
+    check_method("MLS inverse distance",
+                 mefikit::moving_least_squares(
+                     4, mefikit::DistanceWeighting::InverseDistance, 2.0));
+    check_method("MLS compact support",
+                 mefikit::moving_least_squares(
+                     4, mefikit::DistanceWeighting::CompactSupport, 2.0));
+    check_method("MLS Gaussian",
+                 mefikit::moving_least_squares(
+                     4, mefikit::DistanceWeighting::Gaussian));
 
-    // Inverse distance.
-    auto inverse =
-        mefikit::Transfer::prepare_inverse_distance(*src, *tgt, 4, 2.0, 0.0);
-    check_uniform_transfer("inverse distance", *inverse, *src, *tgt);
-
-    // Moving least-squares with every weighting kernel.
-    auto mls_constant = mefikit::Transfer::prepare_moving_least_squares(
-        *src, *tgt, 4, mefikit::DistanceWeighting::Constant, 0.0, 0.0);
-    check_uniform_transfer("MLS constant", *mls_constant, *src, *tgt);
-    auto mls_inverse = mefikit::Transfer::prepare_moving_least_squares(
-        *src, *tgt, 4, mefikit::DistanceWeighting::InverseDistance, 2.0, 0.0);
-    check_uniform_transfer("MLS inverse distance", *mls_inverse, *src, *tgt);
-    auto mls_compact = mefikit::Transfer::prepare_moving_least_squares(
-        *src, *tgt, 4, mefikit::DistanceWeighting::CompactSupport, 2.0, 0.0);
-    check_uniform_transfer("MLS compact support", *mls_compact, *src, *tgt);
-    auto mls_gaussian = mefikit::Transfer::prepare_moving_least_squares(
-        *src, *tgt, 4, mefikit::DistanceWeighting::Gaussian, 0.0, 0.0);
-    check_uniform_transfer("MLS Gaussian", *mls_gaussian, *src, *tgt);
+    // One-shot helper.
+    auto one_shot = make_grid(4, 0.05, 0.95);
+    mefikit::transfer_field(*src, "T", *one_shot, "T_target",
+                            mefikit::conservative_p0(), 0.0,
+                            mefikit::FieldNature::Intensive);
+    const auto one_shot_values =
+        one_shot->field_values("T_target", mefikit::ElementType::QUAD4);
+    check_close(one_shot_values[0], 7.0, "transfer_field");
 
     // Invalid parameters become rust::Error instead of crossing the FFI as a
     // panic.
     bool rejected = false;
     try {
-      auto invalid =
-          mefikit::Transfer::prepare_inverse_distance(*src, *tgt, 0, 2.0, 0.0);
+      mefikit::TransferOperator::prepare(
+          *src, *tgt, mefikit::inverse_distance(0, 2.0));
     } catch (const rust::Error &error) {
       rejected = std::string(error.what()).find("k = 0") != std::string::npos;
     }
     if (!rejected) {
       throw std::runtime_error("k = 0 should be rejected with rust::Error");
+    }
+
+    // Unsupported point locations are reported instead of reaching the core
+    // todo!().
+    bool point_rejected = false;
+    try {
+      mefikit::TransferOperator::prepare(
+          *src, *tgt,
+          mefikit::constant_piecewise(mefikit::PointLocation::Barycenter));
+    } catch (const rust::Error &) {
+      point_rejected = true;
+    }
+    if (!point_rejected) {
+      throw std::runtime_error("Barycenter should be rejected with rust::Error");
     }
 
     // Poly block initialization and field round-trip.
@@ -135,9 +155,10 @@ int main() {
     const std::vector<std::size_t> offsets = {4};
     auto poly = mefikit::UMesh::from_coords(square_coords, 4, 2);
     poly->add_poly_block(mefikit::ElementType::PGON, polygon, offsets);
-    poly->set_field("P", mefikit::ElementType::PGON, 1, {42.0});
-    const std::vector<double> poly_values =
-        mefikit::field_values(*poly, "P", mefikit::ElementType::PGON);
+    poly->set_field_uniform("P", mefikit::ElementType::PGON, 1, {42.0});
+    poly->validate_structure();
+    const auto poly_values = poly->field_values(
+        "P", mefikit::ElementType::PGON);
     if (poly_values.size() != 1) {
       throw std::runtime_error("unexpected PGON field length");
     }
@@ -152,28 +173,30 @@ int main() {
     const std::vector<std::size_t> qpoly_offsets = {8};
     auto quadratic = mefikit::UMesh::from_coords(qpoly_coords, 8, 2);
     quadratic->add_poly_block(mefikit::ElementType::QPOLY, qpoly, qpoly_offsets);
-    quadratic->set_field("Q", mefikit::ElementType::QPOLY, 1, {11.0});
-    const std::vector<double> qpoly_values =
-        mefikit::field_values(*quadratic, "Q", mefikit::ElementType::QPOLY);
+    quadratic->set_field_uniform("Q", mefikit::ElementType::QPOLY, 1, {11.0});
+    quadratic->validate_structure();
+    const auto qpoly_values =
+        quadratic->field_values("Q", mefikit::ElementType::QPOLY);
     if (qpoly_values.size() != 1) {
       throw std::runtime_error("unexpected QPOLY field length");
     }
     check_close(qpoly_values[0], 11.0, "QPOLY field value");
 
-    // A field spanning several element types is staged until the last block
-    // arrives, then committed to the mesh.
+    // A field spanning several element types is set in one call.
     const std::vector<double> mixed_coords = {
         0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0,
     };
     auto mixed = mefikit::UMesh::from_coords(mixed_coords, 6, 2);
     mixed->add_regular_block(mefikit::ElementType::QUAD4, {0, 1, 4, 3}, 1);
     mixed->add_regular_block(mefikit::ElementType::TRI3, {1, 2, 5, 1, 5, 4}, 2);
-    mixed->set_field("M", mefikit::ElementType::QUAD4, 1, {10.0});
-    mixed->set_field("M", mefikit::ElementType::TRI3, 1, {20.0, 30.0});
-    const std::vector<double> mixed_quad =
-        mefikit::field_values(*mixed, "M", mefikit::ElementType::QUAD4);
-    const std::vector<double> mixed_tri =
-        mefikit::field_values(*mixed, "M", mefikit::ElementType::TRI3);
+    mefikit::set_field(*mixed, "M", 1,
+                       {{mefikit::ElementType::QUAD4, {10.0}},
+                        {mefikit::ElementType::TRI3, {20.0, 30.0}}});
+    mixed->validate_structure();
+    const auto mixed_quad =
+        mixed->field_values("M", mefikit::ElementType::QUAD4);
+    const auto mixed_tri =
+        mixed->field_values("M", mefikit::ElementType::TRI3);
     if (mixed_quad.size() != 1 || mixed_tri.size() != 2) {
       throw std::runtime_error("unexpected mixed field lengths");
     }
@@ -181,12 +204,23 @@ int main() {
     check_close(mixed_tri[0], 20.0, "mixed TRI3 value 0");
     check_close(mixed_tri[1], 30.0, "mixed TRI3 value 1");
 
+    bool uniform_rejected = false;
+    try {
+      mixed->set_field_uniform("U", mefikit::ElementType::QUAD4, 1, {1.0});
+    } catch (const rust::Error &) {
+      uniform_rejected = true;
+    }
+    if (!uniform_rejected) {
+      throw std::runtime_error(
+          "set_field_uniform should reject a multi-block mesh");
+    }
+
     // The checked wrapper rejects aliasing the source as the target.
-    auto self_transfer =
-        mefikit::Transfer::prepare_conservative_p0(*src, *src, 0.0);
+    auto self_transfer = mefikit::TransferOperator::prepare(
+        *src, *src, mefikit::conservative_p0());
     bool alias_rejected = false;
     try {
-      mefikit::apply_update(*self_transfer, *src, "T", *src, "T_alias",
+      mefikit::apply_update(*self_transfer, *src, "T", *src, "T_alias", 0.0,
                             mefikit::FieldNature::Intensive);
     } catch (const std::invalid_argument &) {
       alias_rejected = true;

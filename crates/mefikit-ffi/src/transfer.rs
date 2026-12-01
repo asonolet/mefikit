@@ -1,89 +1,36 @@
-//! Transfer preparation and application for C++.
-
-use std::any::Any;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+//! Generic transfer preparation, application and matrix access for C++.
 
 use mefikit::prelude as mf;
 use mefikit::tools::Transfer as _;
 
+use crate::error::boundary;
 use crate::ffi::bridge::{
-    Dimension, DistanceWeighting, ElementType, FieldNature, SourceBlockInfo, TargetBlockInfo,
+    Dimension, ElementType, FieldNature, SourceBlockInfo, TargetBlockInfo, TransferMethod,
 };
-use crate::ffi::{Error, MeshShape, Transfer, UMesh};
+use crate::ffi::{Error, MeshShape, TransferOperator, UMesh};
+use crate::mesh::FieldComponents;
 
-impl Transfer {
-    /// Precomputes the conservative P0 transfer from `src` to `tgt`.
-    pub fn prepare_conservative_p0(
-        src: &UMesh,
-        tgt: &UMesh,
-        default_value: f64,
-    ) -> Result<Box<Self>, Error> {
-        check_conservative_preconditions(src, tgt)?;
-        Self::build(src, tgt, default_value, mf::TransferMethod::ConservativeP0)
-    }
+impl TransferOperator {
+    /// Precomputes the transfer described by `method`.
+    pub fn prepare(src: &UMesh, tgt: &UMesh, method: &TransferMethod) -> Result<Box<Self>, Error> {
+        let method = method.to_core()?;
+        let src_dim = check_transfer_preconditions(src, tgt, &method)?;
 
-    /// Precomputes the piecewise-constant transfer from `src` to `tgt`.
-    pub fn prepare_constant_piecewise(
-        src: &UMesh,
-        tgt: &UMesh,
-        default_value: f64,
-    ) -> Result<Box<Self>, Error> {
-        let (src_dim, _tgt_dim, space) = check_common(src, tgt)?;
-        if u8::from(src_dim) as usize != space {
-            return Err(Error::InvalidArgument(format!(
-                "constant-piecewise needs a full-dimensional source mesh, got topological \
-                 {src_dim:?} in {space}D space"
-            )));
-        }
-        Self::build(
-            src,
-            tgt,
-            default_value,
-            mf::TransferMethod::ConstantPiecewise {
-                point_location: mf::PointLocation::Centroid,
-            },
-        )
-    }
+        let operator = boundary(|| {
+            Ok(mf::TransferOperator::new(
+                &src.mesh.view(),
+                &tgt.mesh.view(),
+                method,
+            ))
+        })?;
 
-    /// Precomputes the inverse-distance (`k`-nearest-neighbours Shepard) transfer.
-    pub fn prepare_inverse_distance(
-        src: &UMesh,
-        tgt: &UMesh,
-        k: usize,
-        exponent: f64,
-        default_value: f64,
-    ) -> Result<Box<Self>, Error> {
-        check_point_method(src, tgt, k, "inverse-distance")?;
-        if !exponent.is_finite() || exponent <= 0.0 {
-            return Err(Error::InvalidArgument(format!(
-                "inverse-distance needs a finite, positive exponent, got {exponent}"
-            )));
-        }
-        Self::build(
-            src,
-            tgt,
-            default_value,
-            mf::TransferMethod::InverseDistance { k, exponent },
-        )
-    }
-
-    /// Precomputes the moving least-squares transfer.
-    pub fn prepare_moving_least_squares(
-        src: &UMesh,
-        tgt: &UMesh,
-        k: usize,
-        weighting: DistanceWeighting,
-        exponent: f64,
-        default_value: f64,
-    ) -> Result<Box<Self>, Error> {
-        check_point_method(src, tgt, k, "moving least-squares")?;
-        let weighting = weighting.to_core(exponent)?;
-        Self::build(
-            src,
-            tgt,
-            default_value,
-            mf::TransferMethod::MovingLeastSquares { k, weighting },
-        )
+        Ok(Box::new(Self {
+            operator,
+            src_dim,
+            n_src: src.mesh.num_elements_of_dim(src_dim),
+            src_shape: MeshShape::of(src),
+            tgt_shape: MeshShape::of(tgt),
+        }))
     }
 
     /// Applies the prepared operator to one source field.
@@ -97,6 +44,7 @@ impl Transfer {
         field_name: &str,
         tgt: &mut UMesh,
         tgt_field_name: &str,
+        default_value: f64,
         nature: FieldNature,
     ) -> Result<(), Error> {
         if std::ptr::eq(src, tgt) {
@@ -144,14 +92,18 @@ impl Transfer {
                     "source mesh has no field named '{field_name}' at its topological dimension"
                 ))
             })?;
-        self.operator.apply_update(
-            &mut tgt.mesh,
-            tgt_field_name,
-            &field,
-            nature.to_core()?,
-            self.default_value,
-        );
-        Ok(())
+        check_field_components(&field, field_name, self.src_dim)?;
+
+        boundary(|| {
+            self.operator.apply_update(
+                &mut tgt.mesh,
+                tgt_field_name,
+                &field,
+                nature.to_core()?,
+                default_value,
+            );
+            Ok(())
+        })
     }
 
     /// Source blocks in the flat order used by the matrix.
@@ -239,31 +191,20 @@ impl Transfer {
             Error::InvalidArgument(format!("transfer has no target block for {element_type:?}"))
         })
     }
+}
 
-    fn build(
-        src: &UMesh,
-        tgt: &UMesh,
-        default_value: f64,
-        method: mf::TransferMethod,
-    ) -> Result<Box<Self>, Error> {
-        let operator = catch_unwind(AssertUnwindSafe(|| {
-            mf::TransferOperator::new(&src.mesh.view(), &tgt.mesh.view(), method)
-        }))
-        .map_err(|payload| Error::InvalidArgument(panic_message(payload)))?;
-
-        let src_dim = src
-            .mesh
-            .topological_dimension()
-            .ok_or_else(|| Error::InvalidArgument("the source mesh has no elements".to_owned()))?;
-        Ok(Box::new(Self {
-            operator,
-            default_value,
-            src_dim,
-            n_src: src.mesh.num_elements_of_dim(src_dim),
-            src_shape: MeshShape::of(src),
-            tgt_shape: MeshShape::of(tgt),
-        }))
-    }
+/// Prepares and applies a transfer in one call.
+pub fn transfer_field(
+    src: &UMesh,
+    field_name: &str,
+    tgt: &mut UMesh,
+    tgt_field_name: &str,
+    method: &TransferMethod,
+    default_value: f64,
+    nature: FieldNature,
+) -> Result<(), Error> {
+    let operator = TransferOperator::prepare(src, tgt, method)?;
+    operator.apply_update_unchecked(src, field_name, tgt, tgt_field_name, default_value, nature)
 }
 
 fn check_common(src: &UMesh, tgt: &UMesh) -> Result<(mf::Dimension, mf::Dimension, usize), Error> {
@@ -291,21 +232,12 @@ fn check_common(src: &UMesh, tgt: &UMesh) -> Result<(mf::Dimension, mf::Dimensio
     Ok((src_dim, tgt_dim, src_space))
 }
 
-fn check_conservative_preconditions(src: &UMesh, tgt: &UMesh) -> Result<(), Error> {
+fn check_transfer_preconditions(
+    src: &UMesh,
+    tgt: &UMesh,
+    method: &mf::TransferMethod,
+) -> Result<mf::Dimension, Error> {
     let (src_dim, tgt_dim, src_space) = check_common(src, tgt)?;
-    if src_dim < tgt_dim {
-        return Err(Error::InvalidArgument(
-            "conservative P0 cannot transfer from lower-dimensional source cells to \
-             higher-dimensional target cells"
-                .to_owned(),
-        ));
-    }
-    if src_dim == tgt_dim && (u8::from(src_dim) as usize != src_space) {
-        return Err(Error::InvalidArgument(format!(
-            "same-dimensional conservative P0 needs full-dimensional source and target cells, \
-             got topological {src_dim:?} in {src_space}D space"
-        )));
-    }
     if src.mesh.num_elements_of_dim(src_dim) == 0 {
         return Err(Error::InvalidArgument(
             "the source mesh has no cells at its topological dimension".to_owned(),
@@ -316,11 +248,53 @@ fn check_conservative_preconditions(src: &UMesh, tgt: &UMesh) -> Result<(), Erro
             "the target mesh has no cells at its topological dimension".to_owned(),
         ));
     }
-    Ok(())
+
+    match method {
+        mf::TransferMethod::ConservativeP0 => {
+            if src_dim < tgt_dim {
+                return Err(Error::InvalidArgument(
+                    "conservative P0 cannot transfer from lower-dimensional source cells to \
+                     higher-dimensional target cells"
+                        .to_owned(),
+                ));
+            }
+            if src_dim == tgt_dim && (u8::from(src_dim) as usize != src_space) {
+                return Err(Error::InvalidArgument(format!(
+                    "same-dimensional conservative P0 needs full-dimensional source and target \
+                     cells, got topological {src_dim:?} in {src_space}D space"
+                )));
+            }
+        }
+        mf::TransferMethod::ConstantPiecewise { .. } => {
+            if u8::from(src_dim) as usize != src_space {
+                return Err(Error::InvalidArgument(format!(
+                    "constant-piecewise needs a full-dimensional source mesh, got topological \
+                     {src_dim:?} in {src_space}D space"
+                )));
+            }
+        }
+        mf::TransferMethod::InverseDistance { k, exponent } => {
+            check_point_method(src_dim, *k, "inverse-distance")?;
+            if !exponent.is_finite() || *exponent <= 0.0 {
+                return Err(Error::InvalidArgument(format!(
+                    "inverse-distance needs a finite, positive exponent, got {exponent}"
+                )));
+            }
+        }
+        mf::TransferMethod::MovingLeastSquares { k, .. } => {
+            check_point_method(src_dim, *k, "moving least-squares")?;
+        }
+        _ => {
+            return Err(Error::InvalidArgument(
+                "this transfer method is not supported by the C++ bindings".to_owned(),
+            ));
+        }
+    }
+
+    Ok(src_dim)
 }
 
-fn check_point_method(src: &UMesh, tgt: &UMesh, k: usize, method: &str) -> Result<(), Error> {
-    let (src_dim, _tgt_dim, _space) = check_common(src, tgt)?;
+fn check_point_method(src_dim: mf::Dimension, k: usize, method: &str) -> Result<(), Error> {
     if src_dim != mf::Dimension::D2 && src_dim != mf::Dimension::D3 {
         return Err(Error::InvalidArgument(format!(
             "{method} needs source cells in 2D or 3D, got topological {src_dim:?}"
@@ -334,12 +308,29 @@ fn check_point_method(src: &UMesh, tgt: &UMesh, k: usize, method: &str) -> Resul
     Ok(())
 }
 
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        (*message).to_owned()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        "the transfer could not be prepared".to_owned()
+fn check_field_components(
+    field: &mf::FieldView<ndarray::IxDyn>,
+    name: &str,
+    dimension: mf::Dimension,
+) -> Result<(), Error> {
+    let mut components: Option<(usize, mf::ElementType)> = None;
+    for (element_type, array) in &field.0 {
+        if element_type.dimension() != dimension {
+            continue;
+        }
+        let (_, n_components) = FieldComponents::of(array);
+        match components {
+            Some((expected, first)) if expected != n_components => {
+                return Err(Error::InvalidArgument(format!(
+                    "source mesh field '{name}' has {expected} components on {first:?} and \
+                     {n_components} on {element_type:?}; it needs one shape across every \
+                     element type at dimension {} to be transferred",
+                    u8::from(dimension)
+                )));
+            }
+            Some(_) => {}
+            None => components = Some((n_components, *element_type)),
+        }
     }
+    Ok(())
 }

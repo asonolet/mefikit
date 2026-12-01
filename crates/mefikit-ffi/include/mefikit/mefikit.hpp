@@ -1,23 +1,22 @@
 // C++ API for mefikit.
 //
 // This is a thin binding layer: it converts C++ arguments and results and
-// delegates mesh, MED and transfer behaviour to mefikit. It does not validate
-// mesh structure or reorder connectivity.
+// delegates mesh, MED and transfer behaviour to mefikit. It does not add mesh
+// algorithms or reorder connectivity.
 //
 //     #include <mefikit/mefikit.hpp>
 //
-//     auto selection = mefikit::MedSelection::all();
-//     auto mesh = mefikit::read_med("case.med", "fluid", *selection);
+//     auto mesh = mefikit::UMesh::read("mesh.med");
+//     mesh->validate_structure();
 //     const auto coords = mesh->coords();
 //     const auto conn = mesh->regular_connectivity(mefikit::ElementType::TRI3);
 //
 //     auto tgt = ...;
-//     auto transfer =
-//         mefikit::Transfer::prepare_conservative_p0(*mesh, *tgt, 0.0);
-//     mefikit::apply_update(*transfer, *mesh, "T", *tgt, "T",
+//     auto op = mefikit::TransferOperator::prepare(
+//         *mesh, *tgt, mefikit::conservative_p0());
+//     mefikit::apply_update(*op, *mesh, "T", *tgt, "T", 0.0,
 //                           mefikit::FieldNature::Intensive);
-//     std::vector<double> values =
-//         mefikit::field_values(*tgt, "T", mefikit::ElementType::TRI3);
+//     const auto indices = op->source_indices(mefikit::ElementType::TRI3);
 //
 // Borrowed slices
 // ---------------
@@ -42,6 +41,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <stdexcept>
 #include <vector>
 
@@ -50,47 +50,85 @@
 
 namespace mefikit {
 
-// Copies a field block into a std::vector. The generated method returns a
-// zero-copy slice; this helper is for callers that want an owned copy.
-inline std::vector<double> field_values(const UMesh &mesh, const rust::Str &name,
-                                        ElementType element_type) {
-  const auto values = mesh.field_values(name, element_type);
-  return std::vector<double>(values.begin(), values.end());
+// One element type's values in a multi-block field.
+struct BlockSpec {
+  ElementType element_type;
+  std::vector<double> values;
+};
+
+// Sets a field over every element type of one dimension. `blocks` must name
+// exactly the mesh's element types at that dimension, and every block must
+// carry n_elements(et) * n_components values in row-major order.
+inline void set_field(UMesh &mesh, const rust::Str &name,
+                      std::size_t n_components,
+                      std::initializer_list<BlockSpec> blocks) {
+  std::vector<std::uint8_t> element_types;
+  element_types.reserve(blocks.size());
+  std::vector<double> values;
+  for (const BlockSpec &block : blocks) {
+    element_types.push_back(static_cast<std::uint8_t>(block.element_type));
+    values.insert(values.end(), block.values.begin(), block.values.end());
+  }
+  ::mefikit::set_field(mesh, name, element_types, n_components, values);
 }
 
-// Copies a regular-connectivity block into a row-major std::vector
-// (n_elements x nodes_per_element).
-inline std::vector<std::size_t>
-regular_connectivity(const UMesh &mesh, ElementType element_type) {
-  const auto values = mesh.regular_connectivity(element_type);
-  return std::vector<std::size_t>(values.begin(), values.end());
+// Factories for the generic TransferMethod descriptor. Fill the struct by hand
+// only if you know which fields each variant reads.
+inline TransferMethod constant_piecewise(PointLocation point_location) {
+  TransferMethod method{};
+  method.kind = TransferMethodKind::ConstantPiecewise;
+  method.point_location = point_location;
+  method.k = 0;
+  method.exponent = 0.0;
+  method.weighting = DistanceWeighting::Constant;
+  return method;
 }
 
-// Reads every mesh, field and step from a MED file.
-inline rust::Box<MedFile> read_med_file(const rust::Str &path) {
-  auto selection = MedSelection::all();
-  return MedFile::read(path, *selection);
+inline TransferMethod conservative_p0() {
+  TransferMethod method{};
+  method.kind = TransferMethodKind::ConservativeP0;
+  method.point_location = PointLocation::Centroid;
+  method.k = 0;
+  method.exponent = 0.0;
+  method.weighting = DistanceWeighting::Constant;
+  return method;
 }
 
-// Reads one named MED mesh with all its fields and steps.
-inline rust::Box<UMesh> read_med(const rust::Str &path,
-                                 const rust::Str &mesh_name) {
-  auto selection = MedSelection::all();
-  return read_med(path, mesh_name, *selection);
+inline TransferMethod inverse_distance(std::size_t k, double exponent = 2.0) {
+  TransferMethod method{};
+  method.kind = TransferMethodKind::InverseDistance;
+  method.point_location = PointLocation::Centroid;
+  method.k = k;
+  method.exponent = exponent;
+  method.weighting = DistanceWeighting::Constant;
+  return method;
+}
+
+inline TransferMethod moving_least_squares(std::size_t k,
+                                           DistanceWeighting weighting,
+                                           double exponent = 2.0) {
+  TransferMethod method{};
+  method.kind = TransferMethodKind::MovingLeastSquares;
+  method.point_location = PointLocation::Centroid;
+  method.k = k;
+  method.exponent = exponent;
+  method.weighting = weighting;
+  return method;
 }
 
 // Checked entry point for applying a prepared transfer. The raw bridge method
 // takes the target by mutable reference, so passing the same mesh as source and
 // target would create aliased Rust references. Reject that case here.
-inline void apply_update(const Transfer &transfer, const UMesh &src,
+inline void apply_update(const TransferOperator &op, const UMesh &src,
                          const rust::Str &field_name, UMesh &tgt,
-                         const rust::Str &tgt_field_name, FieldNature nature) {
+                         const rust::Str &tgt_field_name, double default_value,
+                         FieldNature nature) {
   if (&src == &tgt) {
     throw std::invalid_argument(
         "source and target meshes must be distinct objects");
   }
-  transfer.apply_update_unchecked(src, field_name, tgt, tgt_field_name,
-                                  nature);
+  op.apply_update_unchecked(src, field_name, tgt, tgt_field_name, default_value,
+                            nature);
 }
 
 } // namespace mefikit

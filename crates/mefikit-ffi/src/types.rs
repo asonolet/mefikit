@@ -6,11 +6,14 @@ use mefikit::io::MedWriteMode as CoreMedWriteMode;
 use mefikit::mesh::Dimension as CoreDimension;
 use mefikit::mesh::ElementType as CoreElementType;
 use mefikit::tools::FieldNature as CoreFieldNature;
+use mefikit::tools::PointLocation as CorePointLocation;
+use mefikit::tools::TransferMethod as CoreTransferMethod;
 use mefikit::tools::meshless::DistanceWeighting as CoreDistanceWeighting;
 
 use crate::ffi::Error;
 use crate::ffi::bridge::{
     Dimension, DistanceWeighting, ElementType, FieldNature, MedWriteMode, OptionalDimension,
+    PointLocation, TransferMethod, TransferMethodKind,
 };
 
 macro_rules! mirrored_enum {
@@ -95,6 +98,15 @@ mirrored_enum! {
     }
 }
 
+mirrored_enum! {
+    PointLocation => CorePointLocation,
+    variants {
+        Centroid => Centroid,
+        Barycenter => Barycenter,
+        StrictInterior => StrictInterior,
+    }
+}
+
 impl From<CoreDimension> for Dimension {
     fn from(dimension: CoreDimension) -> Self {
         match dimension {
@@ -134,6 +146,36 @@ impl Debug for OptionalDimension {
 }
 
 impl ElementType {
+    /// Rebuilds an element type from the raw discriminant used in flat block
+    /// lists.
+    pub fn from_code(code: u8) -> Result<Self, Error> {
+        match code {
+            code if code == Self::VERTEX.repr => Ok(Self::VERTEX),
+            code if code == Self::SEG2.repr => Ok(Self::SEG2),
+            code if code == Self::SEG3.repr => Ok(Self::SEG3),
+            code if code == Self::SEG4.repr => Ok(Self::SEG4),
+            code if code == Self::PLINE.repr => Ok(Self::PLINE),
+            code if code == Self::TRI3.repr => Ok(Self::TRI3),
+            code if code == Self::TRI6.repr => Ok(Self::TRI6),
+            code if code == Self::TRI7.repr => Ok(Self::TRI7),
+            code if code == Self::QUAD4.repr => Ok(Self::QUAD4),
+            code if code == Self::QUAD8.repr => Ok(Self::QUAD8),
+            code if code == Self::QUAD9.repr => Ok(Self::QUAD9),
+            code if code == Self::PGON.repr => Ok(Self::PGON),
+            code if code == Self::QPOLY.repr => Ok(Self::QPOLY),
+            code if code == Self::TET4.repr => Ok(Self::TET4),
+            code if code == Self::TET10.repr => Ok(Self::TET10),
+            code if code == Self::HEX8.repr => Ok(Self::HEX8),
+            code if code == Self::HEX21.repr => Ok(Self::HEX21),
+            code if code == Self::WEDGE6.repr => Ok(Self::WEDGE6),
+            code if code == Self::WEDGE15.repr => Ok(Self::WEDGE15),
+            code if code == Self::PHED.repr => Ok(Self::PHED),
+            code => Err(Error::InvalidArgument(format!(
+                "ElementType discriminant {code} is unknown"
+            ))),
+        }
+    }
+
     /// Converts a mefikit element type into its C++ mirror.
     #[must_use]
     pub fn from_core(element_type: CoreElementType) -> Self {
@@ -160,6 +202,18 @@ impl ElementType {
             CoreElementType::PHED => Self::PHED,
             other => panic!("no C++ mirror for mefikit element type {other:?}"),
         }
+    }
+}
+
+impl Debug for DistanceWeighting {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.repr {
+            repr if repr == Self::Constant.repr => "Constant",
+            repr if repr == Self::InverseDistance.repr => "InverseDistance",
+            repr if repr == Self::CompactSupport.repr => "CompactSupport",
+            repr if repr == Self::Gaussian.repr => "Gaussian",
+            repr => return write!(f, "DistanceWeighting({repr})"),
+        })
     }
 }
 
@@ -193,4 +247,67 @@ impl DistanceWeighting {
             ))),
         }
     }
+}
+
+impl Debug for TransferMethodKind {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.repr {
+            repr if repr == Self::ConstantPiecewise.repr => "ConstantPiecewise",
+            repr if repr == Self::ConservativeP0.repr => "ConservativeP0",
+            repr if repr == Self::InverseDistance.repr => "InverseDistance",
+            repr if repr == Self::MovingLeastSquares.repr => "MovingLeastSquares",
+            repr => return write!(f, "TransferMethodKind({repr})"),
+        })
+    }
+}
+
+impl TransferMethod {
+    /// Converts the generic C++ method description into a mefikit method.
+    pub fn to_core(self) -> Result<CoreTransferMethod, Error> {
+        let Self {
+            kind,
+            point_location,
+            k,
+            exponent,
+            weighting,
+        } = self;
+
+        let kind = kind.repr;
+        if kind == TransferMethodKind::ConstantPiecewise.repr {
+            let point_location = point_location.to_core()?;
+            return match point_location {
+                CorePointLocation::Centroid => Ok(CoreTransferMethod::ConstantPiecewise {
+                    point_location: CorePointLocation::Centroid,
+                }),
+                CorePointLocation::Barycenter => Err(unsupported_point_location("Barycenter")),
+                CorePointLocation::StrictInterior => {
+                    Err(unsupported_point_location("StrictInterior"))
+                }
+                _ => Err(Error::InvalidArgument(
+                    "PointLocation discriminant is unknown".to_owned(),
+                )),
+            };
+        }
+        if kind == TransferMethodKind::ConservativeP0.repr {
+            return Ok(CoreTransferMethod::ConservativeP0);
+        }
+        if kind == TransferMethodKind::InverseDistance.repr {
+            return Ok(CoreTransferMethod::InverseDistance { k, exponent });
+        }
+        if kind == TransferMethodKind::MovingLeastSquares.repr {
+            return Ok(CoreTransferMethod::MovingLeastSquares {
+                k,
+                weighting: weighting.to_core(exponent)?,
+            });
+        }
+        Err(Error::InvalidArgument(format!(
+            "TransferMethodKind discriminant {kind} is unknown"
+        )))
+    }
+}
+
+fn unsupported_point_location(name: &str) -> Error {
+    Error::InvalidArgument(format!(
+        "PointLocation::{name} is not implemented by mefikit; use PointLocation::Centroid"
+    ))
 }

@@ -1,6 +1,6 @@
 //! The cxx bridge: the complete C++ API surface.
 //!
-//! The bridge declares meshes (`UMesh`), transfers (`Transfer`) and MED file
+//! The bridge declares meshes (`UMesh`), transfer operators, and MED file
 //! containers/selections. Method bodies live in `crate::mesh`,
 //! `crate::med` and `crate::transfer`.
 
@@ -11,8 +11,8 @@ use ndarray as nd;
 
 use mefikit::prelude as mf;
 
-pub use crate::med::{inspect_med, read_med, write_med};
-pub use crate::mesh::nodes_per_element;
+pub use crate::mesh::{nodes_per_element, set_field};
+pub use crate::transfer::transfer_field;
 
 /// An error crossing the C++ boundary as a `rust::Error`.
 #[derive(Debug)]
@@ -49,18 +49,11 @@ impl From<nd::ShapeError> for Error {
 /// An owned mefikit mesh, opaque to C++.
 pub struct UMesh {
     pub(crate) mesh: mf::UMesh,
-    /// Field blocks staged until every element type at their dimension is set.
-    pub(crate) pending_fields:
-        BTreeMap<String, BTreeMap<mf::ElementType, nd::ArcArray<f64, nd::IxDyn>>>,
 }
 
 /// A transfer operator prepared once and applied many times.
-///
-/// The same type is returned by every `prepare_*` constructor, so the target
-/// update logic is shared by all transfer methods.
-pub struct Transfer {
+pub struct TransferOperator {
     pub(crate) operator: mf::TransferOperator,
-    pub(crate) default_value: f64,
     pub(crate) src_dim: mf::Dimension,
     pub(crate) n_src: usize,
     pub(crate) src_shape: MeshShape,
@@ -72,6 +65,13 @@ pub struct MedSelection {
     /// `true` means "load everything", which core represents as `None`.
     pub(crate) all: bool,
     pub(crate) selection: mf::MedSelection,
+}
+
+/// A per-mesh MED selection builder, opaque to C++.
+pub struct MeshSelection {
+    /// `true` means "load every field", which core represents as `None`.
+    pub(crate) all: bool,
+    pub(crate) selection: mf::MeshSelection,
 }
 
 /// A MED file container with named meshes, opaque to C++.
@@ -191,6 +191,36 @@ pub mod bridge {
         Gaussian,
     }
 
+    /// Where the piecewise-constant method samples a target cell.
+    ///
+    /// Only `Centroid` is implemented by the current mefikit core.
+    enum PointLocation {
+        Centroid,
+        Barycenter,
+        StrictInterior,
+    }
+
+    /// Discriminant of [`TransferMethod`].
+    enum TransferMethodKind {
+        ConstantPiecewise,
+        ConservativeP0,
+        InverseDistance,
+        MovingLeastSquares,
+    }
+
+    /// Description of a transfer method.
+    ///
+    /// Prefer the factories in `<mefikit/mefikit.hpp>` so the fields a variant
+    /// does not use stay zeroed.
+    #[derive(Clone, Copy, Debug)]
+    struct TransferMethod {
+        kind: TransferMethodKind,
+        point_location: PointLocation,
+        k: usize,
+        exponent: f64,
+        weighting: DistanceWeighting,
+    }
+
     /// Shape of one element-type block of a field.
     #[derive(Clone, Copy, Debug)]
     struct FieldInfo {
@@ -271,12 +301,15 @@ pub mod bridge {
         /// regular or poly element blocks.
         type UMesh;
 
-        /// A prepared transfer operator. Build it with one of the `prepare_*`
-        /// methods, then apply it to any number of source fields.
-        type Transfer;
+        /// A prepared transfer operator. Build it with `prepare`, then apply it
+        /// to any number of source fields.
+        type TransferOperator;
 
-        /// A builder for partial MED reads.
+        /// A builder for partial whole-file MED reads.
         type MedSelection;
+
+        /// A builder for partial single-mesh MED reads.
+        type MeshSelection;
 
         /// A multi-mesh MED container.
         type MedFile;
@@ -322,17 +355,32 @@ pub mod bridge {
             indices: &CxxVector<i64>,
         );
 
+        /// Selects every field and step of one mesh.
+        #[Self = "MeshSelection"]
+        fn all() -> Box<MeshSelection>;
+
+        /// Selects only mesh geometry and groups.
+        #[Self = "MeshSelection"]
+        fn none() -> Box<MeshSelection>;
+
+        /// Clears the per-mesh selection.
+        fn clear(self: &mut MeshSelection);
+
+        /// Selects every field and step of the mesh.
+        fn select_all(self: &mut MeshSelection);
+
+        /// Selects one field with all its steps.
+        fn add_field_all(self: &mut MeshSelection, field: &str);
+
+        /// Selects one field step; negative indices count from the end.
+        fn add_field_step(self: &mut MeshSelection, field: &str, index: i64);
+
+        /// Selects several field steps; negative indices count from the end.
+        fn add_field_steps(self: &mut MeshSelection, field: &str, indices: &CxxVector<i64>);
+
         /// Reads every selected mesh from a MED file.
         #[Self = "MedFile"]
         fn read(path: &str, selection: &MedSelection) -> Result<Box<MedFile>>;
-
-        /// Reads one named mesh with the corresponding selection.
-        #[Self = "MedFile"]
-        fn read_mesh(path: &str, mesh_name: &str, selection: &MedSelection) -> Result<Box<UMesh>>;
-
-        /// Reads MED metadata without loading mesh or field arrays.
-        #[Self = "MedFile"]
-        fn inspect(path: &str) -> Result<Box<MedFileStructure>>;
 
         /// Creates an empty MED container.
         #[Self = "MedFile"]
@@ -367,6 +415,12 @@ pub mod bridge {
         /// Removes a named mesh.
         fn remove(self: &mut MedFile, name: &str) -> Result<()>;
 
+        /// Number of meshes.
+        fn len(self: &MedFileStructure) -> usize;
+
+        /// Whether the file has no mesh.
+        fn is_empty(self: &MedFileStructure) -> bool;
+
         /// Mesh names, sorted.
         fn mesh_names(self: &MedFileStructure) -> Vec<String>;
 
@@ -385,28 +439,22 @@ pub mod bridge {
         /// Metadata for one named field.
         fn field(self: &MedFileStructure, name: &str) -> Result<MedFieldInfo>;
 
-        /// Reads one named MED mesh with a selection.
-        fn read_med(path: &str, mesh_name: &str, selection: &MedSelection) -> Result<Box<UMesh>>;
+        /// Reads one named mesh with a per-mesh selection.
+        #[Self = "MedFile"]
+        fn read_mesh(path: &str, mesh_name: &str, selection: &MeshSelection) -> Result<Box<UMesh>>;
 
         /// Writes one named mesh to a MED file.
-        fn write_med(path: &str, mesh_name: &str, mode: MedWriteMode, mesh: &UMesh) -> Result<()>;
+        #[Self = "MedFile"]
+        fn write_mesh(path: &str, mesh_name: &str, mode: MedWriteMode, mesh: &UMesh) -> Result<()>;
 
         /// Reads MED metadata without loading mesh or field arrays.
-        fn inspect_med(path: &str) -> Result<Box<MedFileStructure>>;
+        #[Self = "MedFile"]
+        fn inspect(path: &str) -> Result<Box<MedFileStructure>>;
 
         /// Creates an empty mesh from a row-major `(n_nodes, space_dim)` array.
         #[Self = "UMesh"]
         fn from_coords(
             coords: &CxxVector<f64>,
-            n_nodes: usize,
-            space_dim: usize,
-        ) -> Result<Box<UMesh>>;
-
-        /// Slice variant of [`from_coords`], usable without a `std::vector`
-        /// intermediate (for example directly from a foreign array).
-        #[Self = "UMesh"]
-        fn from_coords_slice(
-            coords: &[f64],
             n_nodes: usize,
             space_dim: usize,
         ) -> Result<Box<UMesh>>;
@@ -431,12 +479,22 @@ pub mod bridge {
             offsets: &CxxVector<usize>,
         ) -> Result<()>;
 
-        /// Sets field `name` on one element type.
+        /// Sets field `name` over every element type of one dimension.
         ///
-        /// `values` is row-major `(num_elements(element_type), n_components)`.
-        /// Calling this once per element type builds a field spanning several
-        /// blocks at the same topological dimension.
+        /// `element_types` holds one element type per block, as cxx's raw
+        /// discriminants, and `values` holds the blocks back to back in that
+        /// order. C++ callers should use the `mefikit::set_field` wrapper in the
+        /// umbrella header.
         fn set_field(
+            mesh: &mut UMesh,
+            name: &str,
+            element_types: &CxxVector<u8>,
+            n_components: usize,
+            values: &CxxVector<f64>,
+        ) -> Result<()>;
+
+        /// Sets a field on a mesh with a single block at its dimension.
+        fn set_field_uniform(
             self: &mut UMesh,
             name: &str,
             element_type: ElementType,
@@ -444,8 +502,18 @@ pub mod bridge {
             values: &CxxVector<f64>,
         ) -> Result<()>;
 
+        /// Checks the mesh is internally consistent.
+        fn validate_structure(self: &UMesh) -> Result<()>;
+
+        /// Reads a mesh; the format follows the file extension.
+        #[Self = "UMesh"]
+        fn read(path: &str) -> Result<Box<UMesh>>;
+
+        /// Writes the mesh; the format follows the file extension.
+        fn write(self: &UMesh, path: &str) -> Result<()>;
+
         /// Zero-copy view of field `name` on one element type, row-major
-        /// `(num_elements(element_type), n_components)`.
+        /// `(n_elements_of(element_type), n_components)`.
         ///
         /// The slice is invalidated by any mutable operation on the mesh.
         unsafe fn field_values<'a>(
@@ -453,9 +521,6 @@ pub mod bridge {
             name: &str,
             element_type: ElementType,
         ) -> Result<&'a [f64]>;
-
-        /// Number of cells carried by one element type, or 0 if the block is absent.
-        fn num_elements(self: &UMesh, element_type: ElementType) -> usize;
 
         /// Number of nodes in the mesh.
         fn n_nodes(self: &UMesh) -> usize;
@@ -549,94 +614,79 @@ pub mod bridge {
         /// Next free step number of a time series on one dimension.
         fn next_step(self: &UMesh, base: &str, dimension: Dimension) -> Result<u64>;
 
-        /// Prepares a measure-weighted conservative P0 transfer.
-        ///
-        /// Supports same-dimensional transfers and downcasts from higher- to
-        /// lower-dimensional cells. Uncovered target cells keep `default_value`.
-        #[Self = "Transfer"]
-        fn prepare_conservative_p0(
+        /// Prepares the transfer described by `method`.
+        #[Self = "TransferOperator"]
+        fn prepare(
             src: &UMesh,
             tgt: &UMesh,
-            default_value: f64,
-        ) -> Result<Box<Transfer>>;
+            method: &TransferMethod,
+        ) -> Result<Box<TransferOperator>>;
 
-        /// Prepares a piecewise-constant transfer (source cell containing each
-        /// target cell centroid).
-        #[Self = "Transfer"]
-        fn prepare_constant_piecewise(
+        /// Prepares and applies a transfer in one call.
+        fn transfer_field(
             src: &UMesh,
-            tgt: &UMesh,
+            field_name: &str,
+            tgt: &mut UMesh,
+            tgt_field_name: &str,
+            method: &TransferMethod,
             default_value: f64,
-        ) -> Result<Box<Transfer>>;
-
-        /// Prepares an inverse-distance (`k`-nearest-neighbours Shepard)
-        /// transfer.
-        #[Self = "Transfer"]
-        fn prepare_inverse_distance(
-            src: &UMesh,
-            tgt: &UMesh,
-            k: usize,
-            exponent: f64,
-            default_value: f64,
-        ) -> Result<Box<Transfer>>;
-
-        /// Prepares a moving least-squares transfer.
-        ///
-        /// `exponent` is used by `DistanceWeighting::InverseDistance` and
-        /// `DistanceWeighting::CompactSupport`, and ignored by the other
-        /// weightings.
-        #[Self = "Transfer"]
-        fn prepare_moving_least_squares(
-            src: &UMesh,
-            tgt: &UMesh,
-            k: usize,
-            weighting: DistanceWeighting,
-            exponent: f64,
-            default_value: f64,
-        ) -> Result<Box<Transfer>>;
+            nature: FieldNature,
+        ) -> Result<()>;
 
         /// Transfers `field_name` from `src` onto `tgt` under `tgt_field_name`.
         ///
-        /// Target cells not covered by the source keep the `default_value`
-        /// passed to the `prepare_*` method.
+        /// Target cells not covered by the source keep `default_value`.
         ///
         /// This is the raw bridge entry point: it must only be called with two
         /// distinct meshes. C++ callers should use `mefikit::apply_update` from
         /// the umbrella header, which enforces that precondition.
         fn apply_update_unchecked(
-            self: &Transfer,
+            self: &TransferOperator,
             src: &UMesh,
             field_name: &str,
             tgt: &mut UMesh,
             tgt_field_name: &str,
+            default_value: f64,
             nature: FieldNature,
         ) -> Result<()>;
 
         /// Source blocks in the flat order used by the matrix.
-        fn source_blocks(self: &Transfer) -> Vec<SourceBlockInfo>;
+        fn source_blocks(self: &TransferOperator) -> Vec<SourceBlockInfo>;
 
         /// Target blocks in matrix order.
-        fn target_blocks(self: &Transfer) -> Vec<TargetBlockInfo>;
+        fn target_blocks(self: &TransferOperator) -> Vec<TargetBlockInfo>;
 
         /// Topological dimension of the source cells.
-        fn source_dimension(self: &Transfer) -> Dimension;
+        fn source_dimension(self: &TransferOperator) -> Dimension;
 
         /// Topological dimension of the target cells.
-        fn target_dimension(self: &Transfer) -> Dimension;
+        fn target_dimension(self: &TransferOperator) -> Dimension;
 
         /// Target measure for each cell of one target element type.
-        unsafe fn target_measure(self: &Transfer, element_type: ElementType) -> Result<&[f64]>;
+        unsafe fn target_measure(
+            self: &TransferOperator,
+            element_type: ElementType,
+        ) -> Result<&[f64]>;
 
         /// CSR row offsets for one target element type.
-        unsafe fn row_offsets(self: &Transfer, element_type: ElementType) -> Result<&[usize]>;
+        unsafe fn row_offsets(
+            self: &TransferOperator,
+            element_type: ElementType,
+        ) -> Result<&[usize]>;
 
         /// Flat source indices for one target element type.
-        unsafe fn source_indices(self: &Transfer, element_type: ElementType) -> Result<&[usize]>;
+        unsafe fn source_indices(
+            self: &TransferOperator,
+            element_type: ElementType,
+        ) -> Result<&[usize]>;
 
         /// Raw matrix weights for one target element type.
-        unsafe fn weights(self: &Transfer, element_type: ElementType) -> Result<&[f64]>;
+        unsafe fn weights(self: &TransferOperator, element_type: ElementType) -> Result<&[f64]>;
 
         /// Raw weights divided by each row's target measure.
-        fn normalized_weights(self: &Transfer, element_type: ElementType) -> Result<Vec<f64>>;
+        fn normalized_weights(
+            self: &TransferOperator,
+            element_type: ElementType,
+        ) -> Result<Vec<f64>>;
     }
 }
