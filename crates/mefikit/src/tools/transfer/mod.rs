@@ -11,5 +11,5 @@ mod transfer_trait;
 
 #[cfg(feature = "io")]
 pub use io::TransferSaveOptions;
-pub use operator::{TransferMethod, TransferOperator};
+pub use operator::{TransferBlock, TransferMethod, TransferOperator};
 pub use transfer_trait::*;

@@ -1,0 +1,359 @@
+#include <mefikit/mefikit.hpp>
+
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+void check(bool condition, const char *what) {
+  if (!condition) {
+    throw std::runtime_error(what);
+  }
+}
+
+void check_close(double actual, double expected, const char *what) {
+  if (std::abs(actual - expected) > 1e-12) {
+    throw std::runtime_error(std::string(what) + ": expected " +
+                             std::to_string(expected) + ", got " +
+                             std::to_string(actual));
+  }
+}
+
+rust::Box<mefikit::UMesh> make_grid(int n, double lo, double hi) {
+  std::vector<double> coords;
+  coords.reserve(static_cast<std::size_t>((n + 1) * (n + 1) * 2));
+  for (int i = 0; i <= n; ++i) {
+    const double x = lo + (hi - lo) * static_cast<double>(i) / n;
+    for (int j = 0; j <= n; ++j) {
+      const double y = lo + (hi - lo) * static_cast<double>(j) / n;
+      coords.push_back(x);
+      coords.push_back(y);
+    }
+  }
+
+  std::vector<std::size_t> conn;
+  conn.reserve(static_cast<std::size_t>(n * n * 4));
+  for (int i = 0; i < n; ++i) {
+    for (int j = 0; j < n; ++j) {
+      const std::size_t n0 = static_cast<std::size_t>(i * (n + 1) + j);
+      conn.insert(conn.end(),
+                  {n0, n0 + 1, n0 + static_cast<std::size_t>(n + 1) + 1,
+                   n0 + static_cast<std::size_t>(n + 1)});
+    }
+  }
+
+  auto mesh = mefikit::UMesh::from_coords(
+      coords, static_cast<std::size_t>((n + 1) * (n + 1)), 2);
+  mesh->add_regular_block(mefikit::ElementType::QUAD4, conn,
+                          static_cast<std::size_t>(n * n));
+  return mesh;
+}
+
+bool contains(const rust::Vec<rust::String> &names, const std::string &name) {
+  for (const rust::String &value : names) {
+    if (static_cast<std::string>(value) == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<std::size_t> ids_of(const rust::Vec<std::size_t> &values) {
+  return std::vector<std::size_t>(values.begin(), values.end());
+}
+
+std::string temp_med_path(const char *suffix) {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  return (std::filesystem::temp_directory_path() /
+          ("mefikit_ffi_" + std::to_string(stamp) + suffix + ".med"))
+      .string();
+}
+
+struct TempFile {
+  std::string path;
+  ~TempFile() {
+    std::error_code error;
+    std::filesystem::remove(path, error);
+  }
+};
+
+void test_mesh_accessors_and_med() {
+  auto mesh = make_grid(2, 0.0, 1.0);
+  mesh->set_field_uniform("pressure", mefikit::ElementType::QUAD4, 1,
+                  {1.0, 2.0, 3.0, 4.0});
+  mesh->set_field_uniform("temperature_step_0_time_0",
+                          mefikit::ElementType::QUAD4, 1,
+                          {10.0, 10.0, 10.0, 10.0});
+  mesh->set_field_uniform("temperature_step_1_time_0.5",
+                          mefikit::ElementType::QUAD4, 1,
+                          {20.0, 20.0, 20.0, 20.0});
+
+  mesh->add_group("wall", mefikit::ElementType::QUAD4, {0, 2});
+  mesh->add_group("extra", mefikit::ElementType::QUAD4, {1, 3});
+
+  check(mesh->n_nodes() == 9, "n_nodes");
+  check(mesh->n_elements() == 4, "n_elements");
+  check(mesh->space_dimension() == 2, "space_dimension");
+  check(mesh->topological_dimension() == mefikit::Dimension::D2,
+        "topological_dimension");
+  check(!mesh->is_empty(), "mesh should not be empty");
+  check(mesh->n_elements_of(mefikit::ElementType::QUAD4) == 4,
+        "n_elements_of(QUAD4)");
+  check(mesh->n_elements_of(mefikit::ElementType::TRI3) == 0,
+        "n_elements_of(TRI3)");
+
+  const rust::Vec<mefikit::ElementType> types = mesh->element_types();
+  check(types.size() == 1 && types[0] == mefikit::ElementType::QUAD4,
+        "element_types");
+
+  const auto coords = mesh->coords();
+  check(coords.size() == 18, "coords size");
+  check_close(coords[0], 0.0, "first x");
+  check_close(coords[1], 0.0, "first y");
+  check_close(coords[16], 1.0, "last x");
+  check_close(coords[17], 1.0, "last y");
+
+  check(mefikit::nodes_per_element(mefikit::ElementType::QUAD4) == 4,
+        "nodes_per_element(QUAD4)");
+  check(mefikit::nodes_per_element(mefikit::ElementType::PGON) == 0,
+        "nodes_per_element(PGON)");
+
+  const auto conn = mesh->regular_connectivity(mefikit::ElementType::QUAD4);
+  check(conn.size() == 16, "regular connectivity size");
+  check(conn[0] == 0 && conn[1] == 1 && conn[2] == 4 && conn[3] == 3,
+        "first QUAD4 connectivity");
+
+  auto poly = mefikit::UMesh::from_coords(
+      std::vector<double>{0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0}, 4, 2);
+  poly->add_poly_block(mefikit::ElementType::PGON, {0, 1, 2, 3}, {4});
+  const auto poly_data =
+      poly->poly_connectivity_data(mefikit::ElementType::PGON);
+  const auto poly_offsets =
+      poly->poly_connectivity_offsets(mefikit::ElementType::PGON);
+  check(poly_data.size() == 4 && poly_offsets.size() == 1 &&
+            poly_offsets[0] == 4,
+        "poly connectivity");
+  check(poly_data[0] == 0 && poly_data[3] == 3, "poly connectivity values");
+
+  check(contains(mesh->group_names(), "wall"), "group_names contains wall");
+  check(contains(mesh->group_names(), "extra"), "group_names contains extra");
+  check(ids_of(mesh->group_ids("wall", mefikit::ElementType::QUAD4)) ==
+            std::vector<std::size_t>({0, 2}),
+        "wall group ids");
+  const rust::Vec<rust::String> wall =
+      mesh->element_groups(mefikit::ElementType::QUAD4, 0);
+  check(contains(wall, "wall"), "element_groups");
+
+  mesh->add_group("added", mefikit::ElementType::QUAD4, {3});
+  check(ids_of(mesh->group_ids("added", mefikit::ElementType::QUAD4)) ==
+            std::vector<std::size_t>({3}),
+        "added group ids");
+  mesh->remove_group("added", mefikit::ElementType::QUAD4, {3});
+  check(mesh->group_ids("added", mefikit::ElementType::QUAD4).empty(),
+        "removed group ids");
+  mesh->delete_group("added");
+  check(!contains(mesh->group_names(), "added"), "delete_group");
+
+  check(contains(mesh->field_names(), "pressure"), "field_names");
+  const mefikit::FieldInfo pressure_info =
+      mesh->field_info("pressure", mefikit::ElementType::QUAD4);
+  check(pressure_info.n_elements == 4 && pressure_info.n_components == 1,
+        "pressure field_info");
+  const auto pressure = mesh->field_values("pressure",
+                                           mefikit::ElementType::QUAD4);
+  check(pressure.size() == 4, "pressure field size");
+  check_close(pressure[0], 1.0, "pressure[0]");
+  check_close(pressure[3], 4.0, "pressure[3]");
+
+  const rust::Vec<mefikit::TimeSeriesInfo> series =
+      mesh->time_series_bases();
+  check(series.size() == 1, "time_series_bases size");
+  check(static_cast<std::string>(series[0].base) == "temperature",
+        "time series base");
+  check(series[0].dimension == mefikit::Dimension::D2,
+        "time series dimension");
+  const rust::Vec<mefikit::TimeStepInfo> steps =
+      mesh->time_steps("temperature");
+  check(steps.size() == 2, "time_steps size");
+  check(steps[0].step == 0 && steps[1].step == 1, "time step numbers");
+  check_close(steps[1].time, 0.5, "time step time");
+  check(mesh->next_step("temperature", mefikit::Dimension::D2) == 2,
+        "next_step");
+
+  TempFile file{temp_med_path("_roundtrip")};
+  mefikit::MedFile::write_mesh(file.path, "fluid", mefikit::MedWriteMode::Overwrite,
+                     *mesh);
+
+  auto structure = mefikit::MedFile::inspect(file.path);
+  check(contains(structure->mesh_names(), "fluid"), "MED mesh name");
+  check(contains(structure->field_names(), "pressure"), "MED pressure");
+  check(contains(structure->field_names(), "temperature"), "MED temperature");
+  check(structure->meshes().size() == 1, "MED mesh metadata count");
+  check(structure->fields().size() == 2, "MED field metadata count");
+
+  const mefikit::MedMeshInfo info = structure->mesh("fluid");
+  check(info.space_dimension == 2 && info.num_nodes == 9 &&
+            info.num_cells == 4,
+        "MED mesh info");
+  check(info.element_types.size() == 1 &&
+            static_cast<std::string>(info.element_types[0].name) == "QU4" &&
+            info.element_types[0].count == 4,
+        "MED element types");
+  check(info.groups.size() == 2, "MED groups");
+
+  const mefikit::MedFieldInfo pressure_field = structure->field("pressure");
+  check(pressure_field.dimension == mefikit::OptionalDimension::D2,
+        "MED field dimension");
+  check(pressure_field.components == 1, "MED field components");
+  check(pressure_field.steps.size() == 1, "MED field steps");
+  const mefikit::MedFieldInfo temperature_field =
+      structure->field("temperature");
+  check(temperature_field.steps.size() == 2, "MED time-series steps");
+
+  auto geometry_selection = mefikit::MeshSelection::none();
+  auto geometry = mefikit::MedFile::read_mesh(file.path, "fluid", *geometry_selection);
+  check(geometry->field_names().empty(), "geometry-only fields");
+  check(contains(geometry->group_names(), "wall"), "geometry-only groups");
+  check(geometry->n_elements() == 4, "geometry-only elements");
+
+  auto empty_selection = mefikit::MeshSelection::none();
+  auto unlisted = mefikit::MedFile::read_mesh(file.path, "fluid", *empty_selection);
+  check(unlisted->field_names().empty(), "geometry-only mesh fields");
+
+  auto pressure_selection = mefikit::MeshSelection::none();
+  pressure_selection->add_field_all("pressure");
+  auto partial = mefikit::MedFile::read_mesh(file.path, "fluid", *pressure_selection);
+  check(contains(partial->field_names(), "pressure"), "selected field");
+  check(!contains(partial->field_names(), "temperature"),
+        "unselected field");
+
+  auto loaded_selection = mefikit::MeshSelection::all();
+  auto loaded = mefikit::MedFile::read_mesh(file.path, "fluid", *loaded_selection);
+  check(contains(loaded->field_names(), "pressure"), "loaded field names");
+  const auto loaded_pressure =
+      loaded->field_values("pressure", mefikit::ElementType::QUAD4);
+  check(loaded_pressure.size() == 4, "loaded pressure size");
+  check_close(loaded_pressure[2], 3.0, "loaded pressure value");
+
+  auto container_selection = mefikit::MedSelection::all();
+  auto container = mefikit::MedFile::read(file.path, *container_selection);
+  check(container->len() == 1 && container->contains("fluid"),
+        "MED container keys");
+  check(container->keys().size() == 1, "MED container key count");
+  {
+    const mefikit::UMesh &fluid = container->mesh("fluid");
+    check(fluid.n_elements() == 4, "MED container mesh");
+  }
+  {
+    mefikit::UMesh &fluid = container->mesh_mut("fluid");
+    fluid.set_field_uniform("pressure", mefikit::ElementType::QUAD4, 1,
+                            {9.0, 9.0, 9.0, 9.0});
+  }
+  {
+    const mefikit::UMesh &fluid = container->mesh("fluid");
+    const auto values =
+        fluid.field_values("pressure", mefikit::ElementType::QUAD4);
+    check_close(values[0], 9.0, "MED container mutable mesh");
+  }
+  auto copied = mefikit::MedFile::empty();
+  check(copied->is_empty(), "empty MED container");
+  copied->insert("copy", *mesh);
+  auto plain = make_grid(1, 0.0, 1.0);
+  copied->insert("plain", *plain);
+  check(copied->contains("copy") && copied->contains("plain"),
+        "MED container insert");
+
+  TempFile copy_file{temp_med_path("_copy")};
+  copied->write(copy_file.path, mefikit::MedWriteMode::Overwrite);
+  auto copy_structure = mefikit::MedFile::inspect(copy_file.path);
+  check(contains(copy_structure->mesh_names(), "copy") &&
+            contains(copy_structure->mesh_names(), "plain"),
+        "written MED container");
+  copied->remove("copy");
+  copied->remove("plain");
+  check(copied->is_empty(), "MED container remove");
+
+  // Generic single-mesh read/write.
+  TempFile generic_file{temp_med_path("_generic")};
+  mesh->write(generic_file.path);
+  auto reread = mefikit::UMesh::read(generic_file.path);
+  reread->validate_structure();
+  check(reread->n_elements() == 4, "generic UMesh read/write");
+  check(contains(reread->field_names(), "pressure"),
+        "generic UMesh field round-trip");
+}
+
+void test_transfer_matrix() {
+  auto src = make_grid(2, 0.0, 1.0);
+  auto tgt = make_grid(4, 0.05, 0.95);
+  auto transfer = mefikit::TransferOperator::prepare(
+      *src, *tgt, mefikit::conservative_p0());
+
+  check(transfer->source_dimension() == mefikit::Dimension::D2,
+        "transfer source dimension");
+  check(transfer->target_dimension() == mefikit::Dimension::D2,
+        "transfer target dimension");
+
+  const rust::Vec<mefikit::SourceBlockInfo> source_blocks =
+      transfer->source_blocks();
+  check(source_blocks.size() == 1, "source block count");
+  check(source_blocks[0].element_type == mefikit::ElementType::QUAD4 &&
+            source_blocks[0].offset == 0 && source_blocks[0].count == 4,
+        "source block");
+
+  const rust::Vec<mefikit::TargetBlockInfo> target_blocks =
+      transfer->target_blocks();
+  check(target_blocks.size() == 1, "target block count");
+  check(target_blocks[0].element_type == mefikit::ElementType::QUAD4 &&
+            target_blocks[0].count == 16,
+        "target block");
+
+  const auto measure =
+      transfer->target_measure(mefikit::ElementType::QUAD4);
+  const auto offsets =
+      transfer->row_offsets(mefikit::ElementType::QUAD4);
+  const auto indices =
+      transfer->source_indices(mefikit::ElementType::QUAD4);
+  const auto weights = transfer->weights(mefikit::ElementType::QUAD4);
+  const rust::Vec<double> normalized =
+      transfer->normalized_weights(mefikit::ElementType::QUAD4);
+
+  check(measure.size() == 16, "target measure size");
+  check(offsets.size() == 17, "row offsets size");
+  check(offsets[0] == 0 && offsets[16] == weights.size(),
+        "row offsets range");
+  check(indices.size() == weights.size(), "source index count");
+  check(normalized.size() == weights.size(), "normalized weight count");
+  for (std::size_t source : indices) {
+    check(source < 4, "source index range");
+  }
+  for (std::size_t row = 0; row < 16; ++row) {
+    double sum = 0.0;
+    for (std::size_t k = offsets[row]; k < offsets[row + 1]; ++k) {
+      sum += normalized[k];
+    }
+    check_close(sum, 1.0, "normalized row sum");
+  }
+}
+
+} // namespace
+
+int main() {
+  try {
+    test_mesh_accessors_and_med();
+    test_transfer_matrix();
+    std::cout << "C++ API: OK\n";
+    return 0;
+  } catch (const rust::Error &error) {
+    std::cerr << "rust::Error: " << error.what() << '\n';
+    return 1;
+  } catch (const std::exception &error) {
+    std::cerr << "error: " << error.what() << '\n';
+    return 1;
+  }
+}

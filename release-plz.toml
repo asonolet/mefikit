@@ -22,7 +22,7 @@ git_release_enable = false
 name = "mefikit"
 version_group = "mefikit"
 changelog_path = "CHANGELOG.md"
-changelog_include = ["mefipy"]
+changelog_include = ["mefipy", "mefikit-ffi"]
 git_tag_enable = true
 git_release_enable = true
 git_tag_name = "v{{ version }}"
@@ -30,6 +30,14 @@ git_release_name = "v{{ version }}"
 
 [[package]]
 name = "mefipy"
+version_group = "mefikit"
+changelog_update = false
+publish = false
+git_only = true
+git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "mefikit-ffi"
 version_group = "mefikit"
 changelog_update = false
 publish = false
