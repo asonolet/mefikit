@@ -168,6 +168,9 @@ fn reorient_owned(mesh: &UMesh) -> UMesh {
             block.arc_groups().clone(),
         ));
     }
+    if let Some(block) = mesh.field_nodes.clone() {
+        out.field_nodes = Some(block);
+    }
     out
 }
 
@@ -208,6 +211,9 @@ fn reorient_view(mesh: &UMeshView) -> UMesh {
             fields,
             block.arc_groups().clone(),
         ));
+    }
+    if let Some(block) = mesh.clone_field_nodes() {
+        out.set_field_nodes_block(block);
     }
     out
 }

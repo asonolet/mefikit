@@ -147,5 +147,6 @@ pub fn crack(mut mesh: UMesh, cut: &UMeshView) -> UMesh {
             new_node_id += 1;
         }
     }
+    mesh.remove_field_nodes();
     mesh.replace(&index, near_mesh.view())
 }

@@ -1,6 +1,6 @@
 # Field nodes — follow-up implementation plan
 
-Status: todo (not yet implemented). Companion to `docs/NODE_SUPPORT_PLAN.md`.
+Status: implemented (except optional extrude multi-layer replication). Companion to `docs/NODE_SUPPORT_PLAN.md`.
 Agreed policy (see conversation): preserve where obvious, drop where not, aggregate
 node fields by concatenation, stitch drops (no reject).
 
