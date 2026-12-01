@@ -6,7 +6,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use mefikit::prelude as mf;
 use mefikit::tools::Transfer as _;
 
-use crate::ffi::bridge::{DistanceWeighting, FieldNature};
+use crate::ffi::bridge::{
+    Dimension, DistanceWeighting, ElementType, FieldNature, SourceBlockInfo, TargetBlockInfo,
+};
 use crate::ffi::{Error, MeshShape, Transfer, UMesh};
 
 impl Transfer {
@@ -150,6 +152,92 @@ impl Transfer {
             self.default_value,
         );
         Ok(())
+    }
+
+    /// Source blocks in the flat order used by the matrix.
+    #[must_use]
+    pub fn source_blocks(&self) -> Vec<SourceBlockInfo> {
+        let mut offset = 0;
+        self.operator
+            .source_blocks()
+            .iter()
+            .map(|(element_type, count)| {
+                let info = SourceBlockInfo {
+                    element_type: ElementType::from_core(*element_type),
+                    offset,
+                    count: *count,
+                };
+                offset += *count;
+                info
+            })
+            .collect()
+    }
+
+    /// Target blocks in matrix order.
+    #[must_use]
+    pub fn target_blocks(&self) -> Vec<TargetBlockInfo> {
+        self.operator
+            .target_blocks()
+            .map(|(element_type, count)| TargetBlockInfo {
+                element_type: ElementType::from_core(element_type),
+                count,
+            })
+            .collect()
+    }
+
+    /// Topological dimension of the source cells.
+    #[must_use]
+    pub fn source_dimension(&self) -> Dimension {
+        self.operator.src_dim().into()
+    }
+
+    /// Topological dimension of the target cells.
+    #[must_use]
+    pub fn target_dimension(&self) -> Dimension {
+        self.operator.tgt_dim().into()
+    }
+
+    /// Target measure for each cell of one target element type.
+    pub fn target_measure(&self, element_type: ElementType) -> Result<&[f64], Error> {
+        Ok(self.block(element_type)?.target_measure)
+    }
+
+    /// CSR row offsets for one target element type.
+    pub fn row_offsets(&self, element_type: ElementType) -> Result<&[usize], Error> {
+        Ok(self.block(element_type)?.row_ptr)
+    }
+
+    /// Flat source indices for one target element type.
+    pub fn source_indices(&self, element_type: ElementType) -> Result<&[usize], Error> {
+        Ok(self.block(element_type)?.source_indices)
+    }
+
+    /// Raw matrix weights for one target element type.
+    pub fn weights(&self, element_type: ElementType) -> Result<&[f64], Error> {
+        Ok(self.block(element_type)?.weights)
+    }
+
+    /// Raw weights divided by each row's target measure.
+    pub fn normalized_weights(&self, element_type: ElementType) -> Result<Vec<f64>, Error> {
+        let block = self.block(element_type)?;
+        let mut normalized = Vec::with_capacity(block.weights.len());
+        for row in 0..block.target_measure.len() {
+            let measure = block.target_measure[row];
+            let (start, end) = (block.row_ptr[row], block.row_ptr[row + 1]);
+            normalized.extend(
+                block.weights[start..end]
+                    .iter()
+                    .map(|weight| weight / measure),
+            );
+        }
+        Ok(normalized)
+    }
+
+    fn block(&self, element_type: ElementType) -> Result<mf::TransferBlock<'_>, Error> {
+        let element_type = element_type.to_core()?;
+        self.operator.block(element_type).ok_or_else(|| {
+            Error::InvalidArgument(format!("transfer has no target block for {element_type:?}"))
+        })
     }
 
     fn build(

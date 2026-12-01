@@ -86,6 +86,24 @@ pub(crate) struct RowSparse {
     pub(crate) weights: Vec<f64>,
 }
 
+/// Read-only view of one target element type's sparse transfer data.
+///
+/// `source_indices` are flat indices into the concatenation of the source
+/// blocks returned by [`TransferOperator::source_blocks`], in that order.
+#[derive(Clone, Copy, Debug)]
+pub struct TransferBlock<'a> {
+    /// Element type of the target cells described by this block.
+    pub target_element_type: ElementType,
+    /// Measure of each target cell; `1.0` for the interpolation methods.
+    pub target_measure: &'a [f64],
+    /// Row start/end offsets into `source_indices` and `weights`.
+    pub row_ptr: &'a [usize],
+    /// Flat source cell index of each non-zero entry.
+    pub source_indices: &'a [usize],
+    /// Raw (unnormalized) weight of each non-zero entry.
+    pub weights: &'a [f64],
+}
+
 /// A unified sparse transfer operator, shared by all four transfer methods.
 ///
 /// The source cells are flattened over the per-element-type field arrays in `BTreeMap` order,
@@ -165,6 +183,32 @@ impl TransferOperator {
         self.data
             .iter()
             .map(|(et, rows)| (*et, rows.target_measure.len()))
+    }
+
+    /// Read-only sparse data for one target element type.
+    pub fn block(&self, target_element_type: ElementType) -> Option<TransferBlock<'_>> {
+        self.data
+            .iter()
+            .find(|(et, _)| *et == target_element_type)
+            .map(|(et, rows)| TransferBlock {
+                target_element_type: *et,
+                target_measure: rows.target_measure.as_slice().unwrap(),
+                row_ptr: &rows.row_ptr,
+                source_indices: &rows.src_idx,
+                weights: &rows.weights,
+            })
+    }
+
+    /// Read-only sparse data for every target element type, in `BTreeMap`
+    /// element-type order.
+    pub fn blocks(&self) -> impl Iterator<Item = TransferBlock<'_>> + '_ {
+        self.data.iter().map(|(et, rows)| TransferBlock {
+            target_element_type: *et,
+            target_measure: rows.target_measure.as_slice().unwrap(),
+            row_ptr: &rows.row_ptr,
+            source_indices: &rows.src_idx,
+            weights: &rows.weights,
+        })
     }
 
     #[cfg(feature = "io")]
@@ -376,4 +420,29 @@ pub(crate) fn build_row_ptr(indices: &nd::Array2<usize>) -> Vec<usize> {
         row_ptr.push((j + 1) * k);
     }
     row_ptr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_exposes_sparse_data() {
+        let operator = TransferOperator::from_neighbours(
+            Dimension::D2,
+            Dimension::D2,
+            3,
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1], [2, 2]]),
+            nd::arr2(&[[0.25, 0.75], [1.0, 1.0]]),
+        );
+
+        let block = operator.block(ElementType::QUAD4).unwrap();
+        assert_eq!(block.target_element_type, ElementType::QUAD4);
+        assert_eq!(block.target_measure, &[1.0, 1.0]);
+        assert_eq!(block.row_ptr, &[0, 2, 4]);
+        assert_eq!(block.source_indices, &[0, 1, 2, 2]);
+        assert_eq!(block.weights, &[0.25, 0.75, 1.0, 1.0]);
+        assert_eq!(operator.blocks().count(), 1);
+    }
 }

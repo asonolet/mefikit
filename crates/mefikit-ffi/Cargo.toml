@@ -18,7 +18,7 @@ bench = false
 cxx = { workspace = true }
 ndarray = { workspace = true }
 
-mefikit = { path = "../mefikit", features = ["rayon"] }
+mefikit = { path = "../mefikit", features = ["io", "rayon"] }
 
 [build-dependencies]
 cxx-build = { workspace = true }

@@ -1,21 +1,24 @@
 //! Minimal C++ bindings for mefikit, built with [`cxx`](https://cxx.rs).
 //!
-//! The C++ API is deliberately limited to:
+//! The C++ API exposes:
 //!
-//! - building a [`UMesh`] from coordinates and element blocks;
-//! - reading and writing one element type's field values;
+//! - building and inspecting a [`UMesh`] and its fields, groups and
+//!   time-series metadata;
+//! - reading, inspecting and writing named meshes in MED files;
 //! - preparing and applying any of mefikit's four transfer methods:
 //!   conservative P0, piecewise-constant, inverse-distance and moving
-//!   least-squares.
+//!   least-squares;
+//! - reading the prepared transfer matrix.
 //!
 //! Everything C++ can see is declared in [`ffi::bridge`]. The implementation
-//! lives in [`mesh`] and [`transfer`].
+//! lives in `mesh`, `med` and `transfer`.
 
 mod error;
 pub mod ffi;
+mod med;
 mod mesh;
 mod transfer;
 mod types;
 
 pub use error::Error;
-pub use ffi::{Transfer, UMesh};
+pub use ffi::{MedFile, MedFileStructure, MedSelection, Transfer, UMesh};

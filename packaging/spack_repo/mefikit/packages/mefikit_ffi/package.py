@@ -26,6 +26,7 @@ class MefikitFfi(Package):
     version("develop", branch="dev")
 
     depends_on("c", type="build")
+    depends_on("cmake", type="build")
     depends_on("cxx", type="build")
     depends_on("rust@1.90:", type="build")
 

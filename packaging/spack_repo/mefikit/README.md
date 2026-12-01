@@ -45,7 +45,8 @@ pkg-config --cflags --libs mefikit-ffi
 ## Notes
 
 - The recipe builds the Rust `mefikit-ffi` crate with Cargo and compiles the
-  cxx bridge glue with the Spack C++ compiler.
+  cxx bridge glue with the Spack C++ compiler. MED support builds HDF5 from
+  source, so CMake and a C/C++ toolchain are build dependencies.
 - Cargo fetches the locked crates.io dependencies during the build. For an
   offline site, provide a Cargo vendor/mirror or add the dependencies to the
   Spack package as needed.
