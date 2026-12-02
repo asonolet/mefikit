@@ -79,7 +79,7 @@ fn sort_field_nodes(c: &mut Criterion) {
                     m
                 },
                 |mut m| {
-                    m.sort_field_nodes();
+                    let _ = m.set_field_nodes((0..m.coords().nrows()).rev().collect());
                     black_box(m.field_node_ids().unwrap().len());
                 },
                 BatchSize::LargeInput,

@@ -554,9 +554,6 @@ pub mod bridge {
         /// Removes node field `name`, returning its row-major values.
         fn remove_node_field(self: &mut UMesh, name: &str) -> Vec<f64>;
 
-        /// Sorts the node support by node id (ascending).
-        fn sort_field_nodes(self: &mut UMesh);
-
         /// Returns the row-major values of node field `name` at one node.
         fn node_field_at(self: &UMesh, name: &str, node: usize) -> Result<Vec<f64>>;
 

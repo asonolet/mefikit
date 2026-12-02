@@ -23,6 +23,7 @@ use super::element::{etype_to_str, str_to_etype};
 use crate::pyfield::PyField;
 use crate::pyfields::PyFieldsMapping;
 use crate::pygroups::PyGroupsMapping;
+use crate::pynodefields::PyNodeFieldsMapping;
 use crate::pytimeseries::PyTimeSeriesMapping;
 use crate::select::{PySelectionResult, extract_selector, selector_to_selection};
 
@@ -163,6 +164,13 @@ impl PyUMesh {
     }
 
     #[getter]
+    fn node_fields(slf: &Bound<'_, Self>) -> PyNodeFieldsMapping {
+        PyNodeFieldsMapping {
+            mesh: slf.clone().unbind(),
+        }
+    }
+
+    #[getter]
     fn time_series(slf: &Bound<'_, Self>) -> PyTimeSeriesMapping {
         PyTimeSeriesMapping {
             mesh: slf.clone().unbind(),
@@ -279,11 +287,6 @@ impl PyUMesh {
         self.inner
             .set_node_field(name, values.as_array().to_shared().into_dyn())
             .map_err(pyo3::exceptions::PyValueError::new_err)
-    }
-
-    /// Sort the node-support block by node id (ascending).
-    fn sort_field_nodes(&mut self) {
-        self.inner.sort_field_nodes();
     }
 
     /// Value of node field `name` at a single node (O(log n)), or None.
@@ -497,6 +500,23 @@ impl PyUMesh {
     fn eval_update(&mut self, name: &str, expr: PyField, dim: Option<usize>) {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
         self.inner.eval_update_field(name, dim, expr.into());
+    }
+
+    #[pyo3(signature = (expr,))]
+    fn eval_node<'py>(
+        &self,
+        py: Python<'py>,
+        expr: PyField,
+    ) -> Bound<'py, np::PyArray<f64, nd::IxDyn>> {
+        let f = self.inner.eval_node_field(expr.into());
+        np::PyArray::from_array(py, &f)
+    }
+
+    #[pyo3(signature = (name, expr))]
+    fn eval_update_node(&mut self, name: &str, expr: PyField) -> bool {
+        self.inner
+            .eval_update_node_field(name, expr.into())
+            .is_some()
     }
 
     fn split(&self) -> Self {

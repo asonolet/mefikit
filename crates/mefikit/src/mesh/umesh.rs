@@ -1,4 +1,5 @@
 use crate::mesh::{ElementLike, FieldBase, FieldView, NodeFieldView};
+use crate::tools::fieldexpr::{Evaluable, FieldExpr};
 
 use super::dimension::Dimension;
 use super::element::{Element, ElementId, ElementMut, ElementType, Regularity};
@@ -349,13 +350,21 @@ where
         Some(NodeFieldView { ids, values })
     }
 
+    /// Iterates over the node fields as `(name, view)` pairs.
+    pub fn node_fields<'a>(&'a self) -> impl Iterator<Item = (String, NodeFieldView<'a>)> {
+        let names = self.node_field_names();
+        names
+            .into_iter()
+            .filter_map(move |name| self.node_field(&name).map(|view| (name, view)))
+    }
+
     /// Checks the node-support block against its invariants and the mesh geometry.
     ///
     /// The support must be a regular `VERTEX` connectivity with one unique,
     /// ascending node id per cell. Every node of the highest-dimensional
     /// geometric elements must belong to the support. Fields must have one value
     /// row per support node.
-    pub fn validate_field_nodes(&self) -> Result<(), String> {
+    pub(crate) fn validate_field_nodes(&self) -> Result<(), String> {
         let Some(block) = self.field_nodes.as_ref() else {
             return Ok(());
         };
@@ -807,12 +816,10 @@ impl UMesh {
     /// node fields are therefore never silently reinterpreted on a new support.
     /// Call [`Self::validate_field_nodes`] or [`Self::validate_structure`] to
     /// check the coverage rule.
-    pub fn set_field_nodes(&mut self, ids: Vec<usize>) -> Result<(), String> {
-        if let Some(window) = ids.windows(2).find(|window| window[0] >= window[1]) {
-            return Err(format!(
-                "Node support ids must be unique and sorted ascending; found {} before {}.",
-                window[0], window[1]
-            ));
+    pub fn set_field_nodes(&mut self, mut ids: Vec<usize>) -> Result<(), String> {
+        ids.sort_unstable();
+        if ids.windows(2).any(|w| w[0] == w[1]) {
+            return Err("Node support ids must be unique.".to_string());
         }
         if let Some(&node) = ids.iter().find(|&&node| node >= self.coords.nrows()) {
             return Err(format!(
@@ -825,8 +832,13 @@ impl UMesh {
             nd::Array2::from_shape_vec((n, 1), ids).map_err(|error| error.to_string())?;
         let block =
             ElementBlock::new_regular(ElementType::VERTEX, connectivity.into_shared(), None, None);
+        let old = self.field_nodes.take();
         self.field_nodes = Some(block);
-        self.validate_field_nodes()
+        if let Err(error) = self.validate_field_nodes() {
+            self.field_nodes = old;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Removes the node-support block and every node field it carries.
@@ -864,7 +876,17 @@ impl UMesh {
                 block.len()
             ));
         }
-        block.fields.insert(name.to_string(), values);
+        let previous = block.fields.insert(name.to_string(), values);
+        let _ = block;
+        if let Err(error) = self.validate_field_nodes() {
+            let block = self.field_nodes.as_mut().unwrap();
+            if let Some(previous) = previous {
+                block.fields.insert(name.to_string(), previous);
+            } else {
+                block.fields.remove(name);
+            }
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -873,12 +895,28 @@ impl UMesh {
         self.field_nodes.as_mut()?.fields.remove(name)
     }
 
+    /// Evaluates and stores a node field, returning the previous value if any.
+    pub fn update_node_field(
+        &mut self,
+        name: &str,
+        values: nd::ArcArrayD<f64>,
+    ) -> Option<nd::ArcArrayD<f64>> {
+        let previous = self.remove_node_field(name);
+        if self.set_node_field(name, values).is_err() {
+            if let Some(prev) = previous.clone() {
+                let _ = self.set_node_field(name, prev);
+            }
+            return None;
+        }
+        previous
+    }
+
     /// Sorts the node-support block by node id (ascending).
     ///
     /// Permutation is applied to the connectivity, families, fields and groups,
     /// so the support invariants are preserved. Use this after manually editing
     /// the block through [`Self::field_nodes_mut`].
-    pub fn sort_field_nodes(&mut self) {
+    pub(crate) fn sort_field_nodes(&mut self) {
         let Some(block) = self.field_nodes.take() else {
             return;
         };
@@ -953,6 +991,44 @@ impl UMesh {
         let idx = ids.as_slice().unwrap().binary_search(&node).ok()?;
         let field = block.fields.get(name)?;
         Some(field.index_axis(nd::Axis(0), idx))
+    }
+
+    /// Evaluates a field expression on the node support and returns the result.
+    pub fn eval_node_field(&self, expr: FieldExpr) -> nd::ArcArrayD<f64> {
+        let ids = self.field_node_ids().expect("mesh has no node support");
+        let n = ids.len();
+        let coords = self.coords().select(nd::Axis(0), ids.as_slice().unwrap());
+        let mut temp = UMesh::new(coords.to_owned().into_shared());
+        let conn = nd::Array2::from_shape_vec((n, 1), (0..n).collect()).expect("conn");
+        let mut fields_map: BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
+        if let Some(block) = self.field_nodes.as_ref() {
+            for (name, f) in &block.fields {
+                fields_map.insert(name.clone(), f.to_owned().into_shared());
+            }
+        }
+        temp.add_regular_block(ElementType::VERTEX, conn.into_shared(), Some(fields_map));
+        let cell_expr = to_cell_expr(expr);
+        let view = temp.view();
+        let result = cell_expr.evaluate(&view, Some(Dimension::D0));
+        let arr = result.0.get(&ElementType::VERTEX).expect("node result");
+        arr.to_owned().into_shared()
+    }
+
+    /// Evaluates and stores a node field, returning the previous value if any.
+    pub fn eval_update_node_field(
+        &mut self,
+        name: &str,
+        expr: FieldExpr,
+    ) -> Option<nd::ArcArrayD<f64>> {
+        let values = self.eval_node_field(expr);
+        let previous = self.remove_node_field(name);
+        if self.set_node_field(name, values).is_err() {
+            if let Some(prev) = previous.clone() {
+                let _ = self.set_node_field(name, prev);
+            }
+            return None;
+        }
+        previous
     }
 
     pub fn validate_structure(&self) -> Result<(), String> {
@@ -1535,6 +1611,31 @@ impl UMesh {
         for block in self.element_blocks.values_mut() {
             block.rename_group_internal(old_name, new_name);
         }
+    }
+}
+
+/// Rewrites `NodeField` references into ordinary `Field` references for
+/// evaluation on a temporary vertex mesh.
+fn to_cell_expr(expr: FieldExpr) -> FieldExpr {
+    match expr {
+        FieldExpr::NodeField(name) => FieldExpr::Field(name),
+        FieldExpr::BinaryExpr {
+            operator,
+            left,
+            right,
+        } => FieldExpr::BinaryExpr {
+            operator,
+            left: std::sync::Arc::new(to_cell_expr((*left).clone())),
+            right: std::sync::Arc::new(to_cell_expr((*right).clone())),
+        },
+        FieldExpr::UnaryExpr { operator, expr } => FieldExpr::UnaryExpr {
+            operator,
+            expr: std::sync::Arc::new(to_cell_expr((*expr).clone())),
+        },
+        FieldExpr::Index(expr, idx) => {
+            FieldExpr::Index(std::sync::Arc::new(to_cell_expr((*expr).clone())), idx)
+        }
+        other => other,
     }
 }
 

@@ -117,6 +117,13 @@ impl PyField {
     pub fn new<'py>(any: &Bound<'py, PyAny>) -> PyResult<PyField> {
         any.try_into()
     }
+
+    #[staticmethod]
+    pub fn node_field(name: &str) -> PyField {
+        PyField {
+            inner: FieldExpr::NodeField(name.to_owned()),
+        }
+    }
     pub fn __add__<'py>(&'py self, other: &Bound<'py, PyAny>) -> PyResult<PyField> {
         let pyf: PyField = other.try_into()?;
         Ok((self.inner.clone() + pyf.inner).into())

@@ -6,7 +6,7 @@
 use ndarray::{self as nd};
 use smallvec::SmallVec;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ops::{Add, Div, Mul, Sub},
     sync::Arc,
 };
@@ -14,7 +14,9 @@ use std::{
 use super::centroids::{centroids, x_center, y_center, z_center};
 use super::measure::measure;
 use super::normals::{normals, nx as normal_x, ny as normal_y, nz as normal_z};
-use crate::mesh::{Dimension, FieldArcD, FieldCowD, FieldOwnedD, UMesh, UMeshBase, UMeshView};
+use crate::mesh::{
+    Dimension, ElementType, FieldArcD, FieldCowD, FieldOwnedD, UMesh, UMeshBase, UMeshView,
+};
 use crate::tools::gradient::{Gradient, GradientOperator};
 use crate::tools::transfer::{FieldNature, Transfer, TransferOperator};
 
@@ -110,6 +112,8 @@ pub enum FieldExpr {
     Array(nd::Array<f64, nd::IxDyn>),
     /// A reference to a named field in the mesh.
     Field(String),
+    /// A reference to a named node field in the mesh.
+    NodeField(String),
     /// A binary operation between two expressions.
     BinaryExpr {
         operator: BinaryOp,
@@ -308,6 +312,11 @@ pub fn field(name: &str) -> FieldExpr {
     FieldExpr::Field(name.to_owned())
 }
 
+/// Creates a field expression referencing a named node field.
+pub fn node_field(name: &str) -> FieldExpr {
+    FieldExpr::NodeField(name.to_owned())
+}
+
 /// Creates a field expression from a constant array.
 pub fn arr<D: nd::Dimension>(arr: nd::Array<f64, D>) -> FieldExpr {
     FieldExpr::Array(arr.into_dyn())
@@ -418,6 +427,9 @@ fn collect_dim_hints(
         FieldExpr::Field(name) => {
             field_dims.extend(field_storage_dims(mesh, name));
         }
+        FieldExpr::NodeField(_) => {
+            field_dims.insert(Dimension::D0);
+        }
         FieldExpr::BinaryExpr { left, right, .. } => {
             collect_dim_hints(left, mesh, found_normal, field_dims);
             collect_dim_hints(right, mesh, found_normal, field_dims);
@@ -495,6 +507,14 @@ impl Evaluable for FieldExpr {
         match self {
             FieldExpr::Array(arr) => FieldCowD::from_array(arr.view().into(), elems.as_slice()),
             FieldExpr::Field(name) => mesh.field(name, Some(dim)).unwrap().into(),
+            FieldExpr::NodeField(name) => {
+                let nf = mesh.node_field(name).expect("node field");
+                let owned = nf.values.to_owned();
+                let cow_arr = nd::ArrayBase::<nd::CowRepr<f64>, _>::from(owned);
+                let mut map = BTreeMap::new();
+                map.insert(ElementType::VERTEX, cow_arr);
+                FieldCowD::new(map)
+            }
             FieldExpr::BinaryExpr {
                 operator,
                 left,

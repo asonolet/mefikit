@@ -468,11 +468,6 @@ impl UMesh {
             .map_or_else(Vec::new, |values| values.iter().copied().collect())
     }
 
-    /// Sorts the node support by node id (ascending).
-    pub fn sort_field_nodes(&mut self) {
-        self.mesh.sort_field_nodes();
-    }
-
     /// Returns the row-major values of node field `name` at one node.
     pub fn node_field_at(&self, name: &str, node: usize) -> Result<Vec<f64>, Error> {
         self.mesh

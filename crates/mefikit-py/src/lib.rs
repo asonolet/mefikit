@@ -7,6 +7,7 @@ mod pyfields;
 mod pygradient;
 mod pygroups;
 mod pymedfile;
+mod pynodefields;
 mod pytimeseries;
 mod pytransfer;
 mod pytransform;
