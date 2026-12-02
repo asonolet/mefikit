@@ -468,6 +468,19 @@ impl UMesh {
             .map_or_else(Vec::new, |values| values.iter().copied().collect())
     }
 
+    /// Sorts the node support by node id (ascending).
+    pub fn sort_field_nodes(&mut self) {
+        self.mesh.sort_field_nodes();
+    }
+
+    /// Returns the row-major values of node field `name` at one node.
+    pub fn node_field_at(&self, name: &str, node: usize) -> Result<Vec<f64>, Error> {
+        self.mesh
+            .node_field_at(name, node)
+            .map(|value| value.iter().copied().collect())
+            .ok_or_else(|| Error::InvalidArgument(format!("no value for node {node}")))
+    }
+
     /// Number of nodes in the mesh.
     #[must_use]
     pub fn n_nodes(&self) -> usize {

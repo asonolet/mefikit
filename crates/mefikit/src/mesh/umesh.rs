@@ -11,10 +11,11 @@ use ndarray::{self as nd};
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::connectivity::{Connectivity, ConnectivityBase};
 use super::element_block::{
-    ElementBlock, ElementBlockBase, ElementBlockView, IntoElementBlockEntry,
+    ArcGroups, ElementBlock, ElementBlockBase, ElementBlockView, IntoElementBlockEntry,
 };
 
 /// An unstrustured mesh.
@@ -510,6 +511,7 @@ where
                 block.arc_groups().clone(),
             ));
         }
+        result.sort_field_nodes();
         result
     }
 
@@ -757,6 +759,7 @@ impl<'a> UMeshView<'a> {
             && selected.is_none()
         {
             umesh.field_nodes = Some(clone_block(field_nodes));
+            umesh.sort_field_nodes();
         }
         umesh
     }
@@ -837,6 +840,7 @@ impl UMesh {
     /// invariants.
     pub(crate) fn set_field_nodes_block(&mut self, block: ElementBlock) {
         self.field_nodes = Some(block);
+        self.sort_field_nodes();
     }
 
     /// Sets a node field on the existing node support.
@@ -867,6 +871,88 @@ impl UMesh {
     /// Removes a node field, returning it when it existed.
     pub fn remove_node_field(&mut self, name: &str) -> Option<nd::ArcArrayD<f64>> {
         self.field_nodes.as_mut()?.fields.remove(name)
+    }
+
+    /// Sorts the node-support block by node id (ascending).
+    ///
+    /// Permutation is applied to the connectivity, families, fields and groups,
+    /// so the support invariants are preserved. Use this after manually editing
+    /// the block through [`Self::field_nodes_mut`].
+    pub fn sort_field_nodes(&mut self) {
+        let Some(block) = self.field_nodes.take() else {
+            return;
+        };
+        let Connectivity::Regular(conn) = &block.connectivity else {
+            self.field_nodes = Some(block);
+            return;
+        };
+        if conn.ncols() != 1 {
+            self.field_nodes = Some(block);
+            return;
+        }
+        let ids: Vec<usize> = conn.column(0).to_vec();
+        let n = ids.len();
+        if n == 0 || ids.windows(2).all(|w| w[0] < w[1]) {
+            self.field_nodes = Some(block);
+            return;
+        }
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| ids[i]);
+
+        let new_ids: Vec<usize> = order.iter().map(|&i| ids[i]).collect();
+        let new_conn =
+            nd::Array2::from_shape_vec((n, 1), new_ids).expect("one node id per support entry");
+
+        let old_fams = block.families().to_vec();
+        let new_fams: Vec<usize> = order.iter().map(|&i| old_fams[i]).collect();
+
+        let mut new_fields: BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
+        for (name, field) in &block.fields {
+            let mut new_shape = field.shape().to_vec();
+            new_shape[0] = n;
+            let mut new = nd::ArrayD::zeros(nd::IxDyn(&new_shape));
+            for (new_i, &old_i) in order.iter().enumerate() {
+                new.index_axis_mut(nd::Axis(0), new_i)
+                    .assign(&field.index_axis(nd::Axis(0), old_i));
+            }
+            new_fields.insert(name.clone(), new.into_shared());
+        }
+
+        let old_groups = block.groups().clone();
+        let mut pos_of_old = vec![0usize; n];
+        for (new_i, &old_i) in order.iter().enumerate() {
+            pos_of_old[old_i] = new_i;
+        }
+        let mut new_groups: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for (name, gset) in &old_groups {
+            let mut newset = BTreeSet::new();
+            for &g in gset {
+                if g < n {
+                    newset.insert(pos_of_old[g]);
+                }
+            }
+            new_groups.insert(name.clone(), newset);
+        }
+
+        let new_block = ElementBlock::new_with_metadata(
+            block.cell_type,
+            Connectivity::new_regular(new_conn.into_shared()),
+            nd::Array1::from_vec(new_fams).into_shared(),
+            new_fields,
+            ArcGroups(Arc::new(new_groups)),
+        );
+        self.field_nodes = Some(new_block);
+    }
+
+    /// Returns the value of node field `name` at a single node, using the sorted
+    /// support for O(log n) lookup. Returns `None` when the mesh has no support,
+    /// the field is absent, or the node is not in the support.
+    pub fn node_field_at<'a>(&'a self, name: &str, node: usize) -> Option<nd::ArrayViewD<'a, f64>> {
+        let block = self.field_nodes.as_ref()?;
+        let ids = self.field_node_ids()?;
+        let idx = ids.as_slice().unwrap().binary_search(&node).ok()?;
+        let field = block.fields.get(name)?;
+        Some(field.index_axis(nd::Axis(0), idx))
     }
 
     pub fn validate_structure(&self) -> Result<(), String> {
@@ -1260,6 +1346,7 @@ impl UMesh {
                 field_nodes.fields.clear();
             }
             extracted.field_nodes = Some(field_nodes);
+            extracted.sort_field_nodes();
         }
         extracted
     }
@@ -1320,6 +1407,7 @@ impl UMesh {
                 field_nodes.fields.clear();
             }
             extracted.field_nodes = Some(field_nodes);
+            extracted.sort_field_nodes();
         }
         extracted
     }

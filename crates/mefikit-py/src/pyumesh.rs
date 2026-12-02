@@ -281,15 +281,21 @@ impl PyUMesh {
             .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
-    /// Remove a node field, returning its values when it existed.
-    fn remove_node_field<'py>(
-        &mut self,
+    /// Sort the node-support block by node id (ascending).
+    fn sort_field_nodes(&mut self) {
+        self.inner.sort_field_nodes();
+    }
+
+    /// Value of node field `name` at a single node (O(log n)), or None.
+    fn node_field_at<'py>(
+        &self,
         py: Python<'py>,
         name: &str,
+        node: usize,
     ) -> Option<Bound<'py, np::PyArrayDyn<f64>>> {
         self.inner
-            .remove_node_field(name)
-            .map(|values| np::PyArrayDyn::from_array(py, &values))
+            .node_field_at(name, node)
+            .map(|value| np::PyArrayDyn::from_array(py, &value))
     }
 
     #[staticmethod]
