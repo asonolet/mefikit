@@ -237,8 +237,9 @@ pub fn merge_nodes(mesh: &mut UMesh, eps: f64) {
         }
     }
 
-    // Node fields are per-coordinate and unaffected by connectivity remapping,
-    // so the (identity) support remains valid.
+    // Node fields live on used nodes; merge_nodes changes the used-node set,
+    // so drop them (users can recompute afterwards).
+    mesh.remove_field_nodes();
 }
 
 pub trait NodeDuplicates {

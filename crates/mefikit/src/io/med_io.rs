@@ -772,7 +772,7 @@ pub(crate) fn write_fields_named(
         }
     }
 
-    let node_groups = collect_node_field_groups(mesh, mesh_name)?;
+    let node_groups = collect_node_fields(mesh, mesh_name)?;
 
     if groups.is_empty() && node_groups.is_empty() {
         return Ok(());
@@ -793,7 +793,7 @@ pub(crate) fn write_fields_named(
 
 /// Collects the node fields of the sidecar support, enforcing the MED
 /// `ON_NODES` coverage rule and the file-level field namespace.
-fn collect_node_field_groups(
+fn collect_node_fields(
     mesh: &UMeshView,
     mesh_name: &str,
 ) -> Result<BTreeMap<String, NodeFieldWriteGroup>, MefikitIOError> {
@@ -1849,7 +1849,7 @@ pub(crate) fn field_has_node_support(field_grp: &Group) -> bool {
 }
 
 /// Reads a node-supported MED field into the mesh's sidecar node support.
-fn read_node_field_group(
+fn read_node_field(
     field_grp: &Group,
     field_name: &str,
     mesh_name: &str,
@@ -1915,6 +1915,29 @@ fn read_node_field_group(
             continue;
         }
 
+        // Node fields live on used nodes only; subset MED's full-node array.
+        let used = mesh.used_nodes();
+        let values = if values.ndim() == 1 {
+            let mut v = nd::Array1::zeros(used.len());
+            for (i, &node) in used.iter().enumerate() {
+                if node < values.shape()[0] {
+                    v[i] = values[[node]];
+                }
+            }
+            v.into_dyn()
+        } else {
+            let mut shape = vec![used.len()];
+            shape.extend_from_slice(&values.shape()[1..]);
+            let mut v = nd::ArrayD::zeros(nd::IxDyn(&shape));
+            for (i, &node) in used.iter().enumerate() {
+                if node < values.shape()[0] {
+                    v.index_axis_mut(nd::Axis(0), i)
+                        .assign(&values.index_axis(nd::Axis(0), node));
+                }
+            }
+            v
+        };
+
         let step_number = if iteration >= 0 {
             iteration as u64
         } else {
@@ -1963,7 +1986,7 @@ pub(crate) fn read_fields_named(
             let n_co = read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
 
             if field_has_node_support(&field_grp) {
-                read_node_field_group(&field_grp, &field_name, mesh_name, mesh, n_co, field_steps)?;
+                read_node_field(&field_grp, &field_name, mesh_name, mesh, n_co, field_steps)?;
                 continue;
             }
 
