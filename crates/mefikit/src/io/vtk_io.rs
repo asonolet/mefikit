@@ -83,6 +83,36 @@ pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
         .map(|x| to_vtk_cell(x.element_type()))
         .collect::<Result<Vec<CellType>, MefikitIOError>>()?;
 
+    // Point data for node fields (only when support covers every node).
+    let mut point_attrs: Vec<Attribute> = Vec::new();
+    if let Some(ids) = mesh.field_node_ids() {
+        let n_nodes = mesh.coords().nrows();
+        if ids.len() == n_nodes && ids.iter().copied().eq(0..n_nodes) {
+            for name in mesh.node_field_names() {
+                if let Some(field) = mesh.node_field(&name) {
+                    let values = field.values;
+                    let n_comp = if values.ndim() <= 1 {
+                        1usize
+                    } else {
+                        values.shape()[1..].iter().product()
+                    };
+                    let flat: Vec<f64> = values.iter().copied().collect();
+                    let buf = IOBuffer::new(flat);
+                    let da = DataArray {
+                        name: name.clone(),
+                        elem: vtkio::model::ElementType::Generic(n_comp as u32),
+                        data: buf,
+                    };
+                    point_attrs.push(Attribute::DataArray(da));
+                }
+            }
+        }
+    }
+    let attributes = Attributes {
+        point: point_attrs,
+        cell: Vec::new(),
+    };
+
     let vtk = Vtk {
         version: Version::XML { major: 1, minor: 0 },
         byte_order: ByteOrder::BigEndian,
@@ -97,7 +127,7 @@ pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
                 },
                 types,
             },
-            data: Attributes::new(),
+            data: attributes,
         }),
     };
     vtk.export(path)
@@ -149,6 +179,27 @@ pub fn read(path: &Path) -> Result<UMesh, MefikitIOError> {
             cell_connectivity.as_slice(),
             None,
         );
+    }
+
+    // Point data → node fields (only when support covers every node).
+    let n_nodes = mesh.coords().nrows();
+    for attr in &piece.data.point {
+        if let Attribute::DataArray(da) = attr
+            && let Some(flat) = da.data.clone().into_vec::<f64>()
+        {
+            let n_comp = da.elem.num_comp() as usize;
+            if n_comp == 0 || flat.len() != n_nodes * n_comp {
+                continue;
+            }
+            let arr = Array2::from_shape_vec((n_nodes, n_comp), flat)
+                .map_err(|e| MefikitIOError::Parse(e.to_string()))?
+                .into_dyn()
+                .into_shared();
+            if mesh.field_nodes().is_none() {
+                let _ = mesh.set_field_nodes((0..n_nodes).collect());
+            }
+            let _ = mesh.set_node_field(&da.name, arr);
+        }
     }
 
     Ok(mesh)

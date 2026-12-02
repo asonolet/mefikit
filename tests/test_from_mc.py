@@ -195,15 +195,17 @@ def test_from_mc_field_on_foreign_mesh_raises():
         mf.UMesh.from_mc(lev3, fields=[f])
 
 
-def test_from_mc_on_nodes_field_raises():
+def test_from_mc_on_nodes_field_supported():
     coords = np.arange(24.0).reshape(8, 3)
     lev3 = _mc_mesh(coords, [[18, 4, 5, 6, 7, 0, 1, 2, 3]], 3)
     f = mc.MEDCouplingFieldDouble(mc.ON_NODES)
     f.setName("nodal")
     f.setArray(mc.DataArrayDouble([1.0] * 8))
     f.setMesh(lev3)
-    with pytest.raises(ValueError, match="ON_CELLS"):
-        mf.UMesh.from_mc(lev3, fields=[f])
+    f.setTime(0.0, 1, 1)
+    res = mf.UMesh.from_mc(lev3, fields=[f])
+    assert res.field_node_ids() is not None
+    assert res.node_field("nodal")[1].ravel().shape == (8,)
 
 
 def test_from_mc_node_group_skipped_with_warning():

@@ -127,9 +127,31 @@ def install_conversions():
         if polygon_cells:
             cells["polygon"] = polygon_cells
 
+        point_data = {}
+        ids_arr = self.field_node_ids()
+        if ids_arr is not None:
+            n_nodes = self.coords().shape[0]
+            for name in self.node_field_names():
+                pair = self.node_field(name)
+                if pair is None:
+                    continue
+                _ids, values = pair
+                values = np.asarray(values, dtype=float)
+                if values.ndim == 1:
+                    values = values.reshape(-1, 1)
+                n_comp = values.shape[1]
+                arr = np.full((n_nodes, n_comp), np.nan, dtype=float)
+                for i, node_id in enumerate(_ids):
+                    if 0 <= int(node_id) < n_nodes:
+                        arr[int(node_id)] = values[i]
+                if n_comp == 1:
+                    arr = arr.reshape(n_nodes)
+                point_data[name] = arr
+
         return meshio.Mesh(
             self.coords(),
             cells,
+            point_data=point_data,
         )
 
     def to_mc(self: UMesh, lev=None) -> mc.MEDCouplingUMesh:
@@ -398,6 +420,34 @@ def install_conversions():
         res = pv.UnstructuredGrid(pv_conn, pv_et_types, pv_coords)
         for field_name, field_values in pv_fields_dict.items():
             res.cell_data[field_name] = field_values
+
+        # Node fields are point data: scatter from support order to coordinate order.
+        if with_fields:
+            if isinstance(with_fields, bool):
+                node_field_names = list(self.node_field_names())
+            else:
+                node_field_names = [
+                    n for n in self.node_field_names() if n in with_fields
+                ]
+            ids_arr = self.field_node_ids()
+            if ids_arr is not None and node_field_names:
+                n_nodes = coords.shape[0]
+                for name in node_field_names:
+                    pair = self.node_field(name)
+                    if pair is None:
+                        continue
+                    _ids, values = pair
+                    values = np.asarray(values, dtype=float)
+                    if values.ndim == 1:
+                        values = values.reshape(-1, 1)
+                    n_comp = values.shape[1]
+                    point_values = np.full((n_nodes, n_comp), np.nan, dtype=float)
+                    for i, node_id in enumerate(_ids):
+                        if 0 <= int(node_id) < n_nodes:
+                            point_values[int(node_id)] = values[i]
+                    if n_comp == 1:
+                        point_values = point_values.reshape(n_nodes)
+                    res.point_data[name] = point_values
         return res
 
     UMesh.to_meshio = to_meshio
@@ -562,12 +612,7 @@ def install_conversions():
 
         if fields:
             for field in fields:
-                if field.getTypeOfField() != mc.ON_CELLS:
-                    raise ValueError(
-                        "Only ON_CELLS fields are supported "
-                        f"(field '{field.getName()}' is "
-                        f"{field.getTypeOfField()})"
-                    )
+                ftype = field.getTypeOfField()
                 fmesh = field.getMesh()
                 lev = None
                 for j, umesh in enumerate(level_meshes):
@@ -581,14 +626,29 @@ def install_conversions():
                         f"Field '{field.getName()}' is not attached to an "
                         "imported mesh level"
                     )
-                values = field.getArray().toNumPyArray()
-                n_cells = field.getNumberOfTuples()
-                n_comp = field.getNumberOfComponents()
-                values = values.reshape(n_cells, n_comp)
-                per_et = {}
-                for et, gids in level_ids[lev].items():
-                    per_et[et] = values[gids]
-                res.set_field(field.getName(), per_et)
+
+                if ftype == mc.ON_CELLS:
+                    values = field.getArray().toNumPyArray()
+                    n_cells = field.getNumberOfTuples()
+                    n_comp = field.getNumberOfComponents()
+                    values = values.reshape(n_cells, n_comp)
+                    per_et = {}
+                    for et, gids in level_ids[lev].items():
+                        per_et[et] = values[gids]
+                    res.set_field(field.getName(), per_et)
+                elif ftype == mc.ON_NODES:
+                    values = field.getArray().toNumPyArray()
+                    n_nodes = field.getNumberOfTuples()
+                    n_comp = field.getNumberOfComponents()
+                    values = values.reshape(n_nodes, n_comp)
+                    if res.field_node_ids() is None:
+                        res.set_field_nodes(list(range(n_nodes)))
+                    res.set_node_field(field.getName(), values)
+                else:
+                    raise ValueError(
+                        "Only ON_CELLS or ON_NODES fields are supported "
+                        f"(field '{field.getName()}' is {ftype})"
+                    )
 
         return res
 
