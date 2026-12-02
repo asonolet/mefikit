@@ -15,7 +15,7 @@ use crate::mesh::{Dimension, ElementIds, ElementType};
 /// A node field: support ids together with one value row per support id.
 ///
 /// `values[i]` corresponds to `ids[i]`, not to coordinate row `i`. Use
-/// [`NodeFieldView::to_coordinate_order`] to scatter the values onto the
+/// [`NodeFieldView::to_full_coords_support`] to scatter the values onto the
 /// coordinate table.
 #[derive(Clone, Debug)]
 pub struct NodeFieldView<'a> {
@@ -26,13 +26,16 @@ pub struct NodeFieldView<'a> {
 }
 
 impl NodeFieldView<'_> {
-    /// Returns the field values scattered into coordinate order.
+    /// Scatters the support-order values into a full coordinate-length array.
     ///
-    /// Coordinates that are not part of the support receive `NaN`, which keeps
-    /// a partial support explicit instead of silently filling it with zeros.
-    /// Returns an error when the support references a node outside
-    /// `0..n_nodes` or when the value axis does not match the support length.
-    pub fn to_coordinate_order(&self, n_nodes: usize) -> Result<nd::ArrayD<f64>, String> {
+    /// Coordinates that are not part of the support receive `default`. Returns
+    /// an error when the support references a node outside `0..n_nodes` or when
+    /// the value axis does not match the support length.
+    pub fn to_full_coords_support(
+        &self,
+        n_nodes: usize,
+        default: f64,
+    ) -> Result<nd::ArrayD<f64>, String> {
         if self.values.ndim() == 0 {
             return Err("a node field must have a support axis".to_string());
         }
@@ -50,7 +53,7 @@ impl NodeFieldView<'_> {
         }
         let mut shape = self.values.shape().to_vec();
         shape[0] = n_nodes;
-        let mut result = nd::ArrayD::from_elem(nd::IxDyn(&shape), f64::NAN);
+        let mut result = nd::ArrayD::from_elem(nd::IxDyn(&shape), default);
         for (support_index, &node) in self.ids.iter().enumerate() {
             result
                 .index_axis_mut(Axis(0), node)

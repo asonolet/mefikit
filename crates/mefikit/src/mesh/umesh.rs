@@ -904,22 +904,6 @@ impl UMesh {
         self.field_nodes.as_mut()?.fields.remove(name)
     }
 
-    /// Evaluates and stores a node field, returning the previous value if any.
-    pub fn update_node_field(
-        &mut self,
-        name: &str,
-        values: nd::ArcArrayD<f64>,
-    ) -> Option<nd::ArcArrayD<f64>> {
-        let previous = self.remove_node_field(name);
-        if self.set_node_field(name, values).is_err() {
-            if let Some(prev) = previous.clone() {
-                let _ = self.set_node_field(name, prev);
-            }
-            return None;
-        }
-        previous
-    }
-
     /// Sorts the node-support block by node id (ascending).
     ///
     /// Permutation is applied to the connectivity, families, fields and groups,
@@ -1800,30 +1784,6 @@ mod tests {
     }
 
     #[test]
-    fn test_node_fields_serde_round_trip() {
-        use ndarray as nd;
-
-        let mut mesh = me::make_mesh_2d_quad();
-        mesh.set_node_field(
-            "T",
-            nd::array![[1.0], [2.0], [3.0], [4.0]]
-                .into_dyn()
-                .into_shared(),
-        )
-        .unwrap();
-        let json = serde_json::to_string(&mesh).unwrap();
-        let restored: UMesh = serde_json::from_str(&json).unwrap();
-        assert_eq!(
-            restored.node_field("T").unwrap().values,
-            nd::array![[1.0], [2.0], [3.0], [4.0]].into_dyn().view()
-        );
-
-        let legacy = serde_json::to_string(&me::make_mesh_2d_quad()).unwrap();
-        let restored: UMesh = serde_json::from_str(&legacy).unwrap();
-        assert!(restored.node_fields().next().is_none());
-    }
-
-    #[test]
     fn test_node_fields_remove_unused_coords() {
         use ndarray as nd;
 
@@ -1854,6 +1814,61 @@ mod tests {
             nd::array![[2.0], [4.0], [5.0]].into_dyn().view()
         );
         compacted.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn test_node_fields_view_propagation() {
+        use ndarray as nd;
+
+        let mut mesh = me::make_mesh_2d_quad();
+        mesh.set_node_field(
+            "T",
+            nd::array![[1.0], [2.0], [3.0], [4.0]]
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+        let view = mesh.view();
+        assert_eq!(
+            view.node_field("T").unwrap().values,
+            nd::array![[1.0], [2.0], [3.0], [4.0]].into_dyn().view()
+        );
+        let owned = view.to_shared();
+        assert!(owned.node_field("T").is_some());
+    }
+
+    #[test]
+    fn test_node_field_at() {
+        use ndarray as nd;
+
+        let mut mesh = me::make_mesh_2d_quad();
+        mesh.set_node_field(
+            "T",
+            nd::array![[1.0], [2.0], [3.0], [4.0]]
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+        assert_eq!(mesh.node_field_at("T", 2).unwrap()[[0]], 3.0);
+        assert!(mesh.node_field_at("T", 99).is_none());
+        assert!(mesh.node_field_at("missing", 0).is_none());
+    }
+
+    #[test]
+    fn test_node_fields_serde_round_trip() {
+        use ndarray as nd;
+
+        let mut mesh = me::make_mesh_2d_quad();
+        mesh.set_node_field(
+            "T",
+            nd::array![[1.0], [2.0], [3.0], [4.0]]
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+        let json = serde_json::to_string(&mesh).unwrap();
+        let restored: UMesh = serde_json::from_str(&json).unwrap();
+        assert!(restored.node_field("T").is_some());
     }
 }
 

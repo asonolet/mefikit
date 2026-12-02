@@ -41,10 +41,10 @@
 // Node fields
 // -----------
 // A mesh may carry optional node fields, stored as per-node arrays (one value
-// per coordinate row). They are not geometric blocks. Use set_node_field() with
-// a row-major `n_nodes * n_components` array, where n_nodes is mesh.n_nodes().
-// MED writes such fields as ON_NODES data. Node fields are accessed by name
-// through node_field_names() / node_field_values().
+// per used node, in ascending node order). They are not geometric blocks. Use
+// set_node_field() with a row-major `n_used * n_components` array. MED writes
+// such fields as ON_NODES data (auto-compacting unused coordinates). Node
+// fields are accessed by name through node_field_names() / node_field_values().
 #pragma once
 
 #include <cstddef>
