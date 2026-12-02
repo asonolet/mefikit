@@ -375,7 +375,7 @@ fn mesh_field_names(mesh: &UMesh) -> BTreeSet<(String, Dimension)> {
             names.insert((base_name(name), element_type.dimension()));
         }
     }
-    if let Some(block) = mesh.field_nodes() {
+    if let Some(block) = mesh.node_block() {
         for name in block.fields.keys() {
             names.insert((base_name(name), Dimension::D0));
         }

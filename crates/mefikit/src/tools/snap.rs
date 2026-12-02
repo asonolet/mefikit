@@ -239,7 +239,7 @@ pub fn merge_nodes(mesh: &mut UMesh, eps: f64) {
 
     // Node fields live on used nodes; merge_nodes changes the used-node set,
     // so drop them (users can recompute afterwards).
-    mesh.remove_field_nodes();
+    mesh.remove_node_block();
 }
 
 pub trait NodeDuplicates {

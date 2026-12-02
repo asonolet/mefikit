@@ -21,7 +21,7 @@ use crate::mesh::{Dimension, ElementIds, ElementType};
 pub struct NodeFieldView<'a> {
     /// Mesh node ids carrying the values, in the field's support order.
     pub ids: nd::ArrayView1<'a, usize>,
-    /// Values shaped `(n_field_nodes, ...)`.
+    /// Values shaped `(n_node_block, ...)`.
     pub values: nd::ArrayViewD<'a, f64>,
 }
 

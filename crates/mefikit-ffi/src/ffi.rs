@@ -523,7 +523,7 @@ pub mod bridge {
         ) -> Result<&'a [f64]>;
 
         /// Whether the mesh carries any node field.
-        fn has_field_nodes(self: &UMesh) -> bool;
+        fn has_node_block(self: &UMesh) -> bool;
 
         /// Names of the node fields, sorted.
         fn node_field_names(self: &UMesh) -> Vec<String>;

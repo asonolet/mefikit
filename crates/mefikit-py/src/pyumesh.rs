@@ -243,9 +243,10 @@ impl PyUMesh {
         self.inner.num_nodes()
     }
 
-    fn field_node_ids<'py>(&self, py: Python<'py>) -> Option<Bound<'py, np::PyArray1<usize>>> {
+    /// Node ids of the (internal) node support, in support order.
+    fn node_block_ids<'py>(&self, py: Python<'py>) -> Option<Bound<'py, np::PyArray1<usize>>> {
         self.inner
-            .field_node_ids()
+            .node_block_ids()
             .map(|ids| np::PyArray1::from_array(py, &ids))
     }
 

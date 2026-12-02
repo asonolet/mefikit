@@ -396,7 +396,7 @@ fn aggregate_with_family_mode(
     if meshes.is_empty() {
         return Err("aggregate requires at least one mesh.".to_string());
     }
-    let has_support: Vec<bool> = meshes.iter().map(|m| m.field_nodes().is_some()).collect();
+    let has_support: Vec<bool> = meshes.iter().map(|m| m.node_block().is_some()).collect();
     if has_support.iter().any(|&x| x) && !has_support.iter().all(|&x| x) {
         return Err(
             "aggregate requires all or none of the meshes to carry node support.".to_string(),
@@ -479,11 +479,11 @@ fn aggregate_with_family_mode(
         }
 
         for (i, m) in meshes.iter().enumerate() {
-            let ids = m.field_node_ids().unwrap();
+            let ids = m.node_block_ids().unwrap();
             for &id in ids.iter() {
                 all_ids.push(id + node_offsets[i]);
             }
-            let block = m.field_nodes().unwrap();
+            let block = m.node_block().unwrap();
             let fams = block.families();
             if matches!(family_mode, FamilyMode::Relabel) {
                 let max_fam = fams.iter().copied().max().unwrap_or(0);
@@ -526,7 +526,7 @@ fn aggregate_with_family_mode(
             fields,
             groups,
         );
-        out.set_field_nodes_block(block);
+        out.set_node_block(block);
     }
 
     out.validate_structure()?;

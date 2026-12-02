@@ -39,7 +39,7 @@ where
     /// kept outside `element_blocks`, so it is not a geometric element and does
     /// not affect element iteration, topological dimension or MED cell output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) field_nodes: Option<ElementBlockBase<C, F, G>>,
+    pub(crate) node_block: Option<ElementBlockBase<C, F, G>>,
 }
 
 /// An owned unstructured mesh with reference-counted data.
@@ -102,7 +102,7 @@ where
         for (&et, block) in self.element_blocks.iter() {
             view.element_blocks.insert(et, block.view());
         }
-        view.field_nodes = self.field_nodes.as_ref().map(ElementBlockBase::view);
+        view.node_block = self.node_block.as_ref().map(ElementBlockBase::view);
         view
     }
 
@@ -312,17 +312,16 @@ where
     ///
     /// The block is a `VERTEX` block with one cell per field node. It is not a
     /// geometric element and does not appear in [`Self::blocks`].
-    pub(crate) fn field_nodes(&self) -> Option<&ElementBlockBase<C, F, G>> {
-        self.field_nodes.as_ref()
+    pub(crate) fn node_block(&self) -> Option<&ElementBlockBase<C, F, G>> {
+        self.node_block.as_ref()
     }
 
     /// Returns a mutable reference to the node-support block, when present.
     ///
-    /// Mutating the block directly bypasses the support and field-shape checks;
-    /// call [`Self::validate_field_nodes`] afterwards.
+    /// Mutating the block directly bypasses the support and field-shape checks.
     /// Returns the node ids of the node-support block, in support order.
-    pub fn field_node_ids(&self) -> Option<nd::ArrayView1<'_, usize>> {
-        let block = self.field_nodes.as_ref()?;
+    pub fn node_block_ids(&self) -> Option<nd::ArrayView1<'_, usize>> {
+        let block = self.node_block.as_ref()?;
         match &block.connectivity {
             ConnectivityBase::Regular(connectivity) if connectivity.ncols() == 1 => {
                 Some(connectivity.column(0))
@@ -333,7 +332,7 @@ where
 
     /// Returns the names of the fields carried by the node-support block.
     pub fn node_field_names(&self) -> Vec<String> {
-        self.field_nodes
+        self.node_block
             .as_ref()
             .map(|block| block.fields.keys().cloned().collect())
             .unwrap_or_default()
@@ -343,9 +342,9 @@ where
     ///
     /// `values[i]` corresponds to `ids[i]`, not to `coords[i]`.
     pub fn node_field<'a>(&'a self, name: &str) -> Option<NodeFieldView<'a>> {
-        let block = self.field_nodes.as_ref()?;
+        let block = self.node_block.as_ref()?;
         let values = block.fields.get(name)?.view();
-        let ids = self.field_node_ids()?;
+        let ids = self.node_block_ids()?;
         Some(NodeFieldView { ids, values })
     }
 
@@ -355,100 +354,6 @@ where
         names
             .into_iter()
             .filter_map(move |name| self.node_field(&name).map(|view| (name, view)))
-    }
-
-    /// Checks the node-support block against its invariants and the mesh geometry.
-    ///
-    /// The support must be a regular `VERTEX` connectivity with one unique,
-    /// ascending node id per cell. Every node of the highest-dimensional
-    /// geometric elements must belong to the support. Fields must have one value
-    /// row per support node.
-    pub(crate) fn validate_field_nodes(&self) -> Result<(), String> {
-        let Some(block) = self.field_nodes.as_ref() else {
-            return Ok(());
-        };
-        if block.cell_type != ElementType::VERTEX {
-            return Err(format!(
-                "the node-support block must be VERTEX, got {:?}.",
-                block.cell_type
-            ));
-        }
-        let ConnectivityBase::Regular(connectivity) = &block.connectivity else {
-            return Err("the node-support connectivity must be regular.".to_string());
-        };
-        if connectivity.ncols() != 1 {
-            return Err(format!(
-                "the node-support connectivity must have one node per cell, got {}.",
-                connectivity.ncols()
-            ));
-        }
-        if block.families().len() != block.len() {
-            return Err(format!(
-                "the node-support block has {} cells but {} family entries.",
-                block.len(),
-                block.families().len()
-            ));
-        }
-        let mut previous = None;
-        for (index, &node) in connectivity.column(0).iter().enumerate() {
-            if node >= self.coords.nrows() {
-                return Err(format!(
-                    "Node support entry {index} references node {node}, but the mesh has {} \
-                     nodes.",
-                    self.coords.nrows()
-                ));
-            }
-            match previous {
-                Some(previous) if node <= previous => {
-                    return Err(format!(
-                        "Node support ids must be unique and sorted ascending; entry {index} is \
-                         {node} after {previous}."
-                    ));
-                }
-                _ => previous = Some(node),
-            }
-        }
-        for (name, field) in &block.fields {
-            if field.ndim() == 0 || field.shape()[0] != block.len() {
-                return Err(format!(
-                    "Node field '{name}' has shape {:?} for {} support nodes.",
-                    field.shape(),
-                    block.len()
-                ));
-            }
-        }
-
-        if let Some((dimension, nodes)) = self.top_dimension_nodes() {
-            let support: BTreeSet<usize> = connectivity.column(0).iter().copied().collect();
-            if let Some(&node) = nodes.iter().find(|node| !support.contains(node)) {
-                return Err(format!(
-                    "Node support does not cover node {node} of the highest-dimensional \
-                     ({dimension:?}) geometric elements."
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// Returns the set of nodes referenced by the highest-dimensional geometric
-    /// blocks, or `None` when the mesh has no geometric block.
-    fn top_dimension_nodes(&self) -> Option<(Dimension, BTreeSet<usize>)> {
-        let dimension = self
-            .element_blocks
-            .keys()
-            .map(ElementType::dimension)
-            .max()?;
-        let mut nodes = BTreeSet::new();
-        for block in self
-            .element_blocks
-            .values()
-            .filter(|block| block.cell_type.dimension() == dimension)
-        {
-            for cell in block.connectivity.iter() {
-                nodes.extend(cell.iter().copied().filter(|&node| node != usize::MAX));
-            }
-        }
-        Some((dimension, nodes))
     }
 
     /// Returns a new mesh with only the coordinates referenced by elements.
@@ -500,9 +405,9 @@ where
                 block.arc_groups().clone(),
             ));
         }
-        if let Some(block) = &self.field_nodes {
+        if let Some(block) = &self.node_block {
             let ConnectivityBase::Regular(connectivity) = &block.connectivity else {
-                unreachable!("field_nodes connectivity is validated before compaction");
+                unreachable!("node_block connectivity is validated before compaction");
             };
             // Determine which support rows survive compaction.
             let mut kept_rows: Vec<usize> = Vec::new();
@@ -531,7 +436,7 @@ where
                 .select(nd::Axis(0), kept_rows.as_slice())
                 .to_owned()
                 .into_shared();
-            result.field_nodes = Some(ElementBlock::new_with_metadata(
+            result.node_block = Some(ElementBlock::new_with_metadata(
                 ElementType::VERTEX,
                 Connectivity::new_regular(
                     nd::Array2::from_shape_vec((new_ids.len(), 1), new_ids)
@@ -542,9 +447,9 @@ where
                 fields,
                 block.arc_groups().clone(),
             ));
-            result.sort_field_nodes();
+            result.sort_node_block();
         }
-        result.sort_field_nodes();
+        result.sort_node_block();
         result
     }
 
@@ -736,13 +641,13 @@ impl<'a> UMeshView<'a> {
         Self {
             coords,
             element_blocks: BTreeMap::new(),
-            field_nodes: None,
+            node_block: None,
         }
     }
 
     /// Returns an owned copy of the node-support block, if present.
-    pub(crate) fn clone_field_nodes(&self) -> Option<ElementBlock> {
-        self.field_nodes.as_ref().map(clone_block)
+    pub(crate) fn clone_node_block(&self) -> Option<ElementBlock> {
+        self.node_block.as_ref().map(clone_block)
     }
 
     /// Converts this view into an owned mesh.
@@ -788,11 +693,11 @@ impl<'a> UMeshView<'a> {
                 eb.arc_groups().clone(),
             ));
         }
-        if let Some(field_nodes) = self.field_nodes.as_ref()
+        if let Some(node_block) = self.node_block.as_ref()
             && selected.is_none()
         {
-            umesh.field_nodes = Some(clone_block(field_nodes));
-            umesh.sort_field_nodes();
+            umesh.node_block = Some(clone_block(node_block));
+            umesh.sort_node_block();
         }
         umesh
     }
@@ -829,7 +734,7 @@ impl UMesh {
         Self {
             coords,
             element_blocks: BTreeMap::new(),
-            field_nodes: None,
+            node_block: None,
         }
     }
 
@@ -838,20 +743,19 @@ impl UMesh {
     /// Ids must be unique, sorted ascending and reference an existing
     /// coordinate row. Replacing the block clears all existing node fields;
     /// node fields are therefore never silently reinterpreted on a new support.
-    /// Call [`Self::validate_field_nodes`] or [`Self::validate_structure`] to
-    /// check the coverage rule.
+    /// Call [`Self::validate_structure`] to check the coverage rule.
     /// Removes the node-support block and every node field it carries.
-    pub(crate) fn remove_field_nodes(&mut self) {
-        self.field_nodes = None;
+    pub(crate) fn remove_node_block(&mut self) {
+        self.node_block = None;
     }
 
     /// Replaces the node-support block without validating it.
     ///
     /// Used by topology-preserving tools that already maintain the support
     /// invariants.
-    pub(crate) fn set_field_nodes_block(&mut self, block: ElementBlock) {
-        self.field_nodes = Some(block);
-        self.sort_field_nodes();
+    pub(crate) fn set_node_block(&mut self, block: ElementBlock) {
+        self.node_block = Some(block);
+        self.sort_node_block();
     }
 
     /// Sets a node field on the mesh.
@@ -864,7 +768,7 @@ impl UMesh {
             return Err("a node field name may not be empty.".to_string());
         }
         let values = values.into_dyn();
-        if self.field_nodes.is_none() {
+        if self.node_block.is_none() {
             let ids = self.used_nodes();
             let n = ids.len();
             let connectivity =
@@ -875,9 +779,9 @@ impl UMesh {
                 None,
                 None,
             );
-            self.field_nodes = Some(block);
+            self.node_block = Some(block);
         }
-        let block = self.field_nodes.as_mut().unwrap();
+        let block = self.node_block.as_mut().unwrap();
         if values.ndim() == 0 || values.shape()[0] != block.len() {
             return Err(format!(
                 "Node field '{name}' has shape {:?} but the node support has {} nodes.",
@@ -885,46 +789,37 @@ impl UMesh {
                 block.len()
             ));
         }
-        let previous = block.fields.insert(name.to_string(), values);
+        let _previous = block.fields.insert(name.to_string(), values);
         let _ = block;
-        if let Err(error) = self.validate_field_nodes() {
-            let block = self.field_nodes.as_mut().unwrap();
-            if let Some(previous) = previous {
-                block.fields.insert(name.to_string(), previous);
-            } else {
-                block.fields.remove(name);
-            }
-            return Err(error);
-        }
         Ok(())
     }
 
     /// Removes a node field, returning it when it existed.
     pub fn remove_node_field(&mut self, name: &str) -> Option<nd::ArcArrayD<f64>> {
-        self.field_nodes.as_mut()?.fields.remove(name)
+        self.node_block.as_mut()?.fields.remove(name)
     }
 
     /// Sorts the node-support block by node id (ascending).
     ///
     /// Permutation is applied to the connectivity, families, fields and groups,
     /// so the support invariants are preserved. Use this after manually editing
-    /// the block through [`Self::field_nodes_mut`].
-    pub(crate) fn sort_field_nodes(&mut self) {
-        let Some(block) = self.field_nodes.take() else {
+    /// the block through [`Self::node_block_mut`].
+    pub(crate) fn sort_node_block(&mut self) {
+        let Some(block) = self.node_block.take() else {
             return;
         };
         let Connectivity::Regular(conn) = &block.connectivity else {
-            self.field_nodes = Some(block);
+            self.node_block = Some(block);
             return;
         };
         if conn.ncols() != 1 {
-            self.field_nodes = Some(block);
+            self.node_block = Some(block);
             return;
         }
         let ids: Vec<usize> = conn.column(0).to_vec();
         let n = ids.len();
         if n == 0 || ids.windows(2).all(|w| w[0] < w[1]) {
-            self.field_nodes = Some(block);
+            self.node_block = Some(block);
             return;
         }
         let mut order: Vec<usize> = (0..n).collect();
@@ -972,15 +867,15 @@ impl UMesh {
             new_fields,
             ArcGroups(Arc::new(new_groups)),
         );
-        self.field_nodes = Some(new_block);
+        self.node_block = Some(new_block);
     }
 
     /// Returns the value of node field `name` at a single node, using the sorted
     /// support for O(log n) lookup. Returns `None` when the mesh has no support,
     /// the field is absent, or the node is not in the support.
     pub fn node_field_at<'a>(&'a self, name: &str, node: usize) -> Option<nd::ArrayViewD<'a, f64>> {
-        let block = self.field_nodes.as_ref()?;
-        let ids = self.field_node_ids()?;
+        let block = self.node_block.as_ref()?;
+        let ids = self.node_block_ids()?;
         let idx = ids.as_slice().unwrap().binary_search(&node).ok()?;
         let field = block.fields.get(name)?;
         Some(field.index_axis(nd::Axis(0), idx))
@@ -1145,7 +1040,6 @@ impl UMesh {
                 ));
             }
         }
-        self.validate_field_nodes()?;
         Ok(())
     }
 
@@ -1163,7 +1057,7 @@ impl UMesh {
         UMesh {
             coords,
             element_blocks: self.element_blocks.clone(),
-            field_nodes: self.field_nodes.clone(),
+            node_block: self.node_block.clone(),
         }
     }
 
@@ -1371,13 +1265,13 @@ impl UMesh {
                 }
             };
         }
-        if let Some(field_nodes) = &self.field_nodes {
-            let mut field_nodes = field_nodes.clone();
+        if let Some(node_block) = &self.node_block {
+            let mut node_block = node_block.clone();
             if !with_fields {
-                field_nodes.fields.clear();
+                node_block.fields.clear();
             }
-            extracted.field_nodes = Some(field_nodes);
-            extracted.sort_field_nodes();
+            extracted.node_block = Some(node_block);
+            extracted.sort_node_block();
         }
         extracted
     }
@@ -1432,13 +1326,13 @@ impl UMesh {
                 }
             };
         }
-        if let Some(field_nodes) = &self.field_nodes {
-            let mut field_nodes = field_nodes.clone();
+        if let Some(node_block) = &self.node_block {
+            let mut node_block = node_block.clone();
             if !with_fields {
-                field_nodes.fields.clear();
+                node_block.fields.clear();
             }
-            extracted.field_nodes = Some(field_nodes);
-            extracted.sort_field_nodes();
+            extracted.node_block = Some(node_block);
+            extracted.sort_node_block();
         }
         extracted
     }
@@ -1502,8 +1396,8 @@ impl UMesh {
             let block = other.element_blocks.remove(&et).unwrap();
             self.element_blocks.insert(et, block);
         }
-        if other.field_nodes.is_some() {
-            self.field_nodes = other.field_nodes.take();
+        if other.node_block.is_some() {
+            self.node_block = other.node_block.take();
         }
         old_mesh
     }

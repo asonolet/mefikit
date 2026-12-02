@@ -85,7 +85,7 @@ pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
 
     // Point data for node fields: scatter from support (used nodes) to coord order.
     let mut point_attrs: Vec<Attribute> = Vec::new();
-    if let Some(ids) = mesh.field_node_ids() {
+    if let Some(ids) = mesh.node_block_ids() {
         let n_nodes = mesh.coords().nrows();
         for name in mesh.node_field_names() {
             if let Some(field) = mesh.node_field(&name) {

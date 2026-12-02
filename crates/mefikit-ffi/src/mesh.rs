@@ -373,7 +373,7 @@ impl UMesh {
 
     /// Whether the mesh carries a node-support block.
     #[must_use]
-    pub fn has_field_nodes(&self) -> bool {
+    pub fn has_node_block(&self) -> bool {
         !self.mesh.node_field_names().is_empty()
     }
 

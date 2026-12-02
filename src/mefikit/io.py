@@ -128,7 +128,7 @@ def install_conversions():
             cells["polygon"] = polygon_cells
 
         point_data = {}
-        ids_arr = self.field_node_ids()
+        ids_arr = self.node_block_ids()
         if ids_arr is not None:
             n_nodes = self.coords().shape[0]
             ids = np.asarray(ids_arr)
@@ -424,7 +424,7 @@ def install_conversions():
                 node_field_names = list(self.node_fields.keys())
             else:
                 node_field_names = [n for n in self.node_fields if n in with_fields]
-            ids_arr = self.field_node_ids()
+            ids_arr = self.node_block_ids()
             if ids_arr is not None and node_field_names:
                 n_nodes = coords.shape[0]
                 ids = np.asarray(ids_arr)

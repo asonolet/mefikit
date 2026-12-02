@@ -271,7 +271,7 @@ impl ElementType {
 }
 
 pub fn write(path: impl AsRef<std::path::Path>, mesh: &UMeshView) -> Result<(), MefikitIOError> {
-    if let Some(ids) = mesh.field_node_ids()
+    if let Some(ids) = mesh.node_block_ids()
         && (ids.len() != mesh.coords().nrows() || !ids.iter().copied().eq(0..mesh.coords().nrows()))
     {
         let compacted = mesh.to_owned().remove_unused_coords();
@@ -797,7 +797,7 @@ fn collect_node_fields(
     mesh: &UMeshView,
     mesh_name: &str,
 ) -> Result<BTreeMap<String, NodeFieldWriteGroup>, MefikitIOError> {
-    let Some(block) = mesh.field_nodes() else {
+    let Some(block) = mesh.node_block() else {
         return Ok(BTreeMap::new());
     };
     if block.fields.is_empty() {
@@ -805,7 +805,7 @@ fn collect_node_fields(
     }
 
     let n_nodes = mesh.coords().nrows();
-    let ids = mesh.field_node_ids().ok_or_else(|| {
+    let ids = mesh.node_block_ids().ok_or_else(|| {
         MefikitIOError::InvalidMesh(
             "the node support is not a regular one-node-per-cell connectivity".to_string(),
         )
@@ -2601,7 +2601,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
 
         assert_eq!(
-            mesh2.field_node_ids().unwrap().to_vec(),
+            mesh2.node_block_ids().unwrap().to_vec(),
             (0..n_nodes).collect::<Vec<_>>()
         );
         // Node fields must not be written as a PO1 cell block.
