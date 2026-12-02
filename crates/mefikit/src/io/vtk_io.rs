@@ -83,28 +83,37 @@ pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
         .map(|x| to_vtk_cell(x.element_type()))
         .collect::<Result<Vec<CellType>, MefikitIOError>>()?;
 
-    // Point data for node fields (only when support covers every node).
+    // Point data for node fields: scatter from support (used nodes) to coord order.
     let mut point_attrs: Vec<Attribute> = Vec::new();
     if let Some(ids) = mesh.field_node_ids() {
         let n_nodes = mesh.coords().nrows();
-        if ids.len() == n_nodes && ids.iter().copied().eq(0..n_nodes) {
-            for name in mesh.node_field_names() {
-                if let Some(field) = mesh.node_field(&name) {
-                    let values = field.values;
-                    let n_comp = if values.ndim() <= 1 {
-                        1usize
-                    } else {
-                        values.shape()[1..].iter().product()
-                    };
-                    let flat: Vec<f64> = values.iter().copied().collect();
-                    let buf = IOBuffer::new(flat);
-                    let da = DataArray {
-                        name: name.clone(),
-                        elem: vtkio::model::ElementType::Generic(n_comp as u32),
-                        data: buf,
-                    };
-                    point_attrs.push(Attribute::DataArray(da));
+        for name in mesh.node_field_names() {
+            if let Some(field) = mesh.node_field(&name) {
+                let values = field.values;
+                let n_comp = if values.ndim() <= 1 {
+                    1usize
+                } else {
+                    values.shape()[1..].iter().product()
+                };
+                let mut flat = vec![f64::NAN; n_nodes * n_comp];
+                for (i, &node) in ids.iter().enumerate() {
+                    if node < n_nodes {
+                        if values.ndim() <= 1 {
+                            flat[node] = values[[i]];
+                        } else {
+                            for c in 0..n_comp {
+                                flat[node * n_comp + c] = values[[i, c]];
+                            }
+                        }
+                    }
                 }
+                let buf = IOBuffer::new(flat);
+                let da = DataArray {
+                    name: name.clone(),
+                    elem: vtkio::model::ElementType::Generic(n_comp as u32),
+                    data: buf,
+                };
+                point_attrs.push(Attribute::DataArray(da));
             }
         }
     }
@@ -191,13 +200,22 @@ pub fn read(path: &Path) -> Result<UMesh, MefikitIOError> {
             if n_comp == 0 || flat.len() != n_nodes * n_comp {
                 continue;
             }
-            let arr = Array2::from_shape_vec((n_nodes, n_comp), flat)
-                .map_err(|e| MefikitIOError::Parse(e.to_string()))?
-                .into_dyn()
-                .into_shared();
-            if mesh.field_nodes().is_none() {
-                let _ = mesh.set_field_nodes((0..n_nodes).collect());
-            }
+            let used = mesh.used_nodes();
+            let arr = if n_comp == 1 {
+                let selected: Vec<f64> = used.iter().map(|&i| flat[i]).collect();
+                ndarray::Array1::from_vec(selected).into_dyn().into_shared()
+            } else {
+                let mut selected = Vec::with_capacity(used.len() * n_comp);
+                for &i in &used {
+                    for c in 0..n_comp {
+                        selected.push(flat[i * n_comp + c]);
+                    }
+                }
+                Array2::from_shape_vec((used.len(), n_comp), selected)
+                    .map_err(|e| MefikitIOError::Parse(e.to_string()))?
+                    .into_dyn()
+                    .into_shared()
+            };
             let _ = mesh.set_node_field(&da.name, arr);
         }
     }

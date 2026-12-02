@@ -96,14 +96,6 @@ mod mefipy {
         Ok(builder.build().into())
     }
 
-    #[pyfunction]
-    #[pyo3(name = "NodeField")]
-    pub fn node_field_fn(name: &str) -> PyResult<PyField> {
-        Ok(PyField {
-            inner: mefikit::prelude::fieldexpr::FieldExpr::NodeField(name.to_owned()),
-        })
-    }
-
     #[pymodule_init]
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add("C", PyField::centroid())?;
@@ -117,9 +109,6 @@ mod mefipy {
         m.add("Nx", PyField::nx())?;
         m.add("Ny", PyField::ny())?;
         m.add("Nz", PyField::nz())?;
-
-        // Node-field constructor (mirrors `Field(...)` for cell fields).
-        m.add_function(wrap_pyfunction!(node_field_fn, m)?)?;
 
         Ok(())
     }

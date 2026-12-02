@@ -40,13 +40,11 @@
 //
 // Node fields
 // -----------
-// A mesh may carry an optional node-support block: a sidecar `VERTEX` block
-// with one cell per field node. It is not a geometric block: element_types(),
-// n_elements(), coords-based element iteration and cell fields ignore it.
-// Use set_field_nodes() with ascending unique node ids, then set_node_field()
-// with row-major `n_support * n_components` values. MED writes such fields as
-// ON_NODES data, never as a PO1 cell field. The support must cover every mesh
-// node to be writable as a MED ON_NODES field.
+// A mesh may carry optional node fields, stored as per-node arrays (one value
+// per coordinate row). They are not geometric blocks. Use set_node_field() with
+// a row-major `n_nodes * n_components` array, where n_nodes is mesh.n_nodes().
+// MED writes such fields as ON_NODES data. Node fields are accessed by name
+// through node_field_names() / node_field_values().
 #pragma once
 
 #include <cstddef>

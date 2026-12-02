@@ -34,12 +34,6 @@ fn map_io_err(err: mf::MefikitIOError) -> PyErr {
     }
 }
 
-/// `(ids, values)` pair returned by `UMesh.node_field`.
-type PyNodeField<'py> = (
-    Bound<'py, np::PyArray1<usize>>,
-    Bound<'py, np::PyArrayDyn<f64>>,
-);
-
 #[pyclass(str)]
 #[pyo3(name = "UMesh")]
 #[derive(PartialEq)]
@@ -244,61 +238,15 @@ impl PyUMesh {
         self.inner.update_field(name, FieldArcD::new(field));
     }
 
-    /// Node ids of the optional node-support block, or None.
+    /// Number of nodes (coordinate rows) of the mesh.
+    fn num_nodes(&self) -> usize {
+        self.inner.num_nodes()
+    }
+
     fn field_node_ids<'py>(&self, py: Python<'py>) -> Option<Bound<'py, np::PyArray1<usize>>> {
         self.inner
             .field_node_ids()
             .map(|ids| np::PyArray1::from_array(py, &ids))
-    }
-
-    /// Create or replace the node-support block from ascending unique node ids.
-    fn set_field_nodes(&mut self, ids: Vec<usize>) -> PyResult<()> {
-        self.inner
-            .set_field_nodes(ids)
-            .map_err(pyo3::exceptions::PyValueError::new_err)
-    }
-
-    /// Remove the node-support block and all node fields.
-    fn remove_field_nodes(&mut self) {
-        self.inner.remove_field_nodes();
-    }
-
-    /// Names of the fields carried by the node support.
-    fn node_field_names(&self) -> Vec<String> {
-        self.inner.node_field_names()
-    }
-
-    /// Node field as (ids, values), or None when it does not exist.
-    fn node_field<'py>(&self, py: Python<'py>, name: &str) -> Option<PyNodeField<'py>> {
-        self.inner.node_field(name).map(|field| {
-            (
-                np::PyArray1::from_array(py, &field.ids),
-                np::PyArrayDyn::from_array(py, &field.values),
-            )
-        })
-    }
-
-    /// Set a node field on the existing node support.
-    fn set_node_field(
-        &mut self,
-        name: &str,
-        values: np::PyReadonlyArray<'_, f64, nd::IxDyn>,
-    ) -> PyResult<()> {
-        self.inner
-            .set_node_field(name, values.as_array().to_shared().into_dyn())
-            .map_err(pyo3::exceptions::PyValueError::new_err)
-    }
-
-    /// Value of node field `name` at a single node (O(log n)), or None.
-    fn node_field_at<'py>(
-        &self,
-        py: Python<'py>,
-        name: &str,
-        node: usize,
-    ) -> Option<Bound<'py, np::PyArrayDyn<f64>>> {
-        self.inner
-            .node_field_at(name, node)
-            .map(|value| np::PyArrayDyn::from_array(py, &value))
     }
 
     #[staticmethod]
@@ -500,23 +448,6 @@ impl PyUMesh {
     fn eval_update(&mut self, name: &str, expr: PyField, dim: Option<usize>) {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
         self.inner.eval_update_field(name, dim, expr.into());
-    }
-
-    #[pyo3(signature = (expr,))]
-    fn eval_node<'py>(
-        &self,
-        py: Python<'py>,
-        expr: PyField,
-    ) -> Bound<'py, np::PyArray<f64, nd::IxDyn>> {
-        let f = self.inner.eval_node_field(expr.into());
-        np::PyArray::from_array(py, &f)
-    }
-
-    #[pyo3(signature = (name, expr))]
-    fn eval_update_node(&mut self, name: &str, expr: PyField) -> bool {
-        self.inner
-            .eval_update_node_field(name, expr.into())
-            .is_some()
     }
 
     fn split(&self) -> Self {

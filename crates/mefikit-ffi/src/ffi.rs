@@ -522,19 +522,10 @@ pub mod bridge {
             element_type: ElementType,
         ) -> Result<&'a [f64]>;
 
-        /// Whether the mesh carries a node-support block.
+        /// Whether the mesh carries any node field.
         fn has_field_nodes(self: &UMesh) -> bool;
 
-        /// Node ids of the node support, in support order; empty if absent.
-        fn field_node_ids(self: &UMesh) -> Vec<usize>;
-
-        /// Creates or replaces the node support from ascending unique node ids.
-        fn set_field_nodes(self: &mut UMesh, ids: &CxxVector<usize>) -> Result<()>;
-
-        /// Removes the node support and all its fields.
-        fn remove_field_nodes(self: &mut UMesh);
-
-        /// Names of the fields carried by the node support, sorted.
+        /// Names of the node fields, sorted.
         fn node_field_names(self: &UMesh) -> Vec<String>;
 
         /// Shape of node field `name`, where `n_elements` is the support size.

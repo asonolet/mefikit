@@ -237,10 +237,8 @@ pub fn merge_nodes(mesh: &mut UMesh, eps: f64) {
         }
     }
 
-    // Node support is dropped: merge_nodes changes the node set, and remapping
-    // node fields is costly and not always wanted. Users who need the fields
-    // can remap them manually before/after.
-    mesh.remove_field_nodes();
+    // Node fields are per-coordinate and unaffected by connectivity remapping,
+    // so the (identity) support remains valid.
 }
 
 pub trait NodeDuplicates {

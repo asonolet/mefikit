@@ -204,8 +204,8 @@ def test_from_mc_on_nodes_field_supported():
     f.setMesh(lev3)
     f.setTime(0.0, 1, 1)
     res = mf.UMesh.from_mc(lev3, fields=[f])
-    assert res.field_node_ids() is not None
-    assert res.node_field("nodal")[1].ravel().shape == (8,)
+    assert "nodal" in res.node_fields
+    assert res.node_fields["nodal"].ravel().shape == (8,)
 
 
 def test_from_mc_node_group_skipped_with_warning():

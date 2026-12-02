@@ -271,12 +271,22 @@ impl ElementType {
 }
 
 pub fn write(path: impl AsRef<std::path::Path>, mesh: &UMeshView) -> Result<(), MefikitIOError> {
-    let file = hdf5_metno::File::create(path)?;
+    if let Some(ids) = mesh.field_node_ids()
+        && (ids.len() != mesh.coords().nrows() || !ids.iter().copied().eq(0..mesh.coords().nrows()))
+    {
+        let compacted = mesh.to_owned().remove_unused_coords();
+        let view = compacted.view();
+        let file = hdf5_metno::File::create(path)?;
+        write_general_info(&file)?;
+        write_mesh(&file, &view)?;
+        write_fields_named(&file, "mesh", &view)?;
+        return Ok(());
+    }
 
+    let file = hdf5_metno::File::create(path)?;
     write_general_info(&file)?;
     write_mesh(&file, mesh)?;
     write_fields_named(&file, "mesh", mesh)?;
-
     Ok(())
 }
 
@@ -1905,21 +1915,6 @@ fn read_node_field_group(
             continue;
         }
 
-        if mesh.field_nodes().is_none() {
-            mesh.set_field_nodes((0..n_nodes).collect())
-                .map_err(MefikitIOError::InvalidMesh)?;
-        }
-        let identity = mesh
-            .field_node_ids()
-            .is_some_and(|ids| ids.len() == n_nodes && ids.iter().copied().eq(0..n_nodes));
-        if !identity {
-            eprintln!(
-                "warning: skipping node field {field_name:?} on mesh {mesh_name:?}: the mesh \
-                 already has a non-identity node support"
-            );
-            continue;
-        }
-
         let step_number = if iteration >= 0 {
             iteration as u64
         } else {
@@ -2563,7 +2558,6 @@ mod tests {
         let path = PathBuf::from("test_roundtrip_node_field.med");
         let mut mesh = me::make_mesh_2d_quad();
         let n_nodes = mesh.coords().nrows();
-        mesh.set_field_nodes((0..n_nodes).collect()).unwrap();
         mesh.set_node_field(
             "temperature",
             Array1::from_vec((0..n_nodes).map(|i| i as f64 + 0.5).collect())
@@ -2600,27 +2594,6 @@ mod tests {
             mesh.node_field("velocity").unwrap().values
         );
         mesh2.validate_structure().unwrap();
-    }
-
-    #[test]
-    fn test_node_field_requires_full_med_support() {
-        let path = PathBuf::from("test_node_field_partial_support.med");
-        let mut mesh = me::make_mesh_2d_quad();
-        // Extra coordinate and a support that covers the geometric nodes only:
-        // valid in memory, but not representable as a MED ON_NODES field.
-        mesh.append_coord(Array1::from_vec(vec![2.0, 2.0]).view())
-            .unwrap();
-        mesh.set_field_nodes(vec![0, 1, 2, 3]).unwrap();
-        mesh.set_node_field(
-            "temperature",
-            Array1::from_vec(vec![1.0, 2.0, 3.0, 4.0])
-                .into_dyn()
-                .into_shared(),
-        )
-        .unwrap();
-        let error = write(&path, &mesh.view()).unwrap_err();
-        let _ = std::fs::remove_file(&path);
-        assert!(error.to_string().contains("covering every mesh node"));
     }
 
     #[test]

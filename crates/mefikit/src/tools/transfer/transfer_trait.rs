@@ -11,6 +11,7 @@
 //! 3D volume mesh onto a 2D manifold in 3D space, or onto a 1D line or a point cloud).
 
 use crate::mesh::{Dimension, FieldArcD, FieldOwnedD, FieldViewD, UMesh};
+use crate::tools::transfer::operator::Support;
 
 /// Nature of a field, governing how its values behave when the supporting cells change.
 #[non_exhaustive]
@@ -49,6 +50,19 @@ pub trait Transfer {
 
     /// Dimension of the target cells that receive values.
     fn tgt_dim(&self) -> Dimension;
+
+    /// Topological dimension of the source cells.
+    fn src_dim(&self) -> Dimension;
+
+    /// Source support.
+    fn src_support(&self) -> Support {
+        Support::Cell(self.src_dim())
+    }
+
+    /// Target support.
+    fn tgt_support(&self) -> Support {
+        Support::Cell(self.tgt_dim())
+    }
 
     /// Evaluates the field and stores it in `target` under `name`.
     ///

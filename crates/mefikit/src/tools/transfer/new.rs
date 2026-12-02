@@ -11,7 +11,7 @@ use super::conservative_p0;
 use super::constant_piecewise;
 use super::inverse_distance;
 use super::moving_least_squares;
-use super::operator::{TransferMethod, TransferOperator};
+use super::operator::{Support, TransferMethod, TransferOperator};
 use crate::mesh::UMeshView;
 
 impl TransferOperator {
@@ -40,6 +40,42 @@ impl TransferOperator {
             }
             TransferMethod::MovingLeastSquares { k, weighting } => {
                 moving_least_squares::prepare(mesh_src, mesh_tgt, k, weighting)
+            }
+        }
+    }
+
+    /// Builds a transfer operator with explicit source/target support.
+    pub fn new_with_support(
+        mesh_src: &UMeshView,
+        mesh_tgt: &UMeshView,
+        method: TransferMethod,
+        src_support: Support,
+        tgt_support: Support,
+    ) -> Self {
+        match method {
+            TransferMethod::ConstantPiecewise { point_location } => {
+                constant_piecewise::prepare(mesh_src, mesh_tgt, &point_location)
+            }
+            TransferMethod::ConservativeP0 => conservative_p0::prepare(mesh_src, mesh_tgt),
+            TransferMethod::InverseDistance { k, exponent } => {
+                inverse_distance::prepare_with_support(
+                    mesh_src,
+                    mesh_tgt,
+                    k,
+                    exponent,
+                    src_support,
+                    tgt_support,
+                )
+            }
+            TransferMethod::MovingLeastSquares { k, weighting } => {
+                moving_least_squares::prepare_with_support(
+                    mesh_src,
+                    mesh_tgt,
+                    k,
+                    weighting,
+                    src_support,
+                    tgt_support,
+                )
             }
         }
     }

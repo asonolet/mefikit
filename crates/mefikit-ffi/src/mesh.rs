@@ -374,27 +374,7 @@ impl UMesh {
     /// Whether the mesh carries a node-support block.
     #[must_use]
     pub fn has_field_nodes(&self) -> bool {
-        self.mesh.field_nodes().is_some()
-    }
-
-    /// Node ids of the node support, in support order; empty if absent.
-    #[must_use]
-    pub fn field_node_ids(&self) -> Vec<usize> {
-        self.mesh
-            .field_node_ids()
-            .map_or_else(Vec::new, |ids| ids.to_vec())
-    }
-
-    /// Creates or replaces the node support from ascending unique node ids.
-    pub fn set_field_nodes(&mut self, ids: &CxxVector<usize>) -> Result<(), Error> {
-        self.mesh
-            .set_field_nodes(ids.as_slice().to_vec())
-            .map_err(Error::InvalidArgument)
-    }
-
-    /// Removes the node support and all its fields.
-    pub fn remove_field_nodes(&mut self) {
-        self.mesh.remove_field_nodes();
+        !self.mesh.node_field_names().is_empty()
     }
 
     /// Names of the fields carried by the node support, sorted.
@@ -432,7 +412,7 @@ impl UMesh {
                 "node field '{name}' declares 0 components"
             )));
         }
-        let n_support = self.mesh.field_node_ids().map_or(0, |ids| ids.len());
+        let n_support = self.mesh.num_nodes();
         let expected = n_support
             .checked_mul(n_components)
             .ok_or_else(|| Error::InvalidArgument("node field size overflows usize".to_owned()))?;

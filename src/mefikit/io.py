@@ -131,17 +131,14 @@ def install_conversions():
         ids_arr = self.field_node_ids()
         if ids_arr is not None:
             n_nodes = self.coords().shape[0]
-            for name in self.node_field_names():
-                pair = self.node_field(name)
-                if pair is None:
-                    continue
-                _ids, values = pair
-                values = np.asarray(values, dtype=float)
+            ids = np.asarray(ids_arr)
+            for name in self.node_fields:
+                values = np.asarray(self.node_fields[name], dtype=float)
                 if values.ndim == 1:
                     values = values.reshape(-1, 1)
                 n_comp = values.shape[1]
                 arr = np.full((n_nodes, n_comp), np.nan, dtype=float)
-                for i, node_id in enumerate(_ids):
+                for i, node_id in enumerate(ids):
                     if 0 <= int(node_id) < n_nodes:
                         arr[int(node_id)] = values[i]
                 if n_comp == 1:
@@ -421,28 +418,23 @@ def install_conversions():
         for field_name, field_values in pv_fields_dict.items():
             res.cell_data[field_name] = field_values
 
-        # Node fields are point data: scatter from support order to coordinate order.
+        # Node fields are point data: scatter from support (used nodes) to coord order.
         if with_fields:
             if isinstance(with_fields, bool):
-                node_field_names = list(self.node_field_names())
+                node_field_names = list(self.node_fields.keys())
             else:
-                node_field_names = [
-                    n for n in self.node_field_names() if n in with_fields
-                ]
+                node_field_names = [n for n in self.node_fields if n in with_fields]
             ids_arr = self.field_node_ids()
             if ids_arr is not None and node_field_names:
                 n_nodes = coords.shape[0]
+                ids = np.asarray(ids_arr)
                 for name in node_field_names:
-                    pair = self.node_field(name)
-                    if pair is None:
-                        continue
-                    _ids, values = pair
-                    values = np.asarray(values, dtype=float)
+                    values = np.asarray(self.node_fields[name], dtype=float)
                     if values.ndim == 1:
                         values = values.reshape(-1, 1)
                     n_comp = values.shape[1]
                     point_values = np.full((n_nodes, n_comp), np.nan, dtype=float)
-                    for i, node_id in enumerate(_ids):
+                    for i, node_id in enumerate(ids):
                         if 0 <= int(node_id) < n_nodes:
                             point_values[int(node_id)] = values[i]
                     if n_comp == 1:
@@ -641,9 +633,9 @@ def install_conversions():
                     n_nodes = field.getNumberOfTuples()
                     n_comp = field.getNumberOfComponents()
                     values = values.reshape(n_nodes, n_comp)
-                    if res.field_node_ids() is None:
-                        res.set_field_nodes(list(range(n_nodes)))
-                    res.set_node_field(field.getName(), values)
+                    res.node_fields[field.getName()] = (
+                        values if n_comp > 1 else values.reshape(n_nodes)
+                    )
                 else:
                     raise ValueError(
                         "Only ON_CELLS or ON_NODES fields are supported "

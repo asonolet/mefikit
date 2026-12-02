@@ -343,11 +343,9 @@ void test_transfer_matrix() {
 
 void test_node_fields() {
   auto mesh = make_grid(1, 0.0, 1.0);
-  check(!mesh->has_field_nodes(), "fresh mesh has no node support");
-  mesh->set_field_nodes({0, 1, 2, 3});
-  check(mesh->has_field_nodes(), "node support was created");
-  check(mesh->field_node_ids().size() == 4, "node support size");
+  check(!mesh->has_field_nodes(), "fresh mesh has no node fields");
   mesh->set_node_field("T", 1, {1.0, 2.0, 3.0, 4.0});
+  check(mesh->has_field_nodes(), "node field was created");
   check(contains(mesh->node_field_names(), "T"), "node field name");
   const auto info = mesh->node_field_info("T");
   check(info.n_elements == 4 && info.n_components == 1,
@@ -355,20 +353,19 @@ void test_node_fields() {
   const auto values = mesh->node_field_values("T");
   check(values.size() == 4, "node field value count");
   check_close(values[3], 4.0, "last node value");
-  check(mesh->n_elements() == 1, "node support is not a geometric block");
+  check(mesh->n_elements() == 1, "node fields are not a geometric block");
 
   TempFile file{temp_med_path("_nodes")};
   mesh->write(file.path);
   auto reread = mefikit::UMesh::read(file.path);
-  check(reread->has_field_nodes(), "node support round-trip");
+  check(reread->has_field_nodes(), "node field round-trip");
   check(reread->node_field_values("T").size() == 4,
         "node field round-trip");
   check(reread->n_elements() == 1, "no PO1 block was written");
 
   check(mesh->remove_node_field("T").size() == 4,
         "node field removal returns values");
-  mesh->remove_field_nodes();
-  check(!mesh->has_field_nodes(), "node support was removed");
+  check(!mesh->has_field_nodes(), "node fields were removed");
 }
 
 } // namespace

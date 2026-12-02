@@ -29,7 +29,7 @@ use ndarray as nd;
 use ndarray::{Axis, concatenate};
 
 use super::transfer_trait::{FieldNature, PointLocation, Transfer};
-use crate::mesh::{Dimension, ElementType, FieldOwnedD, FieldViewD, UMeshView};
+use crate::mesh::{Dimension, ElementType, FieldOwnedD, FieldViewD, UMesh, UMeshView};
 use crate::tools::meshless::{DistanceWeighting, target_centroids};
 
 pub(crate) use crate::tools::meshless::validated_dims;
@@ -104,6 +104,15 @@ pub struct TransferBlock<'a> {
     pub weights: &'a [f64],
 }
 
+/// Source/target support for a transfer: cell (of a given dimension) or node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    /// Cell support of the given topological dimension.
+    Cell(Dimension),
+    /// Node support (node fields, treated as a vertex block).
+    Node,
+}
+
 /// A unified sparse transfer operator, shared by all four transfer methods.
 ///
 /// The source cells are flattened over the per-element-type field arrays in `BTreeMap` order,
@@ -118,6 +127,14 @@ pub struct TransferOperator {
     /// downcast transfer).
     src_dim: Dimension,
     tgt_dim: Dimension,
+    /// Source support (cell or node).
+    pub(crate) src_support: Support,
+    /// Target support (cell or node).
+    pub(crate) tgt_support: Support,
+    /// Cached source support mesh (vertex mesh for Node support).
+    pub(crate) src_support_mesh: Option<UMesh>,
+    /// Cached target support mesh (vertex mesh for Node support).
+    pub(crate) tgt_support_mesh: Option<UMesh>,
     /// Source element blocks, in the `BTreeMap` element-type order used to flatten the source
     /// field arrays at apply time. The counts are kept so a saved operator can be validated
     /// against a source mesh without rebuilding its coefficients.
@@ -140,6 +157,10 @@ impl TransferOperator {
             method,
             src_dim,
             tgt_dim,
+            src_support: Support::Cell(src_dim),
+            tgt_support: Support::Cell(tgt_dim),
+            src_support_mesh: None,
+            tgt_support_mesh: None,
             source_blocks,
             data,
         }
@@ -158,6 +179,16 @@ impl TransferOperator {
     /// Topological dimension of the target cells.
     pub fn tgt_dim(&self) -> Dimension {
         self.tgt_dim
+    }
+
+    /// Source support.
+    pub fn src_support(&self) -> Support {
+        self.src_support
+    }
+
+    /// Target support.
+    pub fn tgt_support(&self) -> Support {
+        self.tgt_support
     }
 
     /// Total number of source cells the operator was built from.
@@ -216,6 +247,19 @@ impl TransferOperator {
         &self.data
     }
 
+    pub(crate) fn set_support(
+        &mut self,
+        src_support: Support,
+        tgt_support: Support,
+        src_mesh: Option<UMesh>,
+        tgt_mesh: Option<UMesh>,
+    ) {
+        self.src_support = src_support;
+        self.tgt_support = tgt_support;
+        self.src_support_mesh = src_mesh;
+        self.tgt_support_mesh = tgt_mesh;
+    }
+
     /// Wraps raw `(indices, weights)` interpolation data into a full single-element-type operator.
     ///
     /// This is the inverse of the raw point-to-point path: it lets tests build an operator from
@@ -249,6 +293,10 @@ impl TransferOperator {
             },
             src_dim,
             tgt_dim,
+            src_support: Support::Cell(src_dim),
+            tgt_support: Support::Cell(tgt_dim),
+            src_support_mesh: None,
+            tgt_support_mesh: None,
             source_blocks: vec![(et, n_src)],
             data: vec![(
                 et,
@@ -370,8 +418,20 @@ impl Transfer for TransferOperator {
         )
     }
 
+    fn src_dim(&self) -> Dimension {
+        self.src_dim
+    }
+
     fn tgt_dim(&self) -> Dimension {
         self.tgt_dim
+    }
+
+    fn src_support(&self) -> Support {
+        self.src_support
+    }
+
+    fn tgt_support(&self) -> Support {
+        self.tgt_support
     }
 }
 
