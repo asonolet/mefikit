@@ -293,7 +293,7 @@ fn broadcast_fill(comp: &nd::ArcArrayD<f64>, n_elem: usize) -> PyResult<nd::ArcA
     Ok(broadcast.to_owned().into_shared())
 }
 
-fn expr_field_references<'a>(expr: &'a FieldExpr, out: &mut Vec<&'a str>) {
+pub(crate) fn expr_field_references<'a>(expr: &'a FieldExpr, out: &mut Vec<&'a str>) {
     match expr {
         FieldExpr::Field(name) => out.push(name),
         FieldExpr::BinaryExpr { left, right, .. } => {

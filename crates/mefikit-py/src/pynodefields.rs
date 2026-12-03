@@ -50,6 +50,12 @@ impl PyNodeFieldRef {
         })
     }
 
+    /// Node ids carrying the field values, in support order.
+    #[getter]
+    pub fn node_ids<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, np::PyArray1<usize>>> {
+        self.with_field(py, |field| Ok(np::PyArray1::from_array(py, &field.ids)))
+    }
+
     pub fn dimension(&self) -> u8 {
         0
     }

@@ -538,9 +538,16 @@ def test_node_field_reference_and_expression_api():
 
     ref = mesh.node_fields["T"]
     assert np.allclose(ref.numpy(), [2.0, 4.0, 5.0])
+    assert np.array_equal(ref.node_ids, [1, 3, 4])
     assert ref.shape == (1,)
     assert len(ref) == 3
     assert ref.mean() == pytest.approx(11.0 / 3.0)
+
+    # `mesh.eval` stays cell-only; node fields must use `eval_node`.
+    with pytest.raises(ValueError, match="node field"):
+        mesh.eval(mf.Field("T"))
+    with pytest.raises(ValueError, match="node field"):
+        mesh.eval_update("bad", mf.Field("T"))
 
     # Ordinary mf.Field expressions are evaluated on the node support.
     mesh.node_fields["doubled"] = mf.Field("T") * 2.0

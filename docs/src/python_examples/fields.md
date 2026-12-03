@@ -55,7 +55,7 @@ toto.log10()
 
 
 
-    <Field at 0x7a9cbd0be5b0>
+    <Field at 0x70d9786a65b0>
 
 
 
@@ -439,12 +439,14 @@ mesh.add_regular_block("QUAD4", np.array([[0, 1, 3, 2]], dtype=np.uintp))
 mesh.node_fields["temperature"] = np.array([1.0, 2.0, 3.0, 4.0])
 print("keys:", mesh.node_fields.keys())
 print("reference:", mesh.node_fields["temperature"])
+print("node ids:", mesh.node_fields["temperature"].node_ids)
 print("temperature:", mesh.node_fields["temperature"].numpy())
 print("to_dict:", mesh.node_fields.to_dict())
 ```
 
     keys: ['temperature']
     reference: NodeFieldRef("temperature")
+    node ids: [0 1 2 3]
     temperature: [1. 2. 3. 4.]
     to_dict: {'temperature': array([1., 2., 3., 4.])}
 

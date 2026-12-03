@@ -95,8 +95,9 @@ dict-like mapping of per-node arrays:
 
 `mesh.used_nodes()` returns the sorted node ids referenced by elements and
 `mesh.node_block_ids()` returns the support ids (or `None`); the two are always
-equal when node fields exist. `NodeFieldRef` mirrors `FieldRef`: `.numpy()`
-returns the values, `.shape` the component shape, and reductions
+equal when node fields exist. `NodeFieldRef` mirrors `FieldRef` for the simpler
+single-support case: `.numpy()` returns the values, `.node_ids` the matching
+node ids, `.shape` the component shape, and reductions
 (`min`, `max`, `sum`, `mean`, `var`, `std`) operate over support nodes.
 Node-field expressions use the ordinary `mf.Field("T")` constructor and are
 evaluated on the node support by `mesh.node_fields[...] = ...` or

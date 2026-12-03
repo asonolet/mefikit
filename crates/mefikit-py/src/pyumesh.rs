@@ -21,7 +21,7 @@ use numpy::{self as np, PyReadonlyArray2};
 
 use super::element::{etype_to_str, str_to_etype};
 use crate::pyfield::PyField;
-use crate::pyfields::PyFieldsMapping;
+use crate::pyfields::{PyFieldsMapping, expr_field_references};
 use crate::pygroups::PyGroupsMapping;
 use crate::pynodefields::PyNodeFieldsMapping;
 use crate::pytimeseries::PyTimeSeriesMapping;
@@ -62,6 +62,35 @@ enum PyConnectivity<'py> {
         Bound<'py, np::PyArray1<usize>>,
         Bound<'py, np::PyArray1<usize>>,
     ),
+}
+
+impl PyUMesh {
+    /// Rejects expressions that cannot be evaluated as cell fields.
+    fn validate_cell_expr(&self, expr: &PyField, dim: Option<mf::Dimension>) -> PyResult<()> {
+        let mut references = Vec::new();
+        expr_field_references(&expr.inner, &mut references);
+        for name in references {
+            let available = match dim {
+                Some(dim) => self.inner.field(name, Some(dim)).is_some(),
+                None => self
+                    .inner
+                    .blocks()
+                    .any(|(_, block)| block.fields.contains_key(name)),
+            };
+            if available {
+                continue;
+            }
+            if self.inner.node_field(name).is_some() {
+                return Err(PyValueError::new_err(format!(
+                    "field '{name}' is a node field; use eval_node or node_fields"
+                )));
+            }
+            return Err(PyValueError::new_err(format!(
+                "field '{name}' is not available as a cell field"
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[pymethods]
@@ -442,18 +471,22 @@ impl PyUMesh {
         py: Python<'py>,
         expr: PyField,
         dim: Option<usize>,
-    ) -> BTreeMap<String, Bound<'py, np::PyArray<f64, nd::IxDyn>>> {
+    ) -> PyResult<BTreeMap<String, Bound<'py, np::PyArray<f64, nd::IxDyn>>>> {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
+        self.validate_cell_expr(&expr, dim)?;
         let f = self.inner.eval_field(dim, expr.into());
-        f.0.into_iter()
+        Ok(f.0
+            .into_iter()
             .map(|(et, v)| (etype_to_str(et), np::PyArray::from_owned_array(py, v)))
-            .collect()
+            .collect())
     }
 
     #[pyo3(signature = (name, expr, dim=None))]
-    fn eval_update(&mut self, name: &str, expr: PyField, dim: Option<usize>) {
+    fn eval_update(&mut self, name: &str, expr: PyField, dim: Option<usize>) -> PyResult<()> {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
+        self.validate_cell_expr(&expr, dim)?;
         self.inner.eval_update_field(name, dim, expr.into());
+        Ok(())
     }
 
     #[pyo3(signature = (expr,))]
