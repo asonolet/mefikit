@@ -52,6 +52,22 @@ impl TransferOperator {
         src_support: Support,
         tgt_support: Support,
     ) -> Self {
+        if let Support::Cell(dimension) = src_support
+            && let Some(topological) = mesh_src.topological_dimension()
+        {
+            assert_eq!(
+                dimension, topological,
+                "source cell support dimension must match the mesh topological dimension"
+            );
+        }
+        if let Support::Cell(dimension) = tgt_support
+            && let Some(topological) = mesh_tgt.topological_dimension()
+        {
+            assert_eq!(
+                dimension, topological,
+                "target cell support dimension must match the mesh topological dimension"
+            );
+        }
         match method {
             TransferMethod::ConstantPiecewise { point_location } => {
                 assert!(

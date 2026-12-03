@@ -29,7 +29,7 @@ use ndarray as nd;
 use ndarray::{Axis, concatenate};
 
 use super::transfer_trait::{FieldNature, PointLocation, Transfer};
-use crate::mesh::{Dimension, ElementType, FieldOwnedD, FieldViewD, UMeshView};
+use crate::mesh::{Dimension, ElementType, FieldArcD, FieldOwnedD, FieldViewD, UMeshView};
 use crate::tools::meshless::{DistanceWeighting, target_centroids};
 
 pub(crate) use crate::tools::meshless::validated_dims;
@@ -400,6 +400,30 @@ impl Transfer for TransferOperator {
                 .into_iter()
                 .collect(),
         )
+    }
+
+    fn apply_update(
+        &self,
+        target: &mut crate::mesh::UMesh,
+        name: &str,
+        field: &FieldViewD,
+        field_nature: FieldNature,
+        default: f64,
+    ) -> Option<FieldArcD> {
+        let result = self.apply(field, field_nature, default);
+        if self.tgt_support == Support::Node {
+            let values = result
+                .0
+                .get(&ElementType::VERTEX)
+                .expect("a node-target transfer must produce VERTEX values")
+                .clone()
+                .into_shared();
+            target
+                .set_node_field(name, values)
+                .expect("node-target transfer produced invalid node-field values");
+            return None;
+        }
+        target.update_field(name, result.into_shared())
     }
 
     fn src_dim(&self) -> Dimension {

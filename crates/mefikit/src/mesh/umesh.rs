@@ -693,10 +693,11 @@ impl<'a> UMeshView<'a> {
                 eb.arc_groups().clone(),
             ));
         }
-        if let Some(node_block) = self.node_block.as_ref()
-            && selected.is_none()
-        {
+        if let Some(node_block) = self.node_block.as_ref() {
             umesh.node_block = Some(clone_block(node_block));
+            if selected.is_some() {
+                umesh.retain_node_support();
+            }
         }
         umesh
     }
@@ -814,6 +815,48 @@ impl UMesh {
             self.node_block = None;
         }
         removed
+    }
+
+    /// Returns whether every node in `nodes` is present in the node support.
+    ///
+    /// The support is sorted, so this is a binary search per node. When there
+    /// is no support, the check is vacuously true.
+    fn node_support_contains_all(&self, nodes: impl IntoIterator<Item = usize>) -> bool {
+        let Some(ids) = self.node_block_ids() else {
+            return self.node_block.is_none();
+        };
+        let ids = ids
+            .as_slice()
+            .expect("node support ids are contiguous by construction");
+        nodes
+            .into_iter()
+            .filter(|&node| node != usize::MAX)
+            .all(|node| ids.binary_search(&node).is_ok())
+    }
+
+    /// Keeps the node support when it still covers every used node, and drops
+    /// it otherwise.
+    ///
+    /// Used after a mutation that can remove or add used nodes. When the
+    /// support still covers the mesh, stale rows are trimmed; when a used node
+    /// is missing, there is no value for it and the support is dropped.
+    fn repair_node_support(&mut self) {
+        if self.node_block.is_none() {
+            return;
+        }
+        let Some(ids) = self.node_block_ids() else {
+            self.node_block = None;
+            return;
+        };
+        let ids = ids
+            .as_slice()
+            .expect("node support ids are contiguous by construction");
+        let used = self.used_nodes();
+        if used.iter().all(|node| ids.binary_search(node).is_ok()) {
+            self.retain_node_support();
+        } else {
+            self.node_block = None;
+        }
     }
 
     /// Restricts the node-support block to the mesh's current used nodes.
@@ -1143,21 +1186,43 @@ impl UMesh {
     ///
     /// If the et given already has a block, this block is replaced with the new one.
     /// This method has a low level API to manage a mesh content blockwise.
+    ///
+    /// When a node support exists, it is kept if every node of the new block is
+    /// already supported (or, for a replacement, if the support still covers
+    /// every used node); otherwise it is dropped because the new nodes have no
+    /// field values.
     pub fn add_regular_block(
         &mut self,
         et: ElementType,
         connectivity: nd::ArcArray2<usize>,
         fields: Option<BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>>>,
     ) {
+        let replacing = self.element_blocks.contains_key(&et);
+        let new_nodes = if !replacing && self.node_block.is_some() {
+            Some(connectivity.iter().copied().collect::<Vec<_>>())
+        } else {
+            None
+        };
         // TODO: optionnaly add families and fields
         let block = ElementBlock::new_regular(et, connectivity, None, fields);
         let (key, wrapped) = block.into_entry();
         self.element_blocks.insert(key, wrapped);
+        if self.node_block.is_some() {
+            if replacing {
+                self.repair_node_support();
+            } else if let Some(nodes) = new_nodes
+                && !self.node_support_contains_all(nodes)
+            {
+                self.node_block = None;
+            }
+        }
     }
 
     /// Adds a poly (variable-size) element block to the mesh.
     ///
     /// If the element type already has a block, it is replaced.
+    ///
+    /// Node-support handling is the same as [`Self::add_regular_block`].
     pub fn add_poly_block(
         &mut self,
         et: ElementType,
@@ -1165,9 +1230,24 @@ impl UMesh {
         offsets: nd::ArcArray1<usize>,
         fields: Option<BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>>>,
     ) {
+        let replacing = self.element_blocks.contains_key(&et);
+        let new_nodes = if !replacing && self.node_block.is_some() {
+            Some(conn.iter().copied().collect::<Vec<_>>())
+        } else {
+            None
+        };
         let block = ElementBlock::new_poly(et, conn, offsets, None, fields);
         let (key, wrapped) = block.into_entry();
         self.element_blocks.insert(key, wrapped);
+        if self.node_block.is_some() {
+            if replacing {
+                self.repair_node_support();
+            } else if let Some(nodes) = new_nodes
+                && !self.node_support_contains_all(nodes)
+            {
+                self.node_block = None;
+            }
+        }
     }
 
     /// Inserts a fully-built element block into the mesh (crate-internal).
@@ -1188,6 +1268,10 @@ impl UMesh {
     /// Adds a single element to the mesh, creating a block if needed.
     ///
     /// Returns the ID of the newly added element.
+    ///
+    /// If a node support exists, it is kept when every node of the new element
+    /// is already supported; otherwise it is dropped because the new node has
+    /// no field value.
     pub fn add_element(
         &mut self,
         element_type: ElementType,
@@ -1227,6 +1311,11 @@ impl UMesh {
             .get_mut(&element_type)
             .unwrap()
             .add_element(nd::ArrayView1::from(connectivity), family);
+        if self.node_block.is_some()
+            && !self.node_support_contains_all(connectivity.iter().copied())
+        {
+            self.node_block = None;
+        }
         ElementId::new(element_type, new_element_id)
     }
 
@@ -1416,6 +1505,9 @@ impl UMesh {
     /// delete and add.
     ///
     /// Please mind what you are doing, this method wont check for mesh consistency.
+    ///
+    /// If a node support exists, it is trimmed to the nodes that remain in use
+    /// (or dropped when the replacement introduces unsupported nodes).
     pub fn replace(mut self, ids: &ElementIds, replace_mesh: UMeshView) -> UMesh {
         for new_elem in replace_mesh.elements() {
             let old_eid = ElementId::new(
@@ -1427,6 +1519,7 @@ impl UMesh {
             // Note: family is not directly copyable since it's an implementation detail.
             // The replace operation preserves the original family assignment.
         }
+        self.repair_node_support();
         self
     }
 
@@ -1441,6 +1534,9 @@ impl UMesh {
     /// Merges another mesh into this one, replacing blocks of the same dimensions.
     ///
     /// Returns the old blocks that were replaced, or `None` if no blocks were replaced.
+    ///
+    /// A node support from `other` is adopted when it covers the merged mesh;
+    /// otherwise the support is dropped.
     pub fn update(&mut self, mut other: Self) -> Option<Self> {
         let target_dims = other
             .element_types()
@@ -1469,6 +1565,7 @@ impl UMesh {
         if other.node_block.is_some() {
             self.node_block = other.node_block.take();
         }
+        self.repair_node_support();
         old_mesh
     }
 
@@ -1866,6 +1963,140 @@ mod tests {
 
         let bare = mesh.extract(&ids, false);
         assert!(bare.node_block_ids().is_none());
+    }
+
+    #[test]
+    fn test_lower_dim_block_keeps_node_support() {
+        use ndarray as nd;
+
+        let mut mesh =
+            UMesh::new(nd::arr2(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]).into_shared());
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared())
+            .unwrap();
+
+        // A lower-dimensional block that only reuses supported nodes must not
+        // drop the node fields.
+        mesh.add_regular_block(
+            ElementType::SEG2,
+            nd::arr2(&[[0, 1], [1, 2]]).into_shared(),
+            None,
+        );
+
+        assert_eq!(mesh.node_block_ids().unwrap().to_vec(), vec![0, 1, 2, 3]);
+        assert_eq!(
+            mesh.node_field("T").unwrap().values,
+            nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().view()
+        );
+        mesh.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn test_topology_mutations_drop_unsupported_node_support() {
+        use ndarray as nd;
+
+        let coords = nd::arr2(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [2.0, 2.0]]);
+        let mut mesh = UMesh::new(coords.clone().into_shared());
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared())
+            .unwrap();
+
+        // A new top-dimensional block using an unsupported node has no value
+        // for that node: the whole support is dropped.
+        mesh.add_regular_block(
+            ElementType::TRI3,
+            nd::arr2(&[[0, 1, 4]]).into_shared(),
+            None,
+        );
+        assert!(mesh.node_block_ids().is_none());
+        mesh.validate_structure().unwrap();
+
+        let mut mesh = UMesh::new(coords.clone().into_shared());
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared())
+            .unwrap();
+
+        // Same rule for a lower-dimensional block that introduces a node.
+        mesh.add_regular_block(ElementType::SEG2, nd::arr2(&[[0, 4]]).into_shared(), None);
+        assert!(mesh.node_block_ids().is_none());
+        mesh.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn test_add_element_checks_node_support() {
+        use ndarray as nd;
+
+        let coords = nd::arr2(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [2.0, 2.0]]);
+        let mut mesh = UMesh::new(coords.into_shared());
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared())
+            .unwrap();
+
+        mesh.add_element(ElementType::SEG2, &[0, 1], None);
+        assert_eq!(mesh.node_block_ids().unwrap().to_vec(), vec![0, 1, 2, 3]);
+
+        mesh.add_element(ElementType::SEG2, &[0, 4], None);
+        assert!(mesh.node_block_ids().is_none());
+        mesh.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn test_replacing_block_filters_node_support() {
+        use ndarray as nd;
+
+        let coords = nd::arr2(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [3.0, 0.0],
+            [3.0, 1.0],
+            [2.0, 1.0],
+        ]);
+        let mut mesh = UMesh::new(coords.into_shared());
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3], [4, 5, 6, 7]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field(
+            "T",
+            nd::array![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+
+        // Replacing the block with a subset of the nodes trims the support and
+        // keeps the values of the surviving nodes.
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3]]).into_shared(),
+            None,
+        );
+        assert_eq!(mesh.node_block_ids().unwrap().to_vec(), vec![0, 1, 2, 3]);
+        assert_eq!(
+            mesh.node_field("T").unwrap().values,
+            nd::array![0.0, 1.0, 2.0, 3.0].into_dyn().view()
+        );
+        mesh.validate_structure().unwrap();
     }
 
     #[test]

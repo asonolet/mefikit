@@ -480,6 +480,31 @@ def test_node_fields_are_scattered_for_pyvista():
     assert np.allclose(values[[1, 3, 4]], [2.0, 4.0, 5.0])
 
 
+def test_node_field_rename_rejects_empty_name_without_dropping_field():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    with pytest.raises(ValueError):
+        mesh.node_fields.rename("T", "")
+
+    assert "T" in mesh.node_fields
+    assert np.allclose(mesh.node_fields["T"], [2.0, 4.0, 5.0])
+
+
+def test_topology_mutation_keeps_or_drops_node_support():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    # A lower-dimensional block using supported nodes keeps the fields.
+    mesh.add_regular_block("SEG2", np.array([[1, 3]], dtype=np.uint))
+    assert np.array_equal(mesh.node_block_ids(), [1, 3, 4])
+    assert np.allclose(mesh.node_fields["T"], [2.0, 4.0, 5.0])
+
+    # A block using a new node has no value for it: support is dropped.
+    mesh.add_regular_block("SEG2", np.array([[0, 5]], dtype=np.uint))
+    assert mesh.node_block_ids() is None
+
+
 def test_extract_filters_node_support():
     mesh = mf.UMesh(
         np.array(

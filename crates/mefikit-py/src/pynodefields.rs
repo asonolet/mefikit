@@ -147,6 +147,9 @@ impl PyNodeFieldsMapping {
                     "node field '{new_name}' already exists"
                 )));
             }
+            if new_name.is_empty() {
+                return Err(PyValueError::new_err("a node field name may not be empty."));
+            }
             let values = inner.remove_node_field(old_name).unwrap();
             inner
                 .set_node_field(new_name, values)

@@ -1862,6 +1862,13 @@ fn read_node_field(
         steps.push((index, iteration, order, time, step_grp));
     }
     steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
+    let steps: Vec<(usize, i64, i64, f64, Group)> = steps
+        .into_iter()
+        .enumerate()
+        .map(|(file_index, (_, iteration, order, time, group))| {
+            (file_index, iteration, order, time, group)
+        })
+        .collect();
     let total_steps = steps.len();
     if total_steps == 0 {
         return Ok(());
@@ -2625,6 +2632,63 @@ mod tests {
             mesh.node_field("velocity").unwrap().values
         );
         mesh2.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn test_node_field_step_selection_uses_sorted_order() {
+        let path = PathBuf::from("test_node_field_step_selection.med");
+        let mut mesh = me::make_mesh_2d_quad();
+        let n_nodes = mesh.coords().nrows();
+        mesh.set_node_field(
+            "T_step_1_time_0",
+            Array1::from_elem(n_nodes, 1.0).into_dyn().into_shared(),
+        )
+        .unwrap();
+        mesh.set_node_field(
+            "T_step_2_time_1",
+            Array1::from_elem(n_nodes, 2.0).into_dyn().into_shared(),
+        )
+        .unwrap();
+        write(&path, &mesh.view()).unwrap();
+
+        // Swap the logical step order without changing the HDF5 member order.
+        // `inspect` now sorts the second member first.
+        {
+            let file = hdf5_metno::File::open_rw(&path).unwrap();
+            let field = file.group("CHA").unwrap().group("T").unwrap();
+            let names = field.member_names().unwrap();
+            let first = field.group(&names[0]).unwrap();
+            first.attr("NDT").unwrap().write_scalar(&2i64).unwrap();
+            first.attr("NOR").unwrap().write_scalar(&2i64).unwrap();
+            let second = field.group(&names[1]).unwrap();
+            second.attr("NDT").unwrap().write_scalar(&1i64).unwrap();
+            second.attr("NOR").unwrap().write_scalar(&1i64).unwrap();
+        }
+
+        let file = hdf5_metno::File::open(&path).unwrap();
+        let field = file.group("CHA").unwrap().group("T").unwrap();
+        let mut selected = BTreeMap::new();
+        selected.insert("T".to_string(), BTreeSet::from([0]));
+        let mut mesh0 = me::make_mesh_2d_quad();
+        read_node_field(&field, "T", "mesh", &mut mesh0, 1, Some(&selected)).unwrap();
+        let values0 = mesh0.node_field("T_step_1_time_1").unwrap();
+        assert_eq!(
+            values0.values,
+            Array1::from_elem(n_nodes, 2.0).into_dyn().view()
+        );
+
+        let mut selected = BTreeMap::new();
+        selected.insert("T".to_string(), BTreeSet::from([1]));
+        let mut mesh1 = me::make_mesh_2d_quad();
+        read_node_field(&field, "T", "mesh", &mut mesh1, 1, Some(&selected)).unwrap();
+        let values1 = mesh1.node_field("T_step_2_time_0").unwrap();
+        assert_eq!(
+            values1.values,
+            Array1::from_elem(n_nodes, 1.0).into_dyn().view()
+        );
+
+        drop(file);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

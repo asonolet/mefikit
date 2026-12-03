@@ -778,6 +778,8 @@ pub fn from_mesh(
     coords: Option<nd::ArrayView2<'_, f64>>,
     selected: Option<&BTreeSet<ElementType>>,
 ) -> Result<UMesh, String> {
+    // When element types are selected, the node support is kept on the nodes
+    // still used by the selected blocks.
     if let Some(selected) = selected {
         if selected.is_empty() {
             return Err("Element type selection cannot be empty.".to_string());
@@ -987,6 +989,54 @@ mod tests {
             vec![&ElementType::QUAD4]
         );
         assert!(selected_copy.block(ElementType::SEG2).is_none());
+    }
+
+    #[test]
+    fn test_from_mesh_selection_keeps_node_support() {
+        let coords = nd::arr2(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [3.0, 0.0],
+            [2.0, 1.0],
+        ]);
+        let mut mesh = UMesh::new(coords.into_shared());
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3]]).into_shared(),
+            None,
+        );
+        mesh.add_regular_block(
+            ElementType::TRI3,
+            nd::arr2(&[[4, 5, 6]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field(
+            "T",
+            nd::Array1::from_vec((0..7).map(|i| i as f64).collect())
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+
+        let selected = from_mesh(
+            &mesh.view(),
+            None,
+            Some(&BTreeSet::from([ElementType::QUAD4])),
+        )
+        .unwrap();
+
+        assert_eq!(
+            selected.node_block_ids().unwrap().to_vec(),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(
+            selected.node_field("T").unwrap().values,
+            nd::array![0.0, 1.0, 2.0, 3.0].into_dyn().view()
+        );
+        selected.validate_structure().unwrap();
     }
 
     #[test]

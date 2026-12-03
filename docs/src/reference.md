@@ -67,6 +67,15 @@ Reductions over all elements carrying the field:
 `min()`, `max()`, `sum()`, `mean()`, `var(ddof=0)`, `std(ddof=0)`,
 `integral()` (measure-weighted).
 
+### Partial reads and writes
+
+`ref[selector]` gathers the selected rows as `{etype: array}`; assigning
+through `ref[selector] = value` writes them. Selectors are:
+
+- wildcards: `...`, `:` (full slice), or `None`
+- an ids dict: `{"QUAD4": [0, 3]}`
+- any selection expression: `mf.sel.rect(...)`, `mf.Field("T") > 1.0`, ...
+
 ## The node-fields mapping
 
 Node fields (`TRUST CHAMPPOINT`, MED `ON_NODES`) live on the mesh's **used
@@ -89,16 +98,9 @@ equal when node fields exist. Derived meshes (selection, extraction, transforms,
 reorientation) keep only the surviving used nodes. `to_pyvista` and
 `to_meshio` scatter the values onto the full coordinate table (unused
 coordinates become `NaN`); MED writes them as `ON_NODES` and fills unused
-coordinates with `NaN` without compacting the mesh.
-
-### Partial reads and writes
-
-`ref[selector]` gathers the selected rows as `{etype: array}`; assigning
-through `ref[selector] = value` writes them. Selectors are:
-
-- wildcards: `...`, `:` (full slice), or `None`
-- an ids dict: `{"QUAD4": [0, 3]}`
-- any selection expression: `mf.sel.rect(...)`, `mf.Field("T") > 1.0`, ...
+coordinates with `NaN` without compacting the mesh. Adding a lower-dimensional
+block whose nodes are already supported keeps the fields; adding used nodes
+that have no values drops the support.
 
 ## The time-series mapping
 

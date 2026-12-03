@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use super::operator::{RowSparse, TransferMethod, TransferOperator};
+use super::operator::{RowSparse, Support, TransferMethod, TransferOperator};
 use super::transfer_trait::PointLocation;
 use crate::io::MefikitIOError;
 use crate::mesh::{Dimension, ElementType, UMeshView};
@@ -74,8 +74,47 @@ struct TransferMetadata {
     method: MethodMetadata,
     src_dim: u8,
     tgt_dim: u8,
+    /// Source support. Missing in files written before node support existed.
+    #[serde(default)]
+    src_support: Option<SupportMetadata>,
+    /// Target support. Missing in files written before node support existed.
+    #[serde(default)]
+    tgt_support: Option<SupportMetadata>,
     source_blocks: Vec<SourceBlock>,
     target_blocks: Vec<TargetBlock>,
+}
+
+#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SupportMetadata {
+    Cell { dimension: u8 },
+    Node,
+}
+
+impl From<Support> for SupportMetadata {
+    fn from(value: Support) -> Self {
+        match value {
+            Support::Cell(dimension) => Self::Cell {
+                dimension: u8::from(dimension),
+            },
+            Support::Node => Self::Node,
+        }
+    }
+}
+
+impl TryFrom<SupportMetadata> for Support {
+    type Error = String;
+
+    fn try_from(value: SupportMetadata) -> Result<Self, Self::Error> {
+        match value {
+            SupportMetadata::Cell { dimension } => {
+                let dimension = Dimension::try_from(dimension)
+                    .map_err(|e| format!("invalid cell support dimension: {e}"))?;
+                Ok(Self::Cell(dimension))
+            }
+            SupportMetadata::Node => Ok(Self::Node),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -323,6 +362,8 @@ impl TransferOperator {
             method: self.method().into(),
             src_dim: u8::from(self.src_dim()),
             tgt_dim: u8::from(self.tgt_dim()),
+            src_support: Some(self.src_support().into()),
+            tgt_support: Some(self.tgt_support().into()),
             source_blocks: source_blocks
                 .iter()
                 .map(|(et, count)| SourceBlock {
@@ -479,6 +520,54 @@ impl TransferOperator {
                 "conservative P0 cannot transfer from {src_dim:?} to {tgt_dim:?}"
             )));
         }
+        let src_support = metadata
+            .src_support
+            .map(Support::try_from)
+            .transpose()
+            .map_err(|e| invalid(format!("invalid source support: {e}")))?
+            .unwrap_or(Support::Cell(src_dim));
+        let tgt_support = metadata
+            .tgt_support
+            .map(Support::try_from)
+            .transpose()
+            .map_err(|e| invalid(format!("invalid target support: {e}")))?
+            .unwrap_or(Support::Cell(tgt_dim));
+        if let Support::Cell(dimension) = src_support
+            && dimension != src_dim
+        {
+            return Err(invalid(format!(
+                "source support dimension {dimension:?} does not match the operator source \
+                 dimension {src_dim:?}"
+            )));
+        }
+        if let Support::Cell(dimension) = tgt_support
+            && dimension != tgt_dim
+        {
+            return Err(invalid(format!(
+                "target support dimension {dimension:?} does not match the operator target \
+                 dimension {tgt_dim:?}"
+            )));
+        }
+        if (src_support == Support::Node || tgt_support == Support::Node)
+            && !matches!(
+                method,
+                TransferMethod::InverseDistance { .. } | TransferMethod::MovingLeastSquares { .. }
+            )
+        {
+            return Err(invalid(
+                "node support is only supported by InverseDistance and MovingLeastSquares",
+            ));
+        }
+        if src_support == Support::Node && src_dim != Dimension::D0 {
+            return Err(invalid(format!(
+                "node source support requires a D0 operator, got {src_dim:?}"
+            )));
+        }
+        if tgt_support == Support::Node && tgt_dim != Dimension::D0 {
+            return Err(invalid(format!(
+                "node target support requires a D0 operator, got {tgt_dim:?}"
+            )));
+        }
 
         let file_source = checked_source_blocks(&metadata.source_blocks, n_src, src_dim)?;
         let file_target = checked_target_blocks(&metadata.target_blocks, n_tgt, tgt_dim, method)?;
@@ -560,7 +649,8 @@ impl TransferOperator {
         }
         target.sort_by_key(|(et, _)| *et);
 
-        let operator = TransferOperator::build(method, src_dim, tgt_dim, source_blocks, target);
+        let mut operator = TransferOperator::build(method, src_dim, tgt_dim, source_blocks, target);
+        operator.set_support(src_support, tgt_support);
         operator.validate_structure()?;
         Ok((operator, default_value))
     }
@@ -574,13 +664,6 @@ impl TransferOperator {
     ) -> Result<(), MefikitIOError> {
         self.validate_structure()?;
 
-        if mesh_src.topological_dimension() != Some(self.src_dim()) {
-            return Err(invalid(format!(
-                "source mesh topological dimension is {:?}, operator expects {:?}",
-                mesh_src.topological_dimension(),
-                self.src_dim()
-            )));
-        }
         let space = mesh_src.space_dimension();
         if !(2..=3).contains(&space) {
             return Err(invalid(format!(
@@ -588,17 +671,35 @@ impl TransferOperator {
             )));
         }
 
-        let expected_source: Vec<(ElementType, usize)> = mesh_src
-            .blocks()
-            .filter(|(et, _)| et.dimension() == self.src_dim())
-            .map(|(et, block)| (*et, block.len()))
-            .collect();
-        if expected_source != self.source_blocks() {
-            return Err(invalid(format!(
-                "source mesh blocks {:?} do not match operator blocks {:?}",
-                expected_source,
-                self.source_blocks()
-            )));
+        if self.src_support() == Support::Node {
+            let expected_source = vec![(ElementType::VERTEX, node_support_len(mesh_src))];
+            if expected_source != self.source_blocks() {
+                return Err(invalid(format!(
+                    "source node support has {:?} rows, but the operator expects {:?}",
+                    expected_source,
+                    self.source_blocks()
+                )));
+            }
+        } else {
+            if mesh_src.topological_dimension() != Some(self.src_dim()) {
+                return Err(invalid(format!(
+                    "source mesh topological dimension is {:?}, operator expects {:?}",
+                    mesh_src.topological_dimension(),
+                    self.src_dim()
+                )));
+            }
+            let expected_source: Vec<(ElementType, usize)> = mesh_src
+                .blocks()
+                .filter(|(et, _)| et.dimension() == self.src_dim())
+                .map(|(et, block)| (*et, block.len()))
+                .collect();
+            if expected_source != self.source_blocks() {
+                return Err(invalid(format!(
+                    "source mesh blocks {:?} do not match operator blocks {:?}",
+                    expected_source,
+                    self.source_blocks()
+                )));
+            }
         }
 
         if let Some(mesh_tgt) = mesh_tgt {
@@ -608,32 +709,42 @@ impl TransferOperator {
                     mesh_tgt.space_dimension()
                 )));
             }
-            if mesh_tgt.topological_dimension() != Some(self.tgt_dim()) {
-                return Err(invalid(format!(
-                    "target mesh topological dimension is {:?}, operator expects {:?}",
-                    mesh_tgt.topological_dimension(),
-                    self.tgt_dim()
-                )));
-            }
-            let expected_target: Vec<(ElementType, usize)> = match self.method() {
-                TransferMethod::InverseDistance { .. }
-                | TransferMethod::MovingLeastSquares { .. } => mesh_tgt
-                    .blocks()
-                    .map(|(et, block)| (*et, block.len()))
-                    .collect(),
-                TransferMethod::ConstantPiecewise { .. } | TransferMethod::ConservativeP0 => {
-                    mesh_tgt
-                        .blocks()
-                        .filter(|(et, _)| et.dimension() == self.tgt_dim())
-                        .map(|(et, block)| (*et, block.len()))
-                        .collect()
-                }
-            };
             let actual_target: Vec<(ElementType, usize)> = self.target_blocks().collect();
-            if expected_target != actual_target {
-                return Err(invalid(format!(
-                    "target mesh blocks {expected_target:?} do not match operator blocks {actual_target:?}"
-                )));
+            if self.tgt_support() == Support::Node {
+                let expected_target = vec![(ElementType::VERTEX, node_support_len(mesh_tgt))];
+                if expected_target != actual_target {
+                    return Err(invalid(format!(
+                        "target node support has {:?} rows, but the operator expects {:?}",
+                        expected_target, actual_target
+                    )));
+                }
+            } else {
+                if mesh_tgt.topological_dimension() != Some(self.tgt_dim()) {
+                    return Err(invalid(format!(
+                        "target mesh topological dimension is {:?}, operator expects {:?}",
+                        mesh_tgt.topological_dimension(),
+                        self.tgt_dim()
+                    )));
+                }
+                let expected_target: Vec<(ElementType, usize)> = match self.method() {
+                    TransferMethod::InverseDistance { .. }
+                    | TransferMethod::MovingLeastSquares { .. } => mesh_tgt
+                        .blocks()
+                        .map(|(et, block)| (*et, block.len()))
+                        .collect(),
+                    TransferMethod::ConstantPiecewise { .. } | TransferMethod::ConservativeP0 => {
+                        mesh_tgt
+                            .blocks()
+                            .filter(|(et, _)| et.dimension() == self.tgt_dim())
+                            .map(|(et, block)| (*et, block.len()))
+                            .collect()
+                    }
+                };
+                if expected_target != actual_target {
+                    return Err(invalid(format!(
+                        "target mesh blocks {expected_target:?} do not match operator blocks {actual_target:?}"
+                    )));
+                }
             }
         }
 
@@ -643,6 +754,44 @@ impl TransferOperator {
     fn validate_structure(&self) -> Result<(), MefikitIOError> {
         let _ = TransferMethod::try_from(MethodMetadata::from(self.method()))
             .map_err(|e| invalid(format!("invalid transfer method: {e}")))?;
+        if let Support::Cell(dimension) = self.src_support()
+            && dimension != self.src_dim()
+        {
+            return Err(invalid(format!(
+                "source support dimension {dimension:?} does not match source dimension {:?}",
+                self.src_dim()
+            )));
+        }
+        if let Support::Cell(dimension) = self.tgt_support()
+            && dimension != self.tgt_dim()
+        {
+            return Err(invalid(format!(
+                "target support dimension {dimension:?} does not match target dimension {:?}",
+                self.tgt_dim()
+            )));
+        }
+        if self.src_support() == Support::Node && self.src_dim() != Dimension::D0 {
+            return Err(invalid(format!(
+                "node source support requires a D0 operator, got {:?}",
+                self.src_dim()
+            )));
+        }
+        if self.tgt_support() == Support::Node && self.tgt_dim() != Dimension::D0 {
+            return Err(invalid(format!(
+                "node target support requires a D0 operator, got {:?}",
+                self.tgt_dim()
+            )));
+        }
+        if (self.src_support() == Support::Node || self.tgt_support() == Support::Node)
+            && !matches!(
+                self.method(),
+                TransferMethod::InverseDistance { .. } | TransferMethod::MovingLeastSquares { .. }
+            )
+        {
+            return Err(invalid(
+                "node support is only supported by InverseDistance and MovingLeastSquares",
+            ));
+        }
         if matches!(self.method(), TransferMethod::ConservativeP0)
             && self.src_dim() < self.tgt_dim()
         {
@@ -958,6 +1107,23 @@ fn checked_target_blocks(
     Ok(result)
 }
 
+/// Number of rows a node-supported operator has for `mesh`.
+///
+/// This mirrors the support-mesh construction: an existing node support wins;
+/// otherwise the used nodes are used, falling back to every coordinate row for
+/// a bare point cloud.
+fn node_support_len(mesh: &UMeshView) -> usize {
+    if let Some(ids) = mesh.node_block_ids() {
+        return ids.len();
+    }
+    let used = mesh.used_nodes();
+    if used.is_empty() {
+        mesh.coords().nrows()
+    } else {
+        used.len()
+    }
+}
+
 fn validate_indptr(indptr: &[usize], n_tgt: usize) -> Result<(), MefikitIOError> {
     if indptr.len() != n_tgt + 1 {
         return Err(invalid(format!(
@@ -1002,13 +1168,40 @@ fn invalid(message: impl Into<String>) -> MefikitIOError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::{ElementType, FieldViewD, UMesh};
     use crate::mesh_examples::{make_imesh_2d, make_mesh_2d_multi_simple};
     use crate::tools::meshless::DistanceWeighting;
+    use crate::tools::transfer::transfer_trait::{FieldNature, Transfer};
+
+    fn node_source() -> UMesh {
+        let mut mesh =
+            UMesh::new(nd::arr2(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]).into_shared());
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared())
+            .unwrap();
+        mesh
+    }
+
+    fn node_target() -> UMesh {
+        let mut mesh = UMesh::new(nd::arr2(&[[0.25, 0.25], [0.75, 0.75]]).into_shared());
+        mesh.add_regular_block(
+            ElementType::VERTEX,
+            nd::arr2(&[[0], [1]]).into_shared(),
+            None,
+        );
+        mesh
+    }
 
     fn assert_same_operator(left: &TransferOperator, right: &TransferOperator) {
         assert_eq!(left.method(), right.method());
         assert_eq!(left.src_dim(), right.src_dim());
         assert_eq!(left.tgt_dim(), right.tgt_dim());
+        assert_eq!(left.src_support(), right.src_support());
+        assert_eq!(left.tgt_support(), right.tgt_support());
         assert_eq!(left.source_blocks(), right.source_blocks());
         assert_eq!(left.data().len(), right.data().len());
         for ((left_et, left_rows), (right_et, right_rows)) in
@@ -1059,6 +1252,92 @@ mod tests {
             loaded.validate(&src.view(), Some(&tgt.view())).unwrap();
             std::fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn roundtrip_node_support() {
+        let dir = tempfile::tempdir().unwrap();
+        let method = TransferMethod::MovingLeastSquares {
+            k: 4,
+            weighting: DistanceWeighting::Constant,
+        };
+        let cases = [
+            (node_source(), node_target(), Support::Node, Support::Node),
+            (
+                make_imesh_2d(1),
+                node_target(),
+                Support::Cell(Dimension::D2),
+                Support::Node,
+            ),
+            (
+                node_source(),
+                make_imesh_2d(1),
+                Support::Node,
+                Support::Cell(Dimension::D2),
+            ),
+        ];
+        for (index, (src, tgt, src_support, tgt_support)) in cases.iter().enumerate() {
+            let op = TransferOperator::new_with_support(
+                &src.view(),
+                &tgt.view(),
+                method,
+                *src_support,
+                *tgt_support,
+            );
+            let path = dir.path().join(format!("node-{index}.npz"));
+            op.save(&path).unwrap();
+            let (loaded, _) = TransferOperator::load(&path).unwrap();
+            assert_eq!(loaded.src_support(), *src_support);
+            assert_eq!(loaded.tgt_support(), *tgt_support);
+            assert_same_operator(&op, &loaded);
+            loaded.validate(&src.view(), Some(&tgt.view())).unwrap();
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn apply_update_targets_node_fields() {
+        let src = make_imesh_2d(1);
+        let mut tgt = node_target();
+        let op = TransferOperator::new_with_support(
+            &src.view(),
+            &tgt.view(),
+            TransferMethod::MovingLeastSquares {
+                k: 4,
+                weighting: DistanceWeighting::Constant,
+            },
+            Support::Cell(Dimension::D2),
+            Support::Node,
+        );
+        let values = nd::array![5.0].into_dyn();
+        let field = FieldViewD::new(BTreeMap::from([(ElementType::QUAD4, values.view())]));
+        op.apply_update(&mut tgt, "T", &field, FieldNature::Intensive, 0.0);
+        assert!(tgt.node_field("T").is_some());
+        assert!(tgt.block(ElementType::VERTEX).unwrap().fields.is_empty());
+        tgt.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn load_rejects_inconsistent_node_support() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = node_source();
+        let tgt = node_target();
+        let op = TransferOperator::new_with_support(
+            &src.view(),
+            &tgt.view(),
+            TransferMethod::MovingLeastSquares {
+                k: 4,
+                weighting: DistanceWeighting::Constant,
+            },
+            Support::Node,
+            Support::Node,
+        );
+        let path = dir.path().join("node.npz");
+        op.save(&path).unwrap();
+        let (loaded, _) = TransferOperator::load(&path).unwrap();
+        let wrong = node_target();
+        assert!(loaded.validate(&wrong.view(), Some(&tgt.view())).is_err());
+        std::fs::remove_file(path).unwrap();
     }
 
     /// The source has QUAD4 and PGON blocks. They are name-sorted in the file (PGON, QUAD4)

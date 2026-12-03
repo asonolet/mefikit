@@ -60,6 +60,15 @@ fn parse_support(s: Option<&str>, mesh: &mf::UMesh) -> PyResult<mf::Support> {
                     "invalid support dimension {dimension}: expected 0..3"
                 ))
             })?;
+            if let Some(topological) = mesh.topological_dimension()
+                && dimension != topological
+            {
+                return Err(PyValueError::new_err(format!(
+                    "cell support dimension {} does not match the mesh topological dimension {}",
+                    u8::from(dimension),
+                    u8::from(topological)
+                )));
+            }
             Ok(mf::Support::Cell(dimension))
         }
     }
@@ -183,18 +192,6 @@ fn transfer_apply_update(
             PyValueError::new_err(format!("source mesh has no field named {field_name:?}"))
         })?
     };
-
-    if op.tgt_support() == mf::Support::Node {
-        let mut result = op.apply(&field, nature, def_val);
-        let values = result
-            .0
-            .remove(&mf::ElementType::VERTEX)
-            .ok_or_else(|| PyValueError::new_err("node transfer produced no VERTEX values"))?;
-        into_mut(tgt_mesh)
-            .set_node_field(name, values.into_shared())
-            .map_err(PyValueError::new_err)?;
-        return Ok(());
-    }
 
     op.apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
     Ok(())

@@ -255,12 +255,13 @@ what happens to `node_block`.
   `#[serde(default, skip_serializing_if = "Option::is_none")]`.
 - `remove_unused_coords`: remap support ids with the coordinates; field values
   stay in support order.
-- `merge_nodes`: merge/deduplicate support entries and define the field-value
-  policy. Recommended initial policy: reject when node fields are present;
-  otherwise deduplicate ids.
-- `select` / `to_mesh`: carry the support, subset it to the selected node set,
-  or drop it with a warning.
+- `merge_nodes`: keep support when no nodes are actually merged; drop it when
+  node ids are remapped and the original values cannot be assigned unambiguously.
+- `select` / `to_mesh`: carry the support and subset it to the selected used
+  nodes.
 - affine transforms and `snap`: coordinates only; support unchanged.
+- Public topology mutators: keep support when all resulting used nodes are
+  already in the support; drop it when new used nodes have no values.
 
 ### 6.2 Must drop or reject
 
@@ -294,11 +295,12 @@ This reduces the risk of silently dropping node fields in one operation.
 |---|---|
 | `snap`, affine transforms | Coordinates move; support ids and values unchanged. |
 | `remove_unused_coords` | Support ids are remapped with connectivity; support order and field values stay unchanged. Unused coordinates are removed. |
-| `merge_nodes` | Must deduplicate support entries. Initial policy: reject when node fields are present, otherwise merge ids. |
-| `select` / `to_mesh` | Include only when explicitly selected; subset ids/fields or drop with warning. |
-| `split`, `refine`, `crack` | Topology changes; drop support with warning or reject if node fields exist. |
+| `merge_nodes` | Keep support when no nodes are merged; drop it when node ids are remapped. |
+| `select` / `to_mesh` | Carry the support and subset it to the surviving used nodes. |
+| `split`, `refine`, `crack` | Topology changes; drop support or reject if node fields exist. |
 | `overlay`, `stitch`, `conformize` | Same as topology-changing operations. |
 | `polyze` / `unpolyze` | Preserve support; top-element nodes are unchanged. |
+| `add_regular_block`, `add_poly_block`, `add_element`, `replace`, `update` | Keep support when every resulting used node is already supported; otherwise drop it. |
 | `descend`, `boundaries` | Ignore. |
 | `is_conform` | Ignore. |
 | Generic transfers | Ignore `node_block`; a dedicated cell-to-node helper may target it. |
@@ -503,19 +505,19 @@ implementation; `node_block` can later be migrated to `supports[Support::Nodes]`
 without changing the external node-field API if the accessors are designed
 carefully.
 
-## 14. Open decisions
+## 14. Resolved decisions
 
-1. **Replacement semantics** for `set_node_block`: clear existing node fields
-   or reject replacement when fields exist?
-2. **Coverage check timing**: validate on every mutation, on explicit
-   `validate_node_block`, or both?
-3. **`merge_nodes` policy**: reject when node fields exist, keep-first, or
-   average?
-4. **Topology-changing operations**: drop support with warning or reject when
-   node fields exist?
-5. **`select`/`to_mesh`**: subset support nodes or drop support entirely?
-6. **Serialization key**: `node_block` vs `node_support`; recommended
-   `node_block` to match the user-facing API.
+1. **Replacement semantics** for the internal node-support setter: callers
+   derive sorted support blocks; `validate_structure` checks coverage.
+2. **Coverage check timing**: mutators keep or drop the support; explicit
+   `validate_structure` checks the invariant.
+3. **`merge_nodes` policy**: keep support when no node is merged; drop it when
+   node ids are remapped.
+4. **Topology-changing operations**: drop support when new used nodes have no
+   values; keep it when the existing support still covers the result.
+5. **`select`/`to_mesh`**: carry the support and subset it to the surviving used
+   nodes.
+6. **Serialization key**: `node_block` matches the user-facing API.
 7. **Node-to-cell links**: out of scope initially; define P1/Q1 evaluation
    before adding.
 

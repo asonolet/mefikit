@@ -189,6 +189,28 @@ def test_from_mesh_selects_source_blocks():
         mf.UMesh.from_mesh(m, element_types=[])
 
 
+def test_from_mesh_selection_keeps_node_support():
+    coords = np.array(
+        [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [3.0, 0.0],
+            [2.0, 1.0],
+        ]
+    )
+    m = mf.UMesh(coords)
+    m.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uint))
+    m.add_regular_block("TRI3", np.array([[4, 5, 6]], dtype=np.uint))
+    m.node_fields["T"] = np.arange(7.0)
+
+    selected = mf.UMesh.from_mesh(m, element_types=["QUAD4"])
+    assert np.array_equal(selected.node_block_ids(), [0, 1, 2, 3])
+    assert np.allclose(selected.node_fields["T"], [0.0, 1.0, 2.0, 3.0])
+
+
 def test_transform_preserves_fields_and_groups():
     m = _quad_mesh()
     m.set_field("temperature", {"QUAD4": np.array([21.5])})

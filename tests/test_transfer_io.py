@@ -55,6 +55,53 @@ def test_roundtrip_all_methods(tmp_path, make):
         )
 
 
+def _nodal_source():
+    src = mf.UMesh(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]))
+    src.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uint))
+    src.node_fields["T"] = np.array([1.0, 2.0, 3.0, 4.0])
+    return src
+
+
+def _point_target():
+    tgt = mf.UMesh(np.array([[0.25, 0.25], [0.75, 0.75]]))
+    tgt.add_regular_block("VERTEX", np.array([[0], [1]], dtype=np.uint))
+    return tgt
+
+
+def test_node_transfer_roundtrip(tmp_path):
+    src = _nodal_source()
+    tgt = _point_target()
+    trsf = mf.MovingLeastSquares(
+        src, tgt, k=4, src_support="nodes", tgt_support="nodes"
+    )
+    path = str(tmp_path / "node.npz")
+    trsf.save(path)
+    loaded = mf.transfer.load(path, src, tgt)
+
+    before = np.asarray(trsf.eval("T")["VERTEX"]).ravel()
+    after = np.asarray(loaded.eval("T")["VERTEX"]).ravel()
+    np.testing.assert_allclose(before, after)
+
+    loaded.apply_update(src, "T", tgt)
+    np.testing.assert_allclose(np.asarray(tgt.node_fields["T"]).ravel(), before)
+
+
+def test_target_node_transfer_roundtrip(tmp_path):
+    src = mixed_source()
+    tgt = _point_target()
+    trsf = mf.MovingLeastSquares(src, tgt, k=4, tgt_support="nodes")
+    path = str(tmp_path / "target-node.npz")
+    trsf.save(path)
+    loaded = mf.transfer.load(path, src, tgt)
+
+    loaded.apply_update(src, "T", tgt)
+    assert "T" in tgt.node_fields
+    np.testing.assert_allclose(
+        np.asarray(tgt.node_fields["T"]).ravel(),
+        np.asarray(trsf.eval("T")["VERTEX"]).ravel(),
+    )
+
+
 def test_downcast_roundtrip(tmp_path):
     src = mf.build_cmesh(
         np.array([0.0, 1.0]), np.array([0.0, 1.0]), np.array([0.0, 1.0])

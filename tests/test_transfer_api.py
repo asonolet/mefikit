@@ -280,3 +280,10 @@ def test_invalid_support_string_raises():
     tgt = mf.build_cmesh(np.linspace(0.0, 1.0, 2), np.linspace(0.0, 1.0, 2))
     with pytest.raises(ValueError, match="invalid support"):
         mf.MovingLeastSquares(src, tgt, src_support="not-a-support")
+
+
+def test_support_dimension_mismatch_raises():
+    src = mf.build_cmesh(np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3))
+    tgt = mf.build_cmesh(np.linspace(0.0, 1.0, 2), np.linspace(0.0, 1.0, 2))
+    with pytest.raises(ValueError, match="does not match"):
+        mf.MovingLeastSquares(src, tgt, src_support="1")
