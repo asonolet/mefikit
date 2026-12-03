@@ -2,10 +2,117 @@ use numpy as np;
 use numpy::ndarray as nd;
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyDictMethods, PyIterator, PyList};
+use pyo3::types::{PyAny, PyDict, PyDictMethods, PyIterator, PyList, PyTuple};
 
+use crate::pyfield::PyField;
+use crate::pyfields::{ReduceOp, reduce_blocks, reduce_to_py};
 use crate::pyumesh::PyUMesh;
+use mefikit::mesh::NodeFieldView;
 use mefikit::prelude as mf;
+
+/// Reference to a named node field.
+///
+/// The reference resolves the field on demand; use [`Self::numpy`] to obtain
+/// the values in support order.
+#[pyclass]
+#[pyo3(name = "NodeFieldRef")]
+pub struct PyNodeFieldRef {
+    pub(crate) mesh: Py<PyUMesh>,
+    pub(crate) name: String,
+}
+
+impl PyNodeFieldRef {
+    fn with_field<R>(
+        &self,
+        py: Python<'_>,
+        f: impl FnOnce(NodeFieldView<'_>) -> PyResult<R>,
+    ) -> PyResult<R> {
+        let mesh = self.mesh.bind(py);
+        let guard = mesh.borrow();
+        let field = guard.inner.node_field(&self.name).ok_or_else(|| {
+            PyKeyError::new_err(format!("no node field named '{}' available", self.name))
+        })?;
+        f(field)
+    }
+}
+
+#[pymethods]
+impl PyNodeFieldRef {
+    #[getter]
+    pub fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        self.with_field(py, |field| {
+            let components: Vec<usize> = if field.values.ndim() <= 1 {
+                vec![1]
+            } else {
+                field.values.shape()[1..].to_vec()
+            };
+            PyTuple::new(py, components)
+        })
+    }
+
+    pub fn dimension(&self) -> u8 {
+        0
+    }
+
+    pub fn len(&self) -> PyResult<usize> {
+        self.__len__()
+    }
+
+    pub fn __len__(&self) -> PyResult<usize> {
+        Python::attach(|py| self.with_field(py, |field| Ok(field.ids.len())))
+    }
+
+    /// Returns the field values in node-support order.
+    pub fn numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, np::PyArrayDyn<f64>>> {
+        self.with_field(py, |field| {
+            Ok(np::PyArrayDyn::from_owned_array(
+                py,
+                field.values.to_owned(),
+            ))
+        })
+    }
+
+    pub fn min(&self) -> PyResult<Py<PyAny>> {
+        self.reduce_pub(ReduceOp::Min, 0)
+    }
+
+    pub fn max(&self) -> PyResult<Py<PyAny>> {
+        self.reduce_pub(ReduceOp::Max, 0)
+    }
+
+    pub fn sum(&self) -> PyResult<Py<PyAny>> {
+        self.reduce_pub(ReduceOp::Sum, 0)
+    }
+
+    pub fn mean(&self) -> PyResult<Py<PyAny>> {
+        self.reduce_pub(ReduceOp::Mean, 0)
+    }
+
+    #[pyo3(signature = (ddof=0))]
+    pub fn var(&self, ddof: usize) -> PyResult<Py<PyAny>> {
+        self.reduce_pub(ReduceOp::Var, ddof)
+    }
+
+    #[pyo3(signature = (ddof=0))]
+    pub fn std(&self, ddof: usize) -> PyResult<Py<PyAny>> {
+        self.reduce_pub(ReduceOp::Std, ddof)
+    }
+
+    pub fn __repr__(&self) -> String {
+        format!("NodeFieldRef({:?})", self.name)
+    }
+}
+
+impl PyNodeFieldRef {
+    fn reduce_pub(&self, op: ReduceOp, ddof: usize) -> PyResult<Py<PyAny>> {
+        Python::attach(|py| {
+            self.with_field(py, |field| {
+                let reduced = reduce_blocks(&[field.values], op, ddof)?;
+                Ok(reduce_to_py(py, reduced))
+            })
+        })
+    }
+}
 
 #[pyclass]
 #[pyo3(name = "NodeFieldsMapping")]
@@ -17,6 +124,46 @@ impl PyNodeFieldsMapping {
     fn with_inner<R>(&self, f: impl FnOnce(&mf::UMesh) -> R) -> R {
         Python::attach(|py| f(&self.mesh.bind(py).borrow().inner))
     }
+
+    fn make_ref(&self, py: Python<'_>, name: String) -> PyNodeFieldRef {
+        PyNodeFieldRef {
+            mesh: self.mesh.clone_ref(py),
+            name,
+        }
+    }
+
+    fn copy_field(&self, name: &str, source: &str) -> PyResult<()> {
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let mut guard = mesh.borrow_mut();
+            let values = guard
+                .inner
+                .node_field(source)
+                .map(|field| field.values.to_owned())
+                .ok_or_else(|| PyKeyError::new_err(source.to_string()))?;
+            guard
+                .inner
+                .set_node_field(name, values.into_shared())
+                .map_err(PyValueError::new_err)
+        })
+    }
+
+    fn set_scalar(&self, name: &str, value: f64) -> PyResult<()> {
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let mut guard = mesh.borrow_mut();
+            let n = guard
+                .inner
+                .node_block_ids()
+                .map(|ids| ids.len())
+                .unwrap_or_else(|| guard.inner.used_nodes().len());
+            let values = nd::Array1::from_elem(n, value).into_dyn().into_shared();
+            guard
+                .inner
+                .set_node_field(name, values)
+                .map_err(PyValueError::new_err)
+        })
+    }
 }
 
 #[pymethods]
@@ -26,21 +173,23 @@ impl PyNodeFieldsMapping {
         self.with_inner(|m| m.node_field_names())
     }
 
-    /// Node field arrays, in [`Self::keys`] order.
-    pub fn values<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, np::PyArrayDyn<f64>>>> {
-        let names = self.keys();
-        let mut out = Vec::with_capacity(names.len());
-        for name in names {
-            let arr = Python::attach(|py| {
-                let mesh = self.mesh.bind(py);
-                let guard = mesh.borrow();
-                guard.inner.node_field(&name).map(|nf| nf.values.to_owned())
-            });
-            if let Some(v) = arr {
-                out.push(np::PyArrayDyn::from_owned_array(py, v));
-            }
-        }
-        Ok(out)
+    /// Node field references, in [`Self::keys`] order.
+    pub fn values(&self, py: Python<'_>) -> Vec<PyNodeFieldRef> {
+        self.keys()
+            .into_iter()
+            .map(|name| self.make_ref(py, name))
+            .collect()
+    }
+
+    /// Node field references as `(name, ref)` pairs.
+    pub fn items(&self, py: Python<'_>) -> Vec<(String, PyNodeFieldRef)> {
+        self.keys()
+            .into_iter()
+            .map(|name| {
+                let field = self.make_ref(py, name.clone());
+                (name, field)
+            })
+            .collect()
     }
 
     /// A ``{name: array}`` dict of every node field.
@@ -50,10 +199,13 @@ impl PyNodeFieldsMapping {
             let arr = Python::attach(|py| {
                 let mesh = self.mesh.bind(py);
                 let guard = mesh.borrow();
-                guard.inner.node_field(&name).map(|nf| nf.values.to_owned())
+                guard
+                    .inner
+                    .node_field(&name)
+                    .map(|field| field.values.to_owned())
             });
-            if let Some(v) = arr {
-                dict.set_item(name, np::PyArrayDyn::from_owned_array(py, v))?;
+            if let Some(values) = arr {
+                dict.set_item(name, np::PyArrayDyn::from_owned_array(py, values))?;
             }
         }
         Ok(dict)
@@ -73,32 +225,42 @@ impl PyNodeFieldsMapping {
         list.as_any().try_iter()
     }
 
-    /// Returns the values of node field ``name``.
-    pub fn __getitem__<'py>(
-        &self,
-        py: Python<'py>,
-        name: &str,
-    ) -> PyResult<Bound<'py, np::PyArrayDyn<f64>>> {
+    /// Returns a reference to node field ``name``.
+    pub fn __getitem__(&self, py: Python<'_>, name: &str) -> PyResult<PyNodeFieldRef> {
         let exists = self.__contains__(name);
         if !exists {
             return Err(PyKeyError::new_err(name.to_string()));
         }
-        let arr = Python::attach(|py| {
-            let mesh = self.mesh.bind(py);
-            let guard = mesh.borrow();
-            guard.inner.node_field(name).map(|nf| nf.values.to_owned())
-        })
-        .ok_or_else(|| PyKeyError::new_err(name.to_string()))?;
-        Ok(np::PyArrayDyn::from_owned_array(py, arr))
+        Ok(self.make_ref(py, name.to_string()))
     }
 
-    /// Sets node field ``name`` from an array-like of used-node values.
+    /// Sets node field ``name`` from an array-like or a field expression.
     pub fn __setitem__(
         &self,
         py: Python<'_>,
         name: &str,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
+        if let Ok(field) = value.extract::<PyField>() {
+            return Python::attach(|py| {
+                let mesh = self.mesh.bind(py);
+                let mut guard = mesh.borrow_mut();
+                guard
+                    .inner
+                    .eval_update_node_field(name, field.into())
+                    .map_err(PyValueError::new_err)?;
+                Ok(())
+            });
+        }
+        if let Ok(source) = value.extract::<PyRef<'_, PyNodeFieldRef>>() {
+            return self.copy_field(name, &source.name);
+        }
+        if let Ok(source) = value.extract::<String>() {
+            return self.copy_field(name, &source);
+        }
+        if let Ok(scalar) = value.extract::<f64>() {
+            return self.set_scalar(name, scalar);
+        }
         let array = if let Ok(readonly) = value.extract::<np::PyReadonlyArray<'_, f64, nd::IxDyn>>()
         {
             readonly.as_array().to_owned()

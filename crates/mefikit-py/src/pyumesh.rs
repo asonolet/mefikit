@@ -456,6 +456,27 @@ impl PyUMesh {
         self.inner.eval_update_field(name, dim, expr.into());
     }
 
+    #[pyo3(signature = (expr,))]
+    fn eval_node<'py>(
+        &self,
+        py: Python<'py>,
+        expr: PyField,
+    ) -> PyResult<Bound<'py, np::PyArray<f64, nd::IxDyn>>> {
+        let values = self
+            .inner
+            .eval_node_field(expr.into())
+            .map_err(PyValueError::new_err)?;
+        Ok(np::PyArray::from_owned_array(py, values.to_owned()))
+    }
+
+    #[pyo3(signature = (name, expr))]
+    fn eval_update_node(&mut self, name: &str, expr: PyField) -> PyResult<()> {
+        self.inner
+            .eval_update_node_field(name, expr.into())
+            .map_err(PyValueError::new_err)?;
+        Ok(())
+    }
+
     fn split(&self) -> Self {
         let new_mesh = mf::split(&self.inner.view());
         new_mesh.into()

@@ -208,7 +208,7 @@ def test_from_mesh_selection_keeps_node_support():
 
     selected = mf.UMesh.from_mesh(m, element_types=["QUAD4"])
     assert np.array_equal(selected.node_block_ids(), [0, 1, 2, 3])
-    assert np.allclose(selected.node_fields["T"], [0.0, 1.0, 2.0, 3.0])
+    assert np.allclose(selected.node_fields["T"].numpy(), [0.0, 1.0, 2.0, 3.0])
 
 
 def test_transform_preserves_fields_and_groups():

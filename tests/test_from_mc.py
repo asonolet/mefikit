@@ -205,7 +205,7 @@ def test_from_mc_on_nodes_field_supported():
     f.setTime(0.0, 1, 1)
     res = mf.UMesh.from_mc(lev3, fields=[f])
     assert "nodal" in res.node_fields
-    assert res.node_fields["nodal"].ravel().shape == (8,)
+    assert res.node_fields["nodal"].numpy().ravel().shape == (8,)
 
 
 def test_from_mc_on_nodes_field_subset_to_used_nodes():
@@ -226,7 +226,7 @@ def test_from_mc_on_nodes_field_subset_to_used_nodes():
     res = mf.UMesh.from_mc(lev2, fields=[f])
     assert np.array_equal(res.used_nodes(), [0, 1, 2])
     assert np.array_equal(res.node_block_ids(), [0, 1, 2])
-    assert np.allclose(res.node_fields["nodal"].ravel(), [10.0, 20.0, 30.0])
+    assert np.allclose(res.node_fields["nodal"].numpy().ravel(), [10.0, 20.0, 30.0])
 
 
 def test_from_mc_node_group_skipped_with_warning():

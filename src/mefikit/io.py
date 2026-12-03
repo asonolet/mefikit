@@ -133,7 +133,7 @@ def install_conversions():
             n_nodes = self.coords().shape[0]
             ids = np.asarray(ids_arr)
             for name in self.node_fields:
-                values = np.asarray(self.node_fields[name], dtype=float)
+                values = np.asarray(self.node_fields[name].numpy(), dtype=float)
                 if values.ndim == 1:
                     values = values.reshape(-1, 1)
                 n_comp = values.shape[1]
@@ -436,7 +436,7 @@ def install_conversions():
                 n_nodes = coords.shape[0]
                 ids = np.asarray(ids_arr)
                 for name in node_field_names:
-                    values = np.asarray(self.node_fields[name], dtype=float)
+                    values = np.asarray(self.node_fields[name].numpy(), dtype=float)
                     if values.ndim == 1:
                         values = values.reshape(-1, 1)
                     n_comp = values.shape[1]

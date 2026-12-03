@@ -83,7 +83,7 @@ def test_node_transfer_roundtrip(tmp_path):
     np.testing.assert_allclose(before, after)
 
     loaded.apply_update(src, "T", tgt)
-    np.testing.assert_allclose(np.asarray(tgt.node_fields["T"]).ravel(), before)
+    np.testing.assert_allclose(np.asarray(tgt.node_fields["T"].numpy()).ravel(), before)
 
 
 def test_target_node_transfer_roundtrip(tmp_path):
@@ -97,9 +97,37 @@ def test_target_node_transfer_roundtrip(tmp_path):
     loaded.apply_update(src, "T", tgt)
     assert "T" in tgt.node_fields
     np.testing.assert_allclose(
-        np.asarray(tgt.node_fields["T"]).ravel(),
+        np.asarray(tgt.node_fields["T"].numpy()).ravel(),
         np.asarray(trsf.eval("T")["VERTEX"]).ravel(),
     )
+
+
+def test_node_transfer_symbolic_creates_target_support():
+    src = _nodal_source()
+    tgt = _point_target()
+    trsf = mf.MovingLeastSquares(
+        src, tgt, k=4, src_support="nodes", tgt_support="nodes"
+    )
+    expected = np.asarray(trsf.eval("T")["VERTEX"]).ravel()
+
+    # The target starts with no node fields: symbolic assignment creates the
+    # support from its used nodes.
+    tgt.node_fields["T"] = trsf(mf.Field("T"))
+    assert tgt.node_block_ids() is not None
+    np.testing.assert_allclose(tgt.node_fields["T"].numpy().ravel(), expected)
+
+    eager_tgt = _point_target()
+    np.testing.assert_allclose(eager_tgt.eval_node(trsf(mf.Field("T"))), expected)
+
+
+def test_target_node_transfer_symbolic_from_cell_source():
+    src = mixed_source()
+    tgt = _point_target()
+    trsf = mf.MovingLeastSquares(src, tgt, k=4, tgt_support="nodes")
+    expected = np.asarray(trsf.eval("T")["VERTEX"]).ravel()
+
+    tgt.node_fields["T"] = trsf(mf.Field("T"))
+    np.testing.assert_allclose(tgt.node_fields["T"].numpy().ravel(), expected)
 
 
 def test_downcast_roundtrip(tmp_path):

@@ -214,7 +214,7 @@ def test_med_node_field_roundtrip_with_unused_coords(tmp_path):
     assert m2.coords().shape == (5, 2)
     assert np.array_equal(m2.node_block_ids(), [0, 1, 2])
     assert np.allclose(
-        np.asarray(m2.node_fields["temperature"]).ravel(), [1.5, 2.5, 3.5]
+        np.asarray(m2.node_fields["temperature"].numpy()).ravel(), [1.5, 2.5, 3.5]
     )
 
 

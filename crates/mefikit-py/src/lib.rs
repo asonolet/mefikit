@@ -73,7 +73,7 @@ mod mefipy {
     use super::pyfields::{PyFieldRef, PyFieldsMapping};
 
     #[pymodule_export]
-    use super::pynodefields::PyNodeFieldsMapping;
+    use super::pynodefields::{PyNodeFieldRef, PyNodeFieldsMapping};
 
     #[pymodule_export]
     use super::pytimeseries::{PyTimeSeries, PyTimeSeriesMapping};

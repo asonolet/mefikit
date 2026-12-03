@@ -251,7 +251,7 @@ def test_node_to_node_transfer():
     assert np.allclose(out, [20.0, 30.0])
 
     trsf.apply_update(src, "T", tgt)
-    assert np.allclose(np.asarray(tgt.node_fields["T"]).ravel(), out)
+    assert np.allclose(np.asarray(tgt.node_fields["T"].numpy()).ravel(), out)
 
 
 def test_cell_to_node_apply_update():
@@ -262,7 +262,7 @@ def test_cell_to_node_apply_update():
 
     trsf = mf.MovingLeastSquares(src, tgt, k=4, tgt_support="nodes")
     trsf.apply_update(src, "U", tgt)
-    assert np.allclose(np.asarray(tgt.node_fields["U"]).ravel(), [5.0, 5.0])
+    assert np.allclose(np.asarray(tgt.node_fields["U"].numpy()).ravel(), [5.0, 5.0])
 
 
 def test_node_to_cell_apply_update():

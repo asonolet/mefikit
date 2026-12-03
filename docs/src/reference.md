@@ -86,21 +86,27 @@ dict-like mapping of per-node arrays:
 | Operation | Call | Notes |
 |---|---|---|
 | list names | `mesh.node_fields.keys()` / `len()` / `name in mesh.node_fields` | sorted |
-| read | `mesh.node_fields["T"]` | array whose first axis is `len(mesh.used_nodes())` |
+| read | `mesh.node_fields["T"]` | a `NodeFieldRef`; call `.numpy()` for the values |
 | write | `mesh.node_fields["T"] = array` | first axis must match the used-node count |
+| write expression | `mesh.node_fields["T"] = mf.Field("U") * 2` | evaluated on the node support |
 | delete | `del mesh.node_fields["T"]` | removing the last field drops the support |
 | rename | `mesh.node_fields.rename("T", "T2")` | |
 | bulk export | `mesh.node_fields.to_dict()` | `{name: array}` |
 
 `mesh.used_nodes()` returns the sorted node ids referenced by elements and
 `mesh.node_block_ids()` returns the support ids (or `None`); the two are always
-equal when node fields exist. Derived meshes (selection, extraction, transforms,
-reorientation) keep only the surviving used nodes. `to_pyvista` and
-`to_meshio` scatter the values onto the full coordinate table (unused
-coordinates become `NaN`); MED writes them as `ON_NODES` and fills unused
-coordinates with `NaN` without compacting the mesh. Adding a lower-dimensional
-block whose nodes are already supported keeps the fields; adding used nodes
-that have no values drops the support.
+equal when node fields exist. `NodeFieldRef` mirrors `FieldRef`: `.numpy()`
+returns the values, `.shape` the component shape, and reductions
+(`min`, `max`, `sum`, `mean`, `var`, `std`) operate over support nodes.
+Node-field expressions use the ordinary `mf.Field("T")` constructor and are
+evaluated on the node support by `mesh.node_fields[...] = ...` or
+`mesh.eval_node(...)`; `mesh.eval(...)` keeps its cell-field meaning.
+Derived meshes (selection, extraction, transforms, reorientation) keep only the
+surviving used nodes. `to_pyvista` and `to_meshio` scatter the values onto the
+full coordinate table (unused coordinates become `NaN`); MED writes them as
+`ON_NODES` and fills unused coordinates with `NaN` without compacting the mesh.
+Adding a lower-dimensional block whose nodes are already supported keeps the
+fields; adding used nodes that have no values drops the support.
 
 ## The time-series mapping
 
@@ -358,8 +364,15 @@ operator to any field is then a single fast sparse product:
 
 `MovingLeastSquares` and `InverseDistance` also accept `src_support="nodes"`
 and/or `tgt_support="nodes"` to interpolate node fields. A node target receives
-values in the same used-node order, so they can be assigned back to
-`tgt.node_fields`.
+values in the same used-node order, so the symbolic transfer can be assigned to
+the target mapping with the usual field API:
+
+```python
+tgt.node_fields["temperature"] = tr(mf.Field("temperature"))
+```
+
+The target node support is created from its used nodes if it does not exist
+yet. Use `tr.eval("temperature")` when the eager per-type arrays are needed.
 
 Weighting kernels for `MovingLeastSquares` come from
 `mf.DistanceWeighting`: `Constant()`, `InverseDistance(exponent)`

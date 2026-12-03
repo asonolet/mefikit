@@ -493,9 +493,11 @@ m_tgt.fields["temp"] = trsf(rho * cp)
 
 `MovingLeastSquares` and `InverseDistance` can use node fields as source
 and/or target with `src_support="nodes"` and `tgt_support="nodes"`. Both
-sides use the same dict-like `node_fields` mapping as ordinary fields; no
-Rust-style accessors are needed. A target point cloud must carry `VERTEX`
-elements so its nodes are considered used.
+sides use the same dict-like `node_fields` mapping as ordinary fields and
+the same symbolic transfer API: assign `tr(mf.Field("temperature"))` to the
+target mapping. The target node support is created from its used nodes when
+needed. A target point cloud must carry `VERTEX` elements so its nodes are
+considered used.
 
 
 
@@ -514,10 +516,9 @@ node_trsf = mf.transfer.MovingLeastSquares(
     src_support="nodes",
     tgt_support="nodes",
 )
-# For a node target, eval() returns the "VERTEX" support array.
-node_tgt.node_fields["temperature"] = node_trsf.eval("temperature")["VERTEX"]
+node_tgt.node_fields["temperature"] = node_trsf(mf.Field("temperature"))
 print(node_tgt.node_fields.keys())
-print(node_tgt.node_fields["temperature"])
+print(node_tgt.node_fields["temperature"].numpy())
 ```
 
     ['temperature']

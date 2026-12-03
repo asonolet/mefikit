@@ -55,7 +55,7 @@ toto.log10()
 
 
 
-    <Field at 0x796f9c3ee5b0>
+    <Field at 0x7a9cbd0be5b0>
 
 
 
@@ -427,7 +427,8 @@ top = mesh2.select(mf.sel.group("top")).to_mesh()
 Fields can also live on **nodes** rather than cells (TRUST `CHAMPPOINT` /
 MED `ON_NODES`). Node fields are attached to the mesh's **used nodes** (the
 nodes referenced by its elements) and exposed through the dict-like
-`node_fields` mapping, mirroring `fields`:
+`node_fields` mapping. Reading a field returns a `NodeFieldRef`; use `.numpy()`
+to get its values in support order:
 
 
 
@@ -437,51 +438,54 @@ mesh = mf.UMesh(coords)
 mesh.add_regular_block("QUAD4", np.array([[0, 1, 3, 2]], dtype=np.uintp))
 mesh.node_fields["temperature"] = np.array([1.0, 2.0, 3.0, 4.0])
 print("keys:", mesh.node_fields.keys())
-print("temperature:", mesh.node_fields["temperature"])
+print("reference:", mesh.node_fields["temperature"])
+print("temperature:", mesh.node_fields["temperature"].numpy())
 print("to_dict:", mesh.node_fields.to_dict())
 ```
 
     keys: ['temperature']
+    reference: NodeFieldRef("temperature")
     temperature: [1. 2. 3. 4.]
     to_dict: {'temperature': array([1., 2., 3., 4.])}
 
 
-### NumPy arithmetic on node fields
+### Field expressions on node fields
 
-Node field values are ordinary NumPy arrays, so arithmetic is done before
-assigning the result back through the same mapping. Use `mf.Field` only for
-cell fields; it is not a node-field expression API:
+Node fields use the ordinary `mf.Field` expression API. The evaluation
+context (`node_fields` assignment or `eval_node`) selects the node support,
+so expressions do not need a node-specific constructor:
 
 
 
 ```python
-mesh.node_fields["doubled"] = mesh.node_fields["temperature"] * 2.0
-mesh.node_fields["shifted"] = mesh.node_fields["temperature"] + np.arange(
-    4, dtype=float
-)  # x coordinate
+mesh.node_fields["doubled"] = mf.Field("temperature") * 2.0
+mesh.node_fields["shifted"] = mf.Field("temperature") + mf.X
 print(mesh.node_fields.keys())
-print("doubled:", mesh.node_fields["doubled"])
-print("shifted:", mesh.node_fields["shifted"])
+print("doubled:", mesh.node_fields["doubled"].numpy())
+print("shifted:", mesh.node_fields["shifted"].numpy())
 ```
 
     ['doubled', 'shifted', 'temperature']
     doubled: [2. 4. 6. 8.]
-    shifted: [1. 3. 5. 7.]
+    shifted: [1. 3. 3. 5.]
 
 
 Node fields stay in `node_fields`; they are not inserted into cell blocks.
-When exporting to PyVista, they are exposed as point data on the mesh
+The same expressions can be evaluated eagerly with `mesh.eval_node(...)`.
+When exporting to PyVista, node fields are exposed as point data on the mesh
 coordinates:
 
 
 
 ```python
-mesh.node_fields["norm"] = np.abs(mesh.node_fields["temperature"])
+mesh.node_fields["norm"] = mf.Field("temperature").abs()
 print("node field names:", mesh.node_fields.keys())
+print("eval_node:", mesh.eval_node(mf.Field("temperature") * 2.0))
 mesh.to_pyvista().plot(scalars="temperature", show_edges=True, point_size=12)
 ```
 
     node field names: ['doubled', 'norm', 'shifted', 'temperature']
+    eval_node: [2. 4. 6. 8.]
 
 
 
