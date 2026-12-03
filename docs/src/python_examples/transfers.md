@@ -52,7 +52,7 @@ obtained*:
 | `ConstantPiecewise` | cell-based | target cell center located in a source cell (centroid) | no | faithful piecewise-constant copy, coarsening |
 | `InverseDistance` | meshless | `k` nearest source cell centers, weights `1 / r**exponent` | no | cheap local fallback, unrelated point clouds |
 | `MovingLeastSquares` | meshless | `k` nearest source cell centers, local fit with a distance kernel | no | smooth fields, trend reconstruction |
-| `ConservativeP0` | overlap | measure-weighted intersection (same-dim and downcast) | **yes** | keep the target integral exact, ALE / coupling, volume → surface / line |
+| `ConservativeP0` | overlap | volumetric intersection with source cells | **yes** | keep mass / energy exact (ALE, coupling) |
 
 Some shared rules:
 
@@ -106,6 +106,7 @@ The usual assumptions apply: convex, first-order cells (`TET4`, `HEX8`,
 embedded in 3D are planar up to a small tolerance. Same-dimensional transfers
 still require both meshes to be full-dimensional.
 
+
 ### ConstantPiecewise Transfer
 
 The transfer is very simple. It is based on the cells of src_mesh and the cells center of the target mesh. It assigns to a cell from the target the value of the cell in which the center is located in. This is a point location based value assignment. By default the centroid (mean of cell nodes) is used because it is fast to compute and is accurate with regular cells.
@@ -133,7 +134,7 @@ m_tgt.to_pyvista().plot(show_edges=True)
 
 
 
-![png](transfers_files/transfers_8_0.png)
+![png](transfers_files/transfers_9_0.png)
 
 
 
@@ -202,7 +203,7 @@ m_tgt.to_pyvista().plot(show_edges=True)
 
 
 
-![png](transfers_files/transfers_14_0.png)
+![png](transfers_files/transfers_15_0.png)
 
 
 
@@ -220,73 +221,73 @@ for readability — it only fills the chart below.
 
 
 
-![png](transfers_files/transfers_18_0.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_1.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_2.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_3.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_4.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_5.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_6.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_7.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_8.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_9.png)
-
-
-
-
-
-![png](transfers_files/transfers_18_10.png)
-
-
-
-
-
 ![png](transfers_files/transfers_19_0.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_1.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_2.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_3.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_4.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_5.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_6.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_7.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_8.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_9.png)
+
+
+
+
+
+![png](transfers_files/transfers_19_10.png)
+
+
+
+
+
+![png](transfers_files/transfers_20_0.png)
 
 
 
@@ -298,37 +299,37 @@ unchanged:
 
 
 
-![png](transfers_files/transfers_22_0.png)
-
-
-
-
-
-![png](transfers_files/transfers_22_1.png)
-
-
-
-
-
-![png](transfers_files/transfers_22_2.png)
-
-
-
-
-
-![png](transfers_files/transfers_22_3.png)
-
-
-
-
-
-![png](transfers_files/transfers_22_4.png)
-
-
-
-
-
 ![png](transfers_files/transfers_23_0.png)
+
+
+
+
+
+![png](transfers_files/transfers_23_1.png)
+
+
+
+
+
+![png](transfers_files/transfers_23_2.png)
+
+
+
+
+
+![png](transfers_files/transfers_23_3.png)
+
+
+
+
+
+![png](transfers_files/transfers_23_4.png)
+
+
+
+
+
+![png](transfers_files/transfers_24_0.png)
 
 
 
@@ -359,7 +360,7 @@ coarse.to_pyvista().plot(show_edges=True)
 
 
 
-![png](transfers_files/transfers_26_0.png)
+![png](transfers_files/transfers_27_0.png)
 
 
 
@@ -371,7 +372,7 @@ fine.to_pyvista().plot(show_edges=True)
 
 
 
-![png](transfers_files/transfers_27_0.png)
+![png](transfers_files/transfers_28_0.png)
 
 
 
@@ -388,7 +389,7 @@ fine.to_pyvista().plot()
 
 
 
-![png](transfers_files/transfers_29_0.png)
+![png](transfers_files/transfers_30_0.png)
 
 
 
@@ -422,7 +423,7 @@ mf_apply = t2 - t1
 
 
 
-![png](transfers_files/transfers_33_0.png)
+![png](transfers_files/transfers_34_0.png)
 
 
 
@@ -455,7 +456,7 @@ assert np.allclose(mc_f, mf_f)
 
 
 
-![png](transfers_files/transfers_36_0.png)
+![png](transfers_files/transfers_37_0.png)
 
 
 
@@ -484,46 +485,57 @@ m_tgt.fields["temp"] = trsf(rho * cp)
 
 
 
-![png](transfers_files/transfers_40_0.png)
+![png](transfers_files/transfers_41_0.png)
 
-## Saving and reusing a prepared operator
 
-Building a transfer operator is the expensive part; applying it is a sparse
-matrix-vector product. An operator can be written to disk and loaded back in a
-later session:
 
-```python
-trsf = mf.transfer.ConservativeP0(m_src, m_tgt, def_val=np.nan)
-trsf.save("transfer.npz")
+## Transferring node fields
 
-# src_mesh is required; tgt_mesh is optional but enables stronger validation.
-loaded = mf.transfer.load("transfer.npz", src_mesh=m_src, tgt_mesh=m_tgt)
-m_tgt.fields["temp"] = loaded("temp")
-```
+`MovingLeastSquares` and `InverseDistance` can use node fields as source
+and/or target with `src_support="nodes"` and `tgt_support="nodes"`. Both
+sides use the same dict-like `node_fields` mapping as ordinary fields; no
+Rust-style accessors are needed. A target point cloud must carry `VERTEX`
+elements so its nodes are considered used.
 
-The file is a standard NumPy `.npz` archive, so it can also be opened without
-mefikit:
+
 
 ```python
-import scipy.sparse as sp
+node_src = mf.UMesh(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]))
+node_src.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+node_src.node_fields["temperature"] = np.array([10.0, 20.0, 30.0, 40.0])
 
-matrix = sp.load_npz("transfer.npz")  # CSR matrix
+node_tgt = mf.UMesh(np.array([[0.25, 0.25], [0.75, 0.75]]))
+node_tgt.add_regular_block("VERTEX", np.array([[0], [1]], dtype=np.uintp))
+
+node_trsf = mf.transfer.MovingLeastSquares(
+    node_src,
+    node_tgt,
+    k=4,
+    src_support="nodes",
+    tgt_support="nodes",
+)
+# For a node target, eval() returns the "VERTEX" support array.
+node_tgt.node_fields["temperature"] = node_trsf.eval("temperature")["VERTEX"]
+print(node_tgt.node_fields.keys())
+print(node_tgt.node_fields["temperature"])
 ```
 
-The CSR matrix has one row per target cell and one column per source cell.
-Blocks are stored by element type; the file metadata records each block's
-element type, size and explicit row/column offset. `mf.transfer.load` uses those
-offsets to remap columns to the current in-memory element-type order, so files
-remain valid if new element types are inserted into the enum later. The extra
-`mefikit_meta` array contains the JSON metadata; SciPy ignores it.
+    ['temperature']
+    [20. 30.]
 
-On load, mefikit checks the CSR structure (row pointers, index bounds, array
-lengths), the method parameters, and, when meshes are supplied, the per-element-
-type block counts of both meshes. A mismatch raises `ValueError` with the
-expected and actual blocks. Validation is structural: it does not compare cell
-coordinates, so a saved operator is only meaningful for the geometry it was
-built from. Pass `compressed=False` to `save` if you prefer uncompressed
-(faster) I/O.
+
+
+```python
+node_tgt.to_pyvista().plot(
+    scalars="temperature", point_size=16, render_points_as_spheres=True
+)
+```
+
+
+
+![png](transfers_files/transfers_44_0.png)
+
+
 
 ## Parallel transfer with MPI
 

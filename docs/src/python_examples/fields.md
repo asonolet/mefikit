@@ -55,7 +55,7 @@ toto.log10()
 
 
 
-    <Field at 0x72523d78a7b0>
+    <Field at 0x796f9c3ee5b0>
 
 
 
@@ -419,6 +419,74 @@ top = mesh2.select(mf.sel.group("top")).to_mesh()
 
 
 ![png](fields_files/fields_58_0.png)
+
+
+
+## Node fields
+
+Fields can also live on **nodes** rather than cells (TRUST `CHAMPPOINT` /
+MED `ON_NODES`). Node fields are attached to the mesh's **used nodes** (the
+nodes referenced by its elements) and exposed through the dict-like
+`node_fields` mapping, mirroring `fields`:
+
+
+
+```python
+coords = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+mesh = mf.UMesh(coords)
+mesh.add_regular_block("QUAD4", np.array([[0, 1, 3, 2]], dtype=np.uintp))
+mesh.node_fields["temperature"] = np.array([1.0, 2.0, 3.0, 4.0])
+print("keys:", mesh.node_fields.keys())
+print("temperature:", mesh.node_fields["temperature"])
+print("to_dict:", mesh.node_fields.to_dict())
+```
+
+    keys: ['temperature']
+    temperature: [1. 2. 3. 4.]
+    to_dict: {'temperature': array([1., 2., 3., 4.])}
+
+
+### NumPy arithmetic on node fields
+
+Node field values are ordinary NumPy arrays, so arithmetic is done before
+assigning the result back through the same mapping. Use `mf.Field` only for
+cell fields; it is not a node-field expression API:
+
+
+
+```python
+mesh.node_fields["doubled"] = mesh.node_fields["temperature"] * 2.0
+mesh.node_fields["shifted"] = mesh.node_fields["temperature"] + np.arange(
+    4, dtype=float
+)  # x coordinate
+print(mesh.node_fields.keys())
+print("doubled:", mesh.node_fields["doubled"])
+print("shifted:", mesh.node_fields["shifted"])
+```
+
+    ['doubled', 'shifted', 'temperature']
+    doubled: [2. 4. 6. 8.]
+    shifted: [1. 3. 5. 7.]
+
+
+Node fields stay in `node_fields`; they are not inserted into cell blocks.
+When exporting to PyVista, they are exposed as point data on the mesh
+coordinates:
+
+
+
+```python
+mesh.node_fields["norm"] = np.abs(mesh.node_fields["temperature"])
+print("node field names:", mesh.node_fields.keys())
+mesh.to_pyvista().plot(scalars="temperature", show_edges=True, point_size=12)
+```
+
+    node field names: ['doubled', 'norm', 'shifted', 'temperature']
+
+
+
+
+![png](fields_files/fields_64_1.png)
 
 
 
