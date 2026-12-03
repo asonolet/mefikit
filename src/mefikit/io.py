@@ -152,6 +152,13 @@ def install_conversions():
         )
 
     def to_mc(self: UMesh, lev=None) -> mc.MEDCouplingUMesh:
+        """Return a MEDCoupling mesh.
+
+        Geometry only: MEDCoupling attaches fields to separate
+        ``MEDCouplingFieldDouble`` objects rather than to the mesh, so node
+        fields are not exported here. Use :meth:`to_meshio`, :meth:`to_pyvista`
+        or :meth:`UMesh.write` to carry them.
+        """
         mf_types_mc_id = {
             "VERTEX": 0,
             "SEG2": 1,
@@ -633,8 +640,23 @@ def install_conversions():
                     n_nodes = field.getNumberOfTuples()
                     n_comp = field.getNumberOfComponents()
                     values = values.reshape(n_nodes, n_comp)
+                    # mefikit node fields live on used nodes, while MED arrays
+                    # cover every coordinate row.
+                    used = np.asarray(res.used_nodes(), dtype=np.intp)
+                    if used.size and int(used[-1]) >= n_nodes:
+                        raise ValueError(
+                            f"Node field '{field.getName()}' has {n_nodes} values "
+                            f"but the mesh references node {int(used[-1])}"
+                        )
+                    if n_nodes != used.size:
+                        if n_nodes != res.num_nodes():
+                            raise ValueError(
+                                f"Node field '{field.getName()}' has {n_nodes} "
+                                f"values for {res.num_nodes()} mesh nodes"
+                            )
+                        values = values[used]
                     res.node_fields[field.getName()] = (
-                        values if n_comp > 1 else values.reshape(n_nodes)
+                        values if n_comp > 1 else values.reshape(-1)
                     )
                 else:
                     raise ValueError(

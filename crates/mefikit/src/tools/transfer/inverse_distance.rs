@@ -83,36 +83,34 @@ pub(crate) fn prepare_with_support(
     let src_view = src_mesh.view();
     let tgt_view = tgt_mesh.view();
     let mut op = prepare(&src_view, &tgt_view, k, exponent);
-    op.set_support(
-        src_support,
-        tgt_support,
-        if matches!(src_support, Support::Node) {
-            Some(src_mesh)
-        } else {
-            None
-        },
-        if matches!(tgt_support, Support::Node) {
-            Some(tgt_mesh)
-        } else {
-            None
-        },
-    );
+    op.set_support(src_support, tgt_support);
     op
 }
 
 fn support_mesh(mesh: &UMeshView, support: Support) -> UMesh {
     match support {
         Support::Node => {
-            let n = mesh.coords().nrows();
-            let coords = mesh.coords().to_owned();
-            let mut m = UMesh::new(coords.into_shared());
-            let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
+            let ids: Vec<usize> = mesh
+                .node_block_ids()
+                .map(|ids| ids.to_vec())
+                .unwrap_or_else(|| {
+                    let used = mesh.used_nodes();
+                    if used.is_empty() {
+                        (0..mesh.coords().nrows()).collect()
+                    } else {
+                        used
+                    }
+                });
+            let n = ids.len();
+            let coords = mesh.coords().select(ndarray::Axis(0), &ids).to_owned();
             let mut fields = std::collections::BTreeMap::new();
             for name in mesh.node_field_names() {
                 if let Some(nf) = mesh.node_field(&name) {
                     fields.insert(name, nf.values.to_owned().into_shared());
                 }
             }
+            let mut m = UMesh::new(coords.into_shared());
+            let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
             m.add_regular_block(ElementType::VERTEX, conn.into_shared(), Some(fields));
             m
         }

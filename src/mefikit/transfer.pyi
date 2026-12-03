@@ -55,6 +55,8 @@ class MovingLeastSquares:
         k: int = ...,
         weighting: DistanceWeighting = ...,
         def_val: float = ...,
+        src_support: str | None = ...,
+        tgt_support: str | None = ...,
     ) -> MovingLeastSquares: ...
     def save(self, path: str, compressed: bool = ...) -> None: ...
     def __call__(
@@ -86,6 +88,8 @@ class InverseDistance:
         k: int = ...,
         exponent: float = ...,
         def_val: float = ...,
+        src_support: str | None = ...,
+        tgt_support: str | None = ...,
     ) -> InverseDistance: ...
     def save(self, path: str, compressed: bool = ...) -> None: ...
     def __call__(

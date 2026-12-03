@@ -23,7 +23,8 @@ use crate::mesh::{Dimension, UMesh, UMeshView};
 /// - 3D elements (TET4, TET10, WEDGE6, HEX8, HEX21) become PHED.
 /// - Already-poly elements (PLINE, PGON, QPOLY, PHED) are preserved.
 ///
-/// Fields and groups are not transferred.
+/// Element fields and groups are not transferred; node fields are retained on
+/// the surviving used nodes.
 pub fn polyze(mesh: &UMeshView) -> UMesh {
     let mut new_mesh = UMesh::new(mesh.coords().to_shared());
 
@@ -34,6 +35,7 @@ pub fn polyze(mesh: &UMeshView) -> UMesh {
 
     if let Some(block) = mesh.clone_node_block() {
         new_mesh.set_node_block(block);
+        new_mesh.retain_node_support();
     }
 
     new_mesh
@@ -58,6 +60,7 @@ pub fn unpolyze(mesh: &UMeshView) -> Result<UMesh, String> {
 
     if let Some(block) = mesh.clone_node_block() {
         new_mesh.set_node_block(block);
+        new_mesh.retain_node_support();
     }
 
     Ok(new_mesh)
@@ -81,6 +84,7 @@ pub fn polyze_dim(mesh: &UMeshView, dim: Dimension) -> UMesh {
 
     if let Some(block) = mesh.clone_node_block() {
         new_mesh.set_node_block(block);
+        new_mesh.retain_node_support();
     }
 
     new_mesh

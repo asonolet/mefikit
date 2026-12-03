@@ -21,10 +21,12 @@ impl PyNodeFieldsMapping {
 
 #[pymethods]
 impl PyNodeFieldsMapping {
+    /// Node field names, sorted.
     pub fn keys(&self) -> Vec<String> {
         self.with_inner(|m| m.node_field_names())
     }
 
+    /// Node field arrays, in [`Self::keys`] order.
     pub fn values<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, np::PyArrayDyn<f64>>>> {
         let names = self.keys();
         let mut out = Vec::with_capacity(names.len());
@@ -41,6 +43,7 @@ impl PyNodeFieldsMapping {
         Ok(out)
     }
 
+    /// A ``{name: array}`` dict of every node field.
     pub fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let dict = PyDict::new(py);
         for name in self.keys() {
@@ -60,6 +63,7 @@ impl PyNodeFieldsMapping {
         self.keys().len()
     }
 
+    /// Whether a node field called ``name`` exists.
     pub fn __contains__(&self, name: &str) -> bool {
         self.with_inner(|m| m.node_field_names().contains(&name.to_string()))
     }
@@ -69,6 +73,7 @@ impl PyNodeFieldsMapping {
         list.as_any().try_iter()
     }
 
+    /// Returns the values of node field ``name``.
     pub fn __getitem__<'py>(
         &self,
         py: Python<'py>,
@@ -87,22 +92,36 @@ impl PyNodeFieldsMapping {
         Ok(np::PyArrayDyn::from_owned_array(py, arr))
     }
 
-    pub fn __setitem__(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let arr = value
-            .extract::<np::PyReadonlyArray<'_, f64, nd::IxDyn>>()
-            .map_err(|_| PyTypeError::new_err("expected a numpy array of floats"))?
-            .as_array()
-            .to_owned();
+    /// Sets node field ``name`` from an array-like of used-node values.
+    pub fn __setitem__(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let array = if let Ok(readonly) = value.extract::<np::PyReadonlyArray<'_, f64, nd::IxDyn>>()
+        {
+            readonly.as_array().to_owned()
+        } else {
+            let numpy = py.import("numpy")?;
+            let converted = numpy.getattr("asarray")?.call1((value,))?;
+            converted
+                .extract::<np::PyReadonlyArray<'_, f64, nd::IxDyn>>()
+                .map_err(|_| PyTypeError::new_err("expected an array-like of floats"))?
+                .as_array()
+                .to_owned()
+        };
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let mut guard = mesh.borrow_mut();
             guard
                 .inner
-                .set_node_field(name, arr.into_shared())
+                .set_node_field(name, array.into_shared())
                 .map_err(PyValueError::new_err)
         })
     }
 
+    /// Removes node field ``name``.
     pub fn __delitem__(&self, name: &str) -> PyResult<()> {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
@@ -114,6 +133,7 @@ impl PyNodeFieldsMapping {
         })
     }
 
+    /// Renames a node field in place.
     pub fn rename(&self, old_name: &str, new_name: &str) -> PyResult<()> {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);

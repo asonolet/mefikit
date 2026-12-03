@@ -311,15 +311,16 @@ where
     /// Returns the optional node-support block.
     ///
     /// The block is a `VERTEX` block with one cell per field node. It is not a
-    /// geometric element and does not appear in [`Self::blocks`].
+    /// geometric element and does not appear in [`Self::blocks`]. When present,
+    /// its ids are strictly increasing and equal to [`Self::used_nodes`].
     pub(crate) fn node_block(&self) -> Option<&ElementBlockBase<C, F, G>> {
         self.node_block.as_ref()
     }
 
-    /// Returns a mutable reference to the node-support block, when present.
-    ///
-    /// Mutating the block directly bypasses the support and field-shape checks.
     /// Returns the node ids of the node-support block, in support order.
+    ///
+    /// The returned view is contiguous: the support is a regular block with one
+    /// node per cell, and its ids are sorted ascending.
     pub fn node_block_ids(&self) -> Option<nd::ArrayView1<'_, usize>> {
         let block = self.node_block.as_ref()?;
         match &block.connectivity {
@@ -445,11 +446,10 @@ where
                 ),
                 families,
                 fields,
+                // Groups hold family ids, which do not change when rows move.
                 block.arc_groups().clone(),
             ));
-            result.sort_node_block();
         }
-        result.sort_node_block();
         result
     }
 
@@ -697,7 +697,6 @@ impl<'a> UMeshView<'a> {
             && selected.is_none()
         {
             umesh.node_block = Some(clone_block(node_block));
-            umesh.sort_node_block();
         }
         umesh
     }
@@ -738,36 +737,51 @@ impl UMesh {
         }
     }
 
-    /// Creates or replaces the node-support block from explicit node ids.
-    ///
-    /// Ids must be unique, sorted ascending and reference an existing
-    /// coordinate row. Replacing the block clears all existing node fields;
-    /// node fields are therefore never silently reinterpreted on a new support.
-    /// Call [`Self::validate_structure`] to check the coverage rule.
     /// Removes the node-support block and every node field it carries.
     pub(crate) fn remove_node_block(&mut self) {
         self.node_block = None;
     }
 
-    /// Replaces the node-support block without validating it.
+    /// Replaces the node-support block.
     ///
-    /// Used by topology-preserving tools that already maintain the support
-    /// invariants.
+    /// Callers must provide a sorted, unique support covering the mesh's used
+    /// nodes; internal tools only derive such blocks, and
+    /// [`Self::validate_structure`] checks the invariant.
     pub(crate) fn set_node_block(&mut self, block: ElementBlock) {
+        debug_assert!(
+            match &block.connectivity {
+                Connectivity::Regular(connectivity) => {
+                    let ids: Vec<usize> = connectivity.column(0).to_vec();
+                    connectivity.ncols() == 1 && ids.windows(2).all(|window| window[0] < window[1])
+                }
+                Connectivity::Poly(_) => false,
+            },
+            "node support ids must be strictly increasing"
+        );
         self.node_block = Some(block);
-        self.sort_node_block();
     }
 
     /// Sets a node field on the mesh.
     ///
-    /// Node fields always live on every coordinate node (sorted by node id),
-    /// so the node support is created implicitly (identity over all nodes) when
-    /// needed. `values`' first axis must equal the number of coordinate nodes.
+    /// Node fields live on the used nodes (the nodes referenced by elements),
+    /// sorted by node id. The node support is created implicitly from
+    /// [`Self::used_nodes`] when needed, so `values`' first axis must equal the
+    /// number of used nodes.
     pub fn set_node_field(&mut self, name: &str, values: nd::ArcArrayD<f64>) -> Result<(), String> {
         if name.is_empty() {
             return Err("a node field name may not be empty.".to_string());
         }
         let values = values.into_dyn();
+        let n_support = match &self.node_block {
+            Some(block) => block.len(),
+            None => self.used_nodes().len(),
+        };
+        if values.ndim() == 0 || values.shape()[0] != n_support {
+            return Err(format!(
+                "Node field '{name}' has shape {:?} but the node support has {n_support} nodes.",
+                values.shape(),
+            ));
+        }
         if self.node_block.is_none() {
             let ids = self.used_nodes();
             let n = ids.len();
@@ -781,93 +795,95 @@ impl UMesh {
             );
             self.node_block = Some(block);
         }
-        let block = self.node_block.as_mut().unwrap();
-        if values.ndim() == 0 || values.shape()[0] != block.len() {
-            return Err(format!(
-                "Node field '{name}' has shape {:?} but the node support has {} nodes.",
-                values.shape(),
-                block.len()
-            ));
-        }
-        let _previous = block.fields.insert(name.to_string(), values);
-        let _ = block;
+        self.node_block
+            .as_mut()
+            .expect("node support was just created")
+            .fields
+            .insert(name.to_string(), values);
         Ok(())
     }
 
     /// Removes a node field, returning it when it existed.
+    ///
+    /// The support block is dropped once its last field is removed, so
+    /// [`Self::node_block_ids`] and the node-field map stay consistent.
     pub fn remove_node_field(&mut self, name: &str) -> Option<nd::ArcArrayD<f64>> {
-        self.node_block.as_mut()?.fields.remove(name)
+        let block = self.node_block.as_mut()?;
+        let removed = block.fields.remove(name);
+        if block.fields.is_empty() {
+            self.node_block = None;
+        }
+        removed
     }
 
-    /// Sorts the node-support block by node id (ascending).
+    /// Restricts the node-support block to the mesh's current used nodes.
     ///
-    /// Permutation is applied to the connectivity, families, fields and groups,
-    /// so the support invariants are preserved. Use this after manually editing
-    /// the block through [`Self::node_block_mut`].
-    pub(crate) fn sort_node_block(&mut self) {
+    /// Used after a topology change that keeps the coordinate table but may
+    /// stop referencing some nodes. Rows keep their node ids (coordinates are
+    /// unchanged) and their relative order; groups drop family ids that do not
+    /// survive.
+    pub(crate) fn retain_node_support(&mut self) {
         let Some(block) = self.node_block.take() else {
             return;
         };
-        let Connectivity::Regular(conn) = &block.connectivity else {
+        let Connectivity::Regular(connectivity) = &block.connectivity else {
             self.node_block = Some(block);
             return;
         };
-        if conn.ncols() != 1 {
+        let used_nodes = self.used_nodes();
+        let mut kept_rows: Vec<usize> = Vec::new();
+        let mut kept_ids: Vec<usize> = Vec::new();
+        for (row, &node) in connectivity.column(0).iter().enumerate() {
+            if used_nodes.binary_search(&node).is_ok() {
+                kept_rows.push(row);
+                kept_ids.push(node);
+            }
+        }
+        if kept_rows.len() == connectivity.nrows() {
             self.node_block = Some(block);
             return;
         }
-        let ids: Vec<usize> = conn.column(0).to_vec();
-        let n = ids.len();
-        if n == 0 || ids.windows(2).all(|w| w[0] < w[1]) {
-            self.node_block = Some(block);
+        if kept_ids.is_empty() {
+            self.node_block = None;
             return;
         }
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by_key(|&i| ids[i]);
-
-        let new_ids: Vec<usize> = order.iter().map(|&i| ids[i]).collect();
-        let new_conn =
-            nd::Array2::from_shape_vec((n, 1), new_ids).expect("one node id per support entry");
-
-        let old_fams = block.families().to_vec();
-        let new_fams: Vec<usize> = order.iter().map(|&i| old_fams[i]).collect();
-
-        let mut new_fields: BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
-        for (name, field) in &block.fields {
-            let mut new_shape = field.shape().to_vec();
-            new_shape[0] = n;
-            let mut new = nd::ArrayD::zeros(nd::IxDyn(&new_shape));
-            for (new_i, &old_i) in order.iter().enumerate() {
-                new.index_axis_mut(nd::Axis(0), new_i)
-                    .assign(&field.index_axis(nd::Axis(0), old_i));
-            }
-            new_fields.insert(name.clone(), new.into_shared());
+        let fields = block
+            .fields
+            .iter()
+            .map(|(name, field)| {
+                (
+                    name.clone(),
+                    field
+                        .select(nd::Axis(0), kept_rows.as_slice())
+                        .to_owned()
+                        .into_shared(),
+                )
+            })
+            .collect();
+        let families = block
+            .families()
+            .select(nd::Axis(0), kept_rows.as_slice())
+            .to_owned()
+            .into_shared();
+        let surviving: BTreeSet<usize> = families.iter().copied().collect();
+        let mut groups: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for (name, family_ids) in block.groups() {
+            let kept: BTreeSet<usize> = family_ids
+                .iter()
+                .copied()
+                .filter(|family| surviving.contains(family))
+                .collect();
+            groups.insert(name.clone(), kept);
         }
-
-        let old_groups = block.groups().clone();
-        let mut pos_of_old = vec![0usize; n];
-        for (new_i, &old_i) in order.iter().enumerate() {
-            pos_of_old[old_i] = new_i;
-        }
-        let mut new_groups: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-        for (name, gset) in &old_groups {
-            let mut newset = BTreeSet::new();
-            for &g in gset {
-                if g < n {
-                    newset.insert(pos_of_old[g]);
-                }
-            }
-            new_groups.insert(name.clone(), newset);
-        }
-
-        let new_block = ElementBlock::new_with_metadata(
-            block.cell_type,
-            Connectivity::new_regular(new_conn.into_shared()),
-            nd::Array1::from_vec(new_fams).into_shared(),
-            new_fields,
-            ArcGroups(Arc::new(new_groups)),
-        );
-        self.node_block = Some(new_block);
+        let connectivity = nd::Array2::from_shape_vec((kept_ids.len(), 1), kept_ids)
+            .expect("one node id per support entry");
+        self.node_block = Some(ElementBlock::new_with_metadata(
+            ElementType::VERTEX,
+            Connectivity::new_regular(connectivity.into_shared()),
+            families,
+            fields,
+            ArcGroups(Arc::new(groups)),
+        ));
     }
 
     /// Returns the value of node field `name` at a single node, using the sorted
@@ -876,7 +892,10 @@ impl UMesh {
     pub fn node_field_at<'a>(&'a self, name: &str, node: usize) -> Option<nd::ArrayViewD<'a, f64>> {
         let block = self.node_block.as_ref()?;
         let ids = self.node_block_ids()?;
-        let idx = ids.as_slice().unwrap().binary_search(&node).ok()?;
+        let ids = ids
+            .as_slice()
+            .expect("node support ids are contiguous by construction");
+        let idx = ids.binary_search(&node).ok()?;
         let field = block.fields.get(name)?;
         Some(field.index_axis(nd::Axis(0), idx))
     }
@@ -1027,6 +1046,65 @@ impl UMesh {
                     ));
                 }
                 entry.1 += 1;
+            }
+        }
+
+        if let Some(block) = &self.node_block {
+            if block.cell_type != ElementType::VERTEX {
+                return Err(format!(
+                    "Node support must use the VERTEX element type, got {:?}.",
+                    block.cell_type
+                ));
+            }
+            let ConnectivityBase::Regular(connectivity) = &block.connectivity else {
+                return Err("Node support connectivity must be regular.".to_string());
+            };
+            if connectivity.ncols() != 1 {
+                return Err(format!(
+                    "Node support must have one node per cell, got {} columns.",
+                    connectivity.ncols()
+                ));
+            }
+            let ids: Vec<usize> = connectivity.column(0).to_vec();
+            if let Some(pair) = ids.windows(2).find(|window| window[0] >= window[1]) {
+                return Err(format!(
+                    "Node support ids must be strictly increasing, got {} then {}.",
+                    pair[0], pair[1]
+                ));
+            }
+            let used = self.used_nodes();
+            let n_support = ids.len();
+            if ids != used {
+                return Err(format!(
+                    "Node support has {n_support} nodes but the mesh uses {} nodes.",
+                    used.len()
+                ));
+            }
+            if block.families().len() != n_support {
+                return Err(format!(
+                    "Node support has {n_support} nodes but {} family entries.",
+                    block.families().len()
+                ));
+            }
+            let family_ids: BTreeSet<usize> = block.families().iter().copied().collect();
+            for (name, indices) in block.groups() {
+                if let Some(&index) = indices.iter().find(|&&index| !family_ids.contains(&index)) {
+                    return Err(format!(
+                        "Group '{name}' on the node support references family {index}, but \
+                         that family is not present in the support."
+                    ));
+                }
+            }
+            for (name, field) in &block.fields {
+                if field.ndim() == 0 {
+                    return Err(format!("Node field '{name}' must have a node axis."));
+                }
+                if field.shape()[0] != n_support {
+                    return Err(format!(
+                        "Node field '{name}' has {} values for {n_support} support nodes.",
+                        field.shape()[0]
+                    ));
+                }
             }
         }
 
@@ -1265,13 +1343,9 @@ impl UMesh {
                 }
             };
         }
-        if let Some(node_block) = &self.node_block {
-            let mut node_block = node_block.clone();
-            if !with_fields {
-                node_block.fields.clear();
-            }
-            extracted.node_block = Some(node_block);
-            extracted.sort_node_block();
+        if with_fields && let Some(node_block) = &self.node_block {
+            extracted.node_block = Some(node_block.clone());
+            extracted.retain_node_support();
         }
         extracted
     }
@@ -1326,13 +1400,9 @@ impl UMesh {
                 }
             };
         }
-        if let Some(node_block) = &self.node_block {
-            let mut node_block = node_block.clone();
-            if !with_fields {
-                node_block.fields.clear();
-            }
-            extracted.node_block = Some(node_block);
-            extracted.sort_node_block();
+        if with_fields && let Some(node_block) = &self.node_block {
+            extracted.node_block = Some(node_block.clone());
+            extracted.retain_node_support();
         }
         extracted
     }
@@ -1653,6 +1723,16 @@ mod tests {
         let mut mesh = me::make_mesh_2d_quad();
         assert!(mesh.node_fields().next().is_none());
 
+        // A rejected first write must not leave an empty support behind.
+        assert!(
+            mesh.set_node_field(
+                "bad",
+                nd::Array2::<f64>::zeros((3, 1)).into_dyn().into_shared(),
+            )
+            .is_err()
+        );
+        assert!(mesh.node_block_ids().is_none());
+
         mesh.set_node_field(
             "T",
             nd::array![[1.0], [2.0], [3.0], [4.0]]
@@ -1708,6 +1788,84 @@ mod tests {
             nd::array![[2.0], [4.0], [5.0]].into_dyn().view()
         );
         compacted.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn test_node_support_is_used_nodes_and_drops_with_last_field() {
+        use ndarray as nd;
+
+        let coords = nd::arr2(&[
+            [10.0, 10.0],
+            [0.0, 0.0],
+            [20.0, 20.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ]);
+        let mut mesh = UMesh::new(coords.into_shared());
+        mesh.add_regular_block(
+            ElementType::TRI3,
+            nd::arr2(&[[1, 3, 4]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field(
+            "T",
+            nd::array![[2.0], [4.0], [5.0]].into_dyn().into_shared(),
+        )
+        .unwrap();
+
+        assert_eq!(mesh.node_block_ids().unwrap().to_vec(), vec![1, 3, 4]);
+        assert_eq!(mesh.used_nodes(), vec![1, 3, 4]);
+        mesh.validate_structure().unwrap();
+
+        // The support is purely derived from the fields: removing the last one
+        // drops it instead of leaving an empty block behind.
+        assert!(mesh.remove_node_field("T").is_some());
+        assert!(mesh.node_block_ids().is_none());
+    }
+
+    #[test]
+    fn test_extract_retains_filtered_node_support() {
+        use ndarray as nd;
+
+        let coords = nd::arr2(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+        ]);
+        let mut mesh = UMesh::new(coords.into_shared());
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3], [1, 4, 5, 2]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field(
+            "T",
+            nd::array![[0.0], [1.0], [2.0], [3.0], [4.0], [5.0]]
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+
+        let mut ids = crate::mesh::ElementIds::new();
+        ids.add(ElementType::QUAD4, 1);
+        let extracted = mesh.extract(&ids, true);
+
+        assert_eq!(
+            extracted.node_block_ids().unwrap().to_vec(),
+            vec![1, 2, 4, 5]
+        );
+        assert_eq!(
+            extracted.node_field("T").unwrap().values,
+            nd::array![[1.0], [2.0], [4.0], [5.0]].into_dyn().view()
+        );
+        extracted.validate_structure().unwrap();
+
+        let bare = mesh.extract(&ids, false);
+        assert!(bare.node_block_ids().is_none());
     }
 
     #[test]

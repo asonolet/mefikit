@@ -435,3 +435,73 @@ def test_group_to_mesh_carries_fields(quad2):
     bare = quad2.groups["g"].to_mesh(with_fields=False)
     assert bare.fields.keys() == []
     assert bare.num_elements() == 2
+
+
+# --- node fields ---
+
+
+def _unused_coords_mesh():
+    mesh = mf.UMesh(
+        np.array(
+            [
+                [10.0, 10.0],
+                [0.0, 0.0],
+                [20.0, 20.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 1.0],
+            ]
+        )
+    )
+    mesh.add_regular_block("TRI3", np.array([[1, 3, 4]], dtype=np.uint))
+    return mesh
+
+
+def test_node_support_is_used_nodes():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    assert np.array_equal(mesh.used_nodes(), [1, 3, 4])
+    assert np.array_equal(mesh.node_block_ids(), [1, 3, 4])
+    assert np.array_equal(mesh.node_fields["T"], [2.0, 4.0, 5.0])
+
+    del mesh.node_fields["T"]
+    assert mesh.node_block_ids() is None
+    assert mesh.node_fields.keys() == []
+
+
+def test_node_fields_are_scattered_for_pyvista():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    ug = mesh.to_pyvista()
+    values = np.asarray(ug.point_data["T"])
+    assert np.isnan(values[[0, 2, 5]]).all()
+    assert np.allclose(values[[1, 3, 4]], [2.0, 4.0, 5.0])
+
+
+def test_extract_filters_node_support():
+    mesh = mf.UMesh(
+        np.array(
+            [
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 1.0],
+                [2.0, 0.0],
+                [2.0, 1.0],
+            ]
+        )
+    )
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uint)
+    )
+    mesh.node_fields["T"] = np.arange(6.0)
+    mesh.groups["second"] = {"QUAD4": np.array([1], dtype=np.uint)}
+
+    extracted = mesh.groups["second"].to_mesh()
+    assert np.array_equal(extracted.node_block_ids(), [1, 2, 4, 5])
+    assert np.array_equal(extracted.node_fields["T"], [1.0, 2.0, 4.0, 5.0])
+
+    bare = mesh.groups["second"].to_mesh(with_fields=False)
+    assert bare.node_block_ids() is None

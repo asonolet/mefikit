@@ -243,6 +243,11 @@ impl PyUMesh {
         self.inner.num_nodes()
     }
 
+    /// Sorted node ids referenced by the mesh elements.
+    fn used_nodes<'py>(&self, py: Python<'py>) -> Bound<'py, np::PyArray1<usize>> {
+        np::PyArray1::from_vec(py, self.inner.used_nodes())
+    }
+
     /// Node ids of the (internal) node support, in support order.
     fn node_block_ids<'py>(&self, py: Python<'py>) -> Option<Bound<'py, np::PyArray1<usize>>> {
         self.inner

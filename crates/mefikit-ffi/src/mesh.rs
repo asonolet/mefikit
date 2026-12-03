@@ -374,7 +374,7 @@ impl UMesh {
     /// Whether the mesh carries a node-support block.
     #[must_use]
     pub fn has_node_block(&self) -> bool {
-        !self.mesh.node_field_names().is_empty()
+        self.mesh.node_block_ids().is_some()
     }
 
     /// Names of the fields carried by the node support, sorted.
@@ -412,7 +412,7 @@ impl UMesh {
                 "node field '{name}' declares 0 components"
             )));
         }
-        let n_support = self.mesh.num_nodes();
+        let n_support = self.mesh.used_nodes().len();
         let expected = n_support
             .checked_mul(n_components)
             .ok_or_else(|| Error::InvalidArgument("node field size overflows usize".to_owned()))?;
@@ -460,6 +460,12 @@ impl UMesh {
     #[must_use]
     pub fn n_nodes(&self) -> usize {
         self.mesh.coords().nrows()
+    }
+
+    /// Number of used nodes, i.e. the size of a node-field support.
+    #[must_use]
+    pub fn n_used_nodes(&self) -> usize {
+        self.mesh.used_nodes().len()
     }
 
     /// Coordinate dimension (1, 2 or 3).

@@ -208,6 +208,27 @@ def test_from_mc_on_nodes_field_supported():
     assert res.node_fields["nodal"].ravel().shape == (8,)
 
 
+def test_from_mc_on_nodes_field_subset_to_used_nodes():
+    coords = np.array(
+        [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [9.0, 9.0],
+            [8.0, 8.0],
+        ]
+    )
+    lev2 = _mc_mesh(coords, [[3, 0, 1, 2]], 2)
+    f = mc.MEDCouplingFieldDouble(mc.ON_NODES)
+    f.setName("nodal")
+    f.setArray(mc.DataArrayDouble([10.0, 20.0, 30.0, 40.0, 50.0]))
+    f.setMesh(lev2)
+    res = mf.UMesh.from_mc(lev2, fields=[f])
+    assert np.array_equal(res.used_nodes(), [0, 1, 2])
+    assert np.array_equal(res.node_block_ids(), [0, 1, 2])
+    assert np.allclose(res.node_fields["nodal"].ravel(), [10.0, 20.0, 30.0])
+
+
 def test_from_mc_node_group_skipped_with_warning():
     coords = np.arange(24.0).reshape(8, 3)
     lev3 = _mc_mesh(coords, [[18, 4, 5, 6, 7, 0, 1, 2, 3]], 3)

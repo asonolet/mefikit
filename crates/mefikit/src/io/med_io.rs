@@ -271,18 +271,6 @@ impl ElementType {
 }
 
 pub fn write(path: impl AsRef<std::path::Path>, mesh: &UMeshView) -> Result<(), MefikitIOError> {
-    if let Some(ids) = mesh.node_block_ids()
-        && (ids.len() != mesh.coords().nrows() || !ids.iter().copied().eq(0..mesh.coords().nrows()))
-    {
-        let compacted = mesh.to_owned().remove_unused_coords();
-        let view = compacted.view();
-        let file = hdf5_metno::File::create(path)?;
-        write_general_info(&file)?;
-        write_mesh(&file, &view)?;
-        write_fields_named(&file, "mesh", &view)?;
-        return Ok(());
-    }
-
     let file = hdf5_metno::File::create(path)?;
     write_general_info(&file)?;
     write_mesh(&file, mesh)?;
@@ -810,11 +798,10 @@ fn collect_node_fields(
             "the node support is not a regular one-node-per-cell connectivity".to_string(),
         )
     })?;
-    if ids.len() != n_nodes || !ids.iter().copied().eq(0..n_nodes) {
+    if let Some(&id) = ids.iter().find(|&&id| id >= n_nodes) {
         return Err(MefikitIOError::InvalidMesh(format!(
-            "node fields on mesh {mesh_name:?} require a support covering every mesh node \
-             (0..{n_nodes}); call remove_unused_coords or use an identity support before \
-             writing MED"
+            "node field support on mesh {mesh_name:?} references node {id}, but the mesh has \
+             {n_nodes} coordinates"
         )));
     }
 
@@ -836,7 +823,7 @@ fn collect_node_fields(
         let Some(view) = mesh.node_field(&name) else {
             continue;
         };
-        let Some(step) = make_node_field_step(1, 0.0, &view) else {
+        let Some(step) = make_node_field_step(1, 0.0, n_nodes, &view) else {
             continue;
         };
         groups.insert(
@@ -872,7 +859,7 @@ fn collect_node_fields(
             let Some(view) = mesh.node_field(&step.name) else {
                 continue;
             };
-            if let Some(write_step) = make_node_field_step(step.step, step.time, &view) {
+            if let Some(write_step) = make_node_field_step(step.step, step.time, n_nodes, &view) {
                 write_steps.push(write_step);
             }
         }
@@ -908,16 +895,18 @@ fn collect_node_fields(
 fn make_node_field_step(
     step: u64,
     time: f64,
+    n_nodes: usize,
     field: &crate::mesh::NodeFieldView<'_>,
 ) -> Option<NodeFieldWriteStep> {
     if field.values.ndim() == 0 || field.values.shape()[0] != field.ids.len() {
         return None;
     }
     let n_components = field.values.shape()[1..].iter().product();
+    let values = field.to_full_coords_support(n_nodes, f64::NAN).ok()?;
     Some(NodeFieldWriteStep {
         step,
         time,
-        values: field.values.to_owned().into_dyn(),
+        values,
         n_components,
     })
 }
@@ -1857,7 +1846,7 @@ fn read_node_field(
     n_co: usize,
     field_steps: Option<&BTreeMap<String, BTreeSet<usize>>>,
 ) -> Result<(), MefikitIOError> {
-    let mut steps: Vec<(usize, i64, f64, Group)> = Vec::new();
+    let mut steps: Vec<(usize, i64, i64, f64, Group)> = Vec::new();
     for (index, step_name) in field_grp
         .member_names()
         .unwrap_or_default()
@@ -1868,10 +1857,11 @@ fn read_node_field(
             continue;
         };
         let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(index as i64);
+        let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(index as i64);
         let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
-        steps.push((index, iteration, time, step_grp));
+        steps.push((index, iteration, order, time, step_grp));
     }
-    steps.sort_by_key(|(index, iteration, _, _)| (*iteration, *index));
+    steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
     let total_steps = steps.len();
     if total_steps == 0 {
         return Ok(());
@@ -1889,7 +1879,7 @@ fn read_node_field(
     }
 
     let n_nodes = mesh.coords().nrows();
-    for (file_index, iteration, time, step_grp) in steps {
+    for (file_index, iteration, _order, time, step_grp) in steps {
         if !chosen.contains(&file_index) {
             continue;
         }
@@ -1985,7 +1975,25 @@ pub(crate) fn read_fields_named(
 
             let n_co = read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
 
-            if field_has_node_support(&field_grp) {
+            let mut node_steps = 0usize;
+            let mut cell_steps = 0usize;
+            for step_name in field_grp.member_names().unwrap_or_default() {
+                if let Ok(step_grp) = field_grp.group(&step_name) {
+                    if step_grp.group("NOE").is_ok() {
+                        node_steps += 1;
+                    } else {
+                        cell_steps += 1;
+                    }
+                }
+            }
+            if node_steps > 0 && cell_steps > 0 {
+                return Err(MefikitIOError::InvalidMesh(format!(
+                    "field {field_name:?} on mesh {mesh_name:?} mixes node and cell steps, \
+                     which is not supported"
+                )));
+            }
+
+            if node_steps > 0 {
                 read_node_field(&field_grp, &field_name, mesh_name, mesh, n_co, field_steps)?;
                 continue;
             }
@@ -2615,6 +2623,46 @@ mod tests {
         assert_eq!(
             mesh2.node_field("velocity").unwrap().values,
             mesh.node_field("velocity").unwrap().values
+        );
+        mesh2.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn test_roundtrip_node_field_with_unused_coords() {
+        let path = PathBuf::from("test_roundtrip_node_field_unused_coords.med");
+        let coords = nd::arr2(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [10.0, 10.0],
+            [20.0, 20.0],
+        ]);
+        let mut mesh = UMesh::new(coords.into_shared());
+        mesh.add_regular_block(
+            ElementType::TRI3,
+            nd::arr2(&[[0, 1, 2]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field(
+            "temperature",
+            Array1::from_vec(vec![1.5, 2.5, 3.5])
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+        assert_eq!(mesh.node_block_ids().unwrap().to_vec(), vec![0, 1, 2]);
+
+        write(&path, &mesh.view()).unwrap();
+        let mesh2 = read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        // Unused coordinates are serialised (with a NaN fill) rather than
+        // silently compacted away.
+        assert_eq!(mesh2.coords().nrows(), 5);
+        assert_eq!(mesh2.node_block_ids().unwrap().to_vec(), vec![0, 1, 2]);
+        assert_eq!(
+            mesh2.node_field("temperature").unwrap().values,
+            Array1::from_vec(vec![1.5, 2.5, 3.5]).into_dyn().view()
         );
         mesh2.validate_structure().unwrap();
     }

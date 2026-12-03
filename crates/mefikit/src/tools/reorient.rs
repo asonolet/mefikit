@@ -170,7 +170,7 @@ fn reorient_owned(mesh: &UMesh) -> UMesh {
     }
     if let Some(block) = mesh.node_block.clone() {
         out.node_block = Some(block);
-        out.sort_node_block();
+        out.retain_node_support();
     }
     out
 }

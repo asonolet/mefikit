@@ -29,7 +29,7 @@ use ndarray as nd;
 use ndarray::{Axis, concatenate};
 
 use super::transfer_trait::{FieldNature, PointLocation, Transfer};
-use crate::mesh::{Dimension, ElementType, FieldOwnedD, FieldViewD, UMesh, UMeshView};
+use crate::mesh::{Dimension, ElementType, FieldOwnedD, FieldViewD, UMeshView};
 use crate::tools::meshless::{DistanceWeighting, target_centroids};
 
 pub(crate) use crate::tools::meshless::validated_dims;
@@ -131,10 +131,6 @@ pub struct TransferOperator {
     pub(crate) src_support: Support,
     /// Target support (cell or node).
     pub(crate) tgt_support: Support,
-    /// Cached source support mesh (vertex mesh for Node support).
-    pub(crate) src_support_mesh: Option<UMesh>,
-    /// Cached target support mesh (vertex mesh for Node support).
-    pub(crate) tgt_support_mesh: Option<UMesh>,
     /// Source element blocks, in the `BTreeMap` element-type order used to flatten the source
     /// field arrays at apply time. The counts are kept so a saved operator can be validated
     /// against a source mesh without rebuilding its coefficients.
@@ -159,8 +155,6 @@ impl TransferOperator {
             tgt_dim,
             src_support: Support::Cell(src_dim),
             tgt_support: Support::Cell(tgt_dim),
-            src_support_mesh: None,
-            tgt_support_mesh: None,
             source_blocks,
             data,
         }
@@ -247,17 +241,9 @@ impl TransferOperator {
         &self.data
     }
 
-    pub(crate) fn set_support(
-        &mut self,
-        src_support: Support,
-        tgt_support: Support,
-        src_mesh: Option<UMesh>,
-        tgt_mesh: Option<UMesh>,
-    ) {
+    pub(crate) fn set_support(&mut self, src_support: Support, tgt_support: Support) {
         self.src_support = src_support;
         self.tgt_support = tgt_support;
-        self.src_support_mesh = src_mesh;
-        self.tgt_support_mesh = tgt_mesh;
     }
 
     /// Wraps raw `(indices, weights)` interpolation data into a full single-element-type operator.
@@ -295,8 +281,6 @@ impl TransferOperator {
             tgt_dim,
             src_support: Support::Cell(src_dim),
             tgt_support: Support::Cell(tgt_dim),
-            src_support_mesh: None,
-            tgt_support_mesh: None,
             source_blocks: vec![(et, n_src)],
             data: vec![(
                 et,

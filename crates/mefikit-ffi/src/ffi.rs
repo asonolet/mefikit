@@ -551,6 +551,9 @@ pub mod bridge {
         /// Number of nodes in the mesh.
         fn n_nodes(self: &UMesh) -> usize;
 
+        /// Number of used nodes (the node-support size).
+        fn n_used_nodes(self: &UMesh) -> usize;
+
         /// Coordinate dimension (1, 2 or 3).
         fn space_dimension(self: &UMesh) -> usize;
 

@@ -44,18 +44,40 @@ fn field_nature(extensive: bool) -> mf::FieldNature {
     }
 }
 
-fn parse_support(s: Option<&str>, mesh: &mf::UMesh) -> mf::Support {
+fn parse_support(s: Option<&str>, mesh: &mf::UMesh) -> PyResult<mf::Support> {
+    let default = || mf::Support::Cell(mesh.topological_dimension().unwrap_or(mf::Dimension::D3));
     match s {
-        None => mf::Support::Cell(mesh.topological_dimension().unwrap_or(mf::Dimension::D3)),
-        Some("nodes") => mf::Support::Node,
+        None => Ok(default()),
+        Some("nodes") => Ok(mf::Support::Node),
         Some(other) => {
-            if let Ok(d) = other.parse::<u8>() {
-                mf::Support::Cell(mf::Dimension::try_from(d).unwrap_or(mf::Dimension::D3))
-            } else {
-                mf::Support::Cell(mesh.topological_dimension().unwrap_or(mf::Dimension::D3))
-            }
+            let dimension = other.parse::<u8>().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "invalid support {other:?}: expected 'nodes' or a dimension 0..3"
+                ))
+            })?;
+            let dimension = mf::Dimension::try_from(dimension).map_err(|_| {
+                PyValueError::new_err(format!(
+                    "invalid support dimension {dimension}: expected 0..3"
+                ))
+            })?;
+            Ok(mf::Support::Cell(dimension))
         }
     }
+}
+
+/// Node ids of the node support, falling back to used nodes or, for a mesh
+/// with no elements (a point cloud), every coordinate row.
+fn node_support_ids(mesh: &mf::UMesh) -> Vec<usize> {
+    mesh.node_block_ids()
+        .map(|ids| ids.to_vec())
+        .unwrap_or_else(|| {
+            let used = mesh.used_nodes();
+            if used.is_empty() {
+                (0..mesh.coords().nrows()).collect()
+            } else {
+                used
+            }
+        })
 }
 
 /// Builds a transfer expression for `expr`, to be evaluated later on the target mesh.
@@ -70,8 +92,13 @@ fn transfer_expr<'py>(
     let pyf: PyField = expr.try_into()?;
     let guard = src_mesh.bind(py).borrow();
     let result = if op.src_support() == mf::Support::Node {
-        let n = guard.inner.num_nodes();
-        let coords = guard.inner.coords().to_owned();
+        let ids = node_support_ids(&guard.inner);
+        let n = ids.len();
+        let coords = guard
+            .inner
+            .coords()
+            .select(ndarray::Axis(0), &ids)
+            .to_owned();
         let mut vm = mf::UMesh::new(coords.into_shared());
         let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
         let mut fields = std::collections::BTreeMap::new();
@@ -100,8 +127,13 @@ fn transfer_eval<'py>(
     let pyf: PyField = expr.try_into()?;
     let guard = src_mesh.bind(py).borrow();
     let field = if op.src_support() == mf::Support::Node {
-        let n = guard.inner.num_nodes();
-        let coords = guard.inner.coords().to_owned();
+        let ids = node_support_ids(&guard.inner);
+        let n = ids.len();
+        let coords = guard
+            .inner
+            .coords()
+            .select(ndarray::Axis(0), &ids)
+            .to_owned();
         let mut vm = mf::UMesh::new(coords.into_shared());
         let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
         let mut fields = std::collections::BTreeMap::new();
@@ -120,6 +152,52 @@ fn transfer_eval<'py>(
         dict.set_item(etype_to_str(*et), np::PyArray::from_array(py, arr))?;
     }
     Ok(dict)
+}
+
+/// Applies a named source field to a target mesh, writing node fields when the
+/// operator targets node support.
+fn transfer_apply_update(
+    src_mesh: &PyUMesh,
+    field_name: &str,
+    tgt_mesh: &mut PyUMesh,
+    tgt_field_name: Option<&str>,
+    op: &Arc<mf::TransferOperator>,
+    def_val: f64,
+    extensive: bool,
+) -> PyResult<()> {
+    let name = tgt_field_name.unwrap_or(field_name);
+    let src_view = into_view(src_mesh);
+    let nature = field_nature(extensive);
+    let field = if op.src_support() == mf::Support::Node {
+        let nf = src_view.node_field(field_name).ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "source mesh has no node field named {field_name:?}"
+            ))
+        })?;
+        mf::FieldViewD::new(std::collections::BTreeMap::from([(
+            mf::ElementType::VERTEX,
+            nf.values,
+        )]))
+    } else {
+        src_view.field(field_name, None).ok_or_else(|| {
+            PyValueError::new_err(format!("source mesh has no field named {field_name:?}"))
+        })?
+    };
+
+    if op.tgt_support() == mf::Support::Node {
+        let mut result = op.apply(&field, nature, def_val);
+        let values = result
+            .0
+            .remove(&mf::ElementType::VERTEX)
+            .ok_or_else(|| PyValueError::new_err("node transfer produced no VERTEX values"))?;
+        into_mut(tgt_mesh)
+            .set_node_field(name, values.into_shared())
+            .map_err(PyValueError::new_err)?;
+        return Ok(());
+    }
+
+    op.apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -203,13 +281,16 @@ impl PyConstantPiecewise {
         tgt_field_name: Option<&str>,
         def_val: f64,
         extensive: bool,
-    ) {
-        let name = tgt_field_name.unwrap_or(field_name);
-        let src_view = into_view(src_mesh);
-        let field = src_view.field(field_name, None).unwrap();
-        let nature = field_nature(extensive);
-        self.op
-            .apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    ) -> PyResult<()> {
+        transfer_apply_update(
+            src_mesh,
+            field_name,
+            tgt_mesh,
+            tgt_field_name,
+            &self.op,
+            def_val,
+            extensive,
+        )
     }
 
     #[pyo3(signature = (expr, extensive=false))]
@@ -263,9 +344,9 @@ impl PyMovingLeastSquares {
         def_val: f64,
         src_support: Option<&str>,
         tgt_support: Option<&str>,
-    ) -> Self {
-        let src_s = parse_support(src_support, &src_mesh.borrow().inner);
-        let tgt_s = parse_support(tgt_support, &tgt_mesh.borrow().inner);
+    ) -> PyResult<Self> {
+        let src_s = parse_support(src_support, &src_mesh.borrow().inner)?;
+        let tgt_s = parse_support(tgt_support, &tgt_mesh.borrow().inner)?;
         let transfer = mf::TransferOperator::new_with_support(
             &into_view(&src_mesh.borrow()),
             &into_view(&tgt_mesh.borrow()),
@@ -276,11 +357,11 @@ impl PyMovingLeastSquares {
             src_s,
             tgt_s,
         );
-        PyMovingLeastSquares {
+        Ok(PyMovingLeastSquares {
             op: Arc::new(transfer),
             src_mesh: src_mesh.clone().unbind(),
             def_val,
-        }
+        })
     }
 
     /// Saves the prepared operator to a SciPy-compatible ``.npz`` file.
@@ -298,13 +379,16 @@ impl PyMovingLeastSquares {
         tgt_field_name: Option<&str>,
         def_val: f64,
         extensive: bool,
-    ) {
-        let name = tgt_field_name.unwrap_or(field_name);
-        let src_view = into_view(src_mesh);
-        let field = src_view.field(field_name, None).unwrap();
-        let nature = field_nature(extensive);
-        self.op
-            .apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    ) -> PyResult<()> {
+        transfer_apply_update(
+            src_mesh,
+            field_name,
+            tgt_mesh,
+            tgt_field_name,
+            &self.op,
+            def_val,
+            extensive,
+        )
     }
 
     #[pyo3(signature = (expr, extensive=false))]
@@ -428,13 +512,16 @@ impl PyConservativeP0 {
         tgt_field_name: Option<&str>,
         def_val: f64,
         extensive: bool,
-    ) {
-        let name = tgt_field_name.unwrap_or(field_name);
-        let src_view = into_view(src_mesh);
-        let field = src_view.field(field_name, None).unwrap();
-        let nature = field_nature(extensive);
-        self.op
-            .apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    ) -> PyResult<()> {
+        transfer_apply_update(
+            src_mesh,
+            field_name,
+            tgt_mesh,
+            tgt_field_name,
+            &self.op,
+            def_val,
+            extensive,
+        )
     }
 
     #[pyo3(signature = (expr, extensive=false))]
@@ -510,9 +597,9 @@ impl PyInverseDistance {
         def_val: f64,
         src_support: Option<&str>,
         tgt_support: Option<&str>,
-    ) -> Self {
-        let src_s = parse_support(src_support, &src_mesh.borrow().inner);
-        let tgt_s = parse_support(tgt_support, &tgt_mesh.borrow().inner);
+    ) -> PyResult<Self> {
+        let src_s = parse_support(src_support, &src_mesh.borrow().inner)?;
+        let tgt_s = parse_support(tgt_support, &tgt_mesh.borrow().inner)?;
         let transfer = mf::TransferOperator::new_with_support(
             &into_view(&src_mesh.borrow()),
             &into_view(&tgt_mesh.borrow()),
@@ -520,11 +607,11 @@ impl PyInverseDistance {
             src_s,
             tgt_s,
         );
-        PyInverseDistance {
+        Ok(PyInverseDistance {
             op: Arc::new(transfer),
             src_mesh: src_mesh.clone().unbind(),
             def_val,
-        }
+        })
     }
 
     /// Saves the prepared operator to a SciPy-compatible ``.npz`` file.
@@ -542,13 +629,16 @@ impl PyInverseDistance {
         tgt_field_name: Option<&str>,
         def_val: f64,
         extensive: bool,
-    ) {
-        let name = tgt_field_name.unwrap_or(field_name);
-        let src_view = into_view(src_mesh);
-        let field = src_view.field(field_name, None).unwrap();
-        let nature = field_nature(extensive);
-        self.op
-            .apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    ) -> PyResult<()> {
+        transfer_apply_update(
+            src_mesh,
+            field_name,
+            tgt_mesh,
+            tgt_field_name,
+            &self.op,
+            def_val,
+            extensive,
+        )
     }
 
     #[pyo3(signature = (expr, extensive=false))]

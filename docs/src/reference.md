@@ -67,6 +67,30 @@ Reductions over all elements carrying the field:
 `min()`, `max()`, `sum()`, `mean()`, `var(ddof=0)`, `std(ddof=0)`,
 `integral()` (measure-weighted).
 
+## The node-fields mapping
+
+Node fields (`TRUST CHAMPPOINT`, MED `ON_NODES`) live on the mesh's **used
+nodes**, i.e. the node ids referenced by elements, sorted ascending. They are
+kept out of the element blocks and exposed through `mesh.node_fields`, a
+dict-like mapping of per-node arrays:
+
+| Operation | Call | Notes |
+|---|---|---|
+| list names | `mesh.node_fields.keys()` / `len()` / `name in mesh.node_fields` | sorted |
+| read | `mesh.node_fields["T"]` | array whose first axis is `len(mesh.used_nodes())` |
+| write | `mesh.node_fields["T"] = array` | first axis must match the used-node count |
+| delete | `del mesh.node_fields["T"]` | removing the last field drops the support |
+| rename | `mesh.node_fields.rename("T", "T2")` | |
+| bulk export | `mesh.node_fields.to_dict()` | `{name: array}` |
+
+`mesh.used_nodes()` returns the sorted node ids referenced by elements and
+`mesh.node_block_ids()` returns the support ids (or `None`); the two are always
+equal when node fields exist. Derived meshes (selection, extraction, transforms,
+reorientation) keep only the surviving used nodes. `to_pyvista` and
+`to_meshio` scatter the values onto the full coordinate table (unused
+coordinates become `NaN`); MED writes them as `ON_NODES` and fills unused
+coordinates with `NaN` without compacting the mesh.
+
 ### Partial reads and writes
 
 `ref[selector]` gathers the selected rows as `{etype: array}`; assigning
@@ -329,6 +353,11 @@ operator to any field is then a single fast sparse product:
 | `InverseDistance` | meshless, `k`-nearest | no | `(src, tgt, k=4, exponent=2.0, def_val=0.0)` |
 | `MovingLeastSquares` | meshless, local fit | no | `(src, tgt, k=10, weighting=DistanceWeighting.Constant(), def_val=0.0)` |
 | `ConservativeP0` | measure-weighted overlap (same-dim and downcast) | **yes** | `(src, tgt, def_val=0.0)` |
+
+`MovingLeastSquares` and `InverseDistance` also accept `src_support="nodes"`
+and/or `tgt_support="nodes"` to interpolate node fields. A node target receives
+values in the same used-node order, so they can be assigned back to
+`tgt.node_fields`.
 
 Weighting kernels for `MovingLeastSquares` come from
 `mf.DistanceWeighting`: `Constant()`, `InverseDistance(exponent)`

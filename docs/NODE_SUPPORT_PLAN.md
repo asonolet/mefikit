@@ -139,6 +139,7 @@ If present:
 - connectivity is regular, one node per cell;
 - node ids are unique;
 - node ids are sorted ascending, for deterministic field order;
+- node ids equal `UMesh::used_nodes()` exactly;
 - every node id is a valid coordinate row;
 - there are no `usize::MAX` or negative sentinels;
 - field arrays have length `n_node_block` (or
@@ -146,47 +147,32 @@ If present:
 
 ### 4.3 Coverage
 
-Let `G` be the set of geometric element blocks (`element_blocks` only).
-Let `d_max` be the maximum topological dimension in `G`, and let
+Let `G` be the set of geometric element blocks (`element_blocks` only) and
 
 ```text
-R = union of node ids referenced by all blocks of dimension d_max
+R = union of node ids referenced by every block in G
 ```
 
-`R` is the set of nodes of the highest-dimensional geometric elements.
-
-The construction invariant is:
+i.e. `UMesh::used_nodes()`. The construction invariant is:
 
 ```text
-R ⊆ S
+S = R
 ```
 
-where `S` is the set of `node_block` ids.
+where `S` is the set of `node_block` ids. The support is therefore purely
+derived: topology changes filter it to the surviving used nodes, and removing
+the last node field removes the support.
 
-Extra support nodes are allowed: they can represent nodes that carry values but
-are not referenced by top-dimensional cells.
-
-For **MED `ON_NODES` output**, a stronger invariant is required:
-
-```text
-S = set of all nodes of the mesh being written
-```
-
-If `S` does not cover all written mesh nodes, the writer must either:
-
-- call/require `remove_unused_coords()` and compact the mesh; or
-- refuse to write the node field with a clear error.
-
+For **MED `ON_NODES` output**, the writer scatters support-order values onto the
+full coordinate table, filling coordinates that are not in the support with
+`NaN`. It does not compact the mesh and does not require an identity support.
 Profiles/partial node supports are not in scope for the first implementation.
 
 ### 4.4 Empty mesh / no geometric elements
 
-If `G` is empty:
-
-- `node_block` may still exist for a point cloud or a pure node-field mesh;
-- the coverage rule is vacuous;
-- `topological_dimension()` remains defined by geometric blocks only and may
-  be `None`.
+If `G` is empty, `used_nodes()` is empty, so a valid node support is empty. A
+point cloud that needs node fields must carry `VERTEX` elements (or another
+geometric block) for its nodes to count as used.
 
 ## 5. Field model
 
@@ -248,14 +234,12 @@ order.
 
 ### Field-node creation policy
 
-- `set_node_field` requires `node_block` to exist; it should not silently
-  create identity support over all coordinates, because that may not satisfy
-  the coverage rule.
-- `set_node_block(ids)` creates or replaces the block and clears existing node
-  fields, or rejects replacement when fields are present; document the choice.
-  Recommended: clear with a warning, or provide `replace_node_block` with
-  explicit semantics.
-- A mesh with no node fields may have no `node_block` block at all.
+- `set_node_field` creates the support from `used_nodes()` when it is absent,
+  and validates the value axis against the used-node count.
+- `set_node_block(block)` takes an already-built block and requires sorted,
+  unique ids equal to the used nodes; internal tools derive such blocks, and
+  `validate_structure` checks the invariant.
+- A mesh with no node fields has no `node_block` block.
 
 ## 6. UMesh propagation
 
@@ -269,8 +253,8 @@ what happens to `node_block`.
 - `clone`, `to_owned`, `to_shared`, `with_coords` and similar conversions.
 - serde serialization/deserialization: optional field with
   `#[serde(default, skip_serializing_if = "Option::is_none")]`.
-- `remove_unused_coords`: include `node_block` ids in the used-node set, remap
-  connectivity, keep field values in support order.
+- `remove_unused_coords`: remap support ids with the coordinates; field values
+  stay in support order.
 - `merge_nodes`: merge/deduplicate support entries and define the field-value
   policy. Recommended initial policy: reject when node fields are present;
   otherwise deduplicate ids.
@@ -309,7 +293,7 @@ This reduces the risk of silently dropping node fields in one operation.
 | Operation | `node_block` behaviour |
 |---|---|
 | `snap`, affine transforms | Coordinates move; support ids and values unchanged. |
-| `remove_unused_coords` | Support nodes count as used; connectivity is remapped; support order and field values stay unchanged. Unused coordinates are removed. |
+| `remove_unused_coords` | Support ids are remapped with connectivity; support order and field values stay unchanged. Unused coordinates are removed. |
 | `merge_nodes` | Must deduplicate support entries. Initial policy: reject when node fields are present, otherwise merge ids. |
 | `select` / `to_mesh` | Include only when explicitly selected; subset ids/fields or drop with warning. |
 | `split`, `refine`, `crack` | Topology changes; drop support with warning or reject if node fields exist. |
@@ -362,10 +346,8 @@ provide only cell-to-node sampling.
   - write as `ON_NODES`/`DDA` with the mesh node support;
   - preserve field name, component count and time-step logic;
   - do not use `MAI.PO1`/`ON_CELLS`.
-- Before writing, enforce the MED coverage invariant:
-  - if support does not cover all mesh nodes, either call
-    `remove_unused_coords` or error with a clear message;
-  - do not write a field whose values cannot be mapped to the mesh node table.
+- Before writing, scatter support-order values onto the full coordinate table
+  (unused coordinates get `NaN`); do not compact the mesh implicitly.
 - Field values are scattered from support order to coordinate order when the
   support is not identity.
 
@@ -417,9 +399,9 @@ Add tests for:
    - unique sorted ids;
    - invalid ids rejected.
 2. Coverage:
-   - covers all top-dimensional nodes: valid;
-   - misses a top node: invalid;
-   - extra support nodes: valid;
+   - support equals all used nodes: valid;
+   - missing any used node: invalid;
+   - extra support node: invalid;
    - empty mesh/empty support.
 3. Fields:
    - set/get node field, component shapes, ids/values mapping;

@@ -54,9 +54,19 @@ impl TransferOperator {
     ) -> Self {
         match method {
             TransferMethod::ConstantPiecewise { point_location } => {
+                assert!(
+                    !matches!(src_support, Support::Node) && !matches!(tgt_support, Support::Node),
+                    "ConstantPiecewise does not support node support"
+                );
                 constant_piecewise::prepare(mesh_src, mesh_tgt, &point_location)
             }
-            TransferMethod::ConservativeP0 => conservative_p0::prepare(mesh_src, mesh_tgt),
+            TransferMethod::ConservativeP0 => {
+                assert!(
+                    !matches!(src_support, Support::Node) && !matches!(tgt_support, Support::Node),
+                    "ConservativeP0 does not support node support"
+                );
+                conservative_p0::prepare(mesh_src, mesh_tgt)
+            }
             TransferMethod::InverseDistance { k, exponent } => {
                 inverse_distance::prepare_with_support(
                     mesh_src,

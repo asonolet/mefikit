@@ -42,9 +42,12 @@
 // -----------
 // A mesh may carry optional node fields, stored as per-node arrays (one value
 // per used node, in ascending node order). They are not geometric blocks. Use
-// set_node_field() with a row-major `n_used * n_components` array. MED writes
-// such fields as ON_NODES data (auto-compacting unused coordinates). Node
-// fields are accessed by name through node_field_names() / node_field_values().
+// set_node_field() with a row-major `n_used * n_components` array, where
+// n_used_nodes() returns n_used. MED writes such fields as ON_NODES data,
+// filling unused coordinates with NaN. has_node_block() reports whether a
+// support is present; it becomes false once the last node field is removed.
+// Node fields are accessed by name through node_field_names() /
+// node_field_values().
 #pragma once
 
 #include <cstddef>

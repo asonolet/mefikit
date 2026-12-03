@@ -471,7 +471,6 @@ fn aggregate_with_family_mode(
         let mut all_ids: Vec<usize> = Vec::new();
         let mut all_families: Vec<usize> = Vec::new();
         let mut family_offset = 0usize;
-        let mut support_offset = 0usize;
         let mut groups_map: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         let mut field_parts: BTreeMap<String, Vec<nd::ArrayViewD<f64>>> = BTreeMap::new();
         for name in &node_field_names {
@@ -485,20 +484,20 @@ fn aggregate_with_family_mode(
             }
             let block = m.node_block().unwrap();
             let fams = block.families();
-            if matches!(family_mode, FamilyMode::Relabel) {
-                let max_fam = fams.iter().copied().max().unwrap_or(0);
-                all_families.extend(fams.iter().map(|&f| f + family_offset));
-                family_offset += max_fam + 1;
-            } else {
-                all_families.extend(fams.iter().copied());
-            }
+            let shift = match family_mode {
+                FamilyMode::Relabel => family_offset,
+                FamilyMode::Preserve => 0,
+            };
+            all_families.extend(fams.iter().map(|&f| f + shift));
             for (gname, gids) in block.groups().iter() {
                 let entry = groups_map.entry(gname.clone()).or_default();
                 for &gid in gids {
-                    entry.insert(gid + support_offset);
+                    entry.insert(gid + shift);
                 }
             }
-            support_offset += block.len();
+            if matches!(family_mode, FamilyMode::Relabel) {
+                family_offset += fams.iter().copied().max().unwrap_or(0) + 1;
+            }
 
             for name in &node_field_names {
                 let field = m.node_field(name).unwrap();
@@ -1594,6 +1593,45 @@ mod tests {
                 .to_vec(),
             vec![0, 3]
         );
+    }
+
+    #[test]
+    fn test_duplicate_preserves_node_support_families_and_groups() {
+        let mut mesh = make_mesh_2d_quad();
+        let fields = BTreeMap::from([(
+            "T".to_string(),
+            nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared(),
+        )]);
+        let block = ElementBlock::new_with_metadata(
+            ElementType::VERTEX,
+            Connectivity::new_regular(nd::arr2(&[[0], [1], [2], [3]]).into_shared()),
+            nd::arr1(&[5, 5, 5, 5]).into_shared(),
+            fields,
+            ArcGroups(Arc::new(BTreeMap::from([(
+                "g".to_string(),
+                BTreeSet::from([5]),
+            )]))),
+        );
+        mesh.set_node_block(block);
+
+        let step = Transform::translation(&[2.0, 0.0]).unwrap();
+        let duplicated = duplicate(&mesh.view(), &step, 2).unwrap();
+
+        assert_eq!(
+            duplicated.node_block_ids().unwrap().to_vec(),
+            vec![0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        let node_block = duplicated.node_block().unwrap();
+        // `Preserve` keeps family ids instead of shifting them by the row count.
+        assert_eq!(node_block.families().to_vec(), vec![5; 8]);
+        assert_eq!(node_block.groups()["g"], BTreeSet::from([5]));
+        assert_eq!(
+            duplicated.node_field("T").unwrap().values,
+            nd::array![1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0]
+                .into_dyn()
+                .view()
+        );
+        duplicated.validate_structure().unwrap();
     }
 
     #[test]
