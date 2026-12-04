@@ -29,7 +29,7 @@ use ndarray as nd;
 use ndarray::{Axis, concatenate};
 
 use super::transfer_trait::{FieldNature, PointLocation, Transfer};
-use crate::mesh::{Dimension, ElementType, FieldOwnedD, FieldViewD, UMeshView};
+use crate::mesh::{Dimension, ElementType, FieldArcD, FieldOwnedD, FieldViewD, UMeshView};
 use crate::tools::meshless::{DistanceWeighting, target_centroids};
 
 pub(crate) use crate::tools::meshless::validated_dims;
@@ -104,20 +104,43 @@ pub struct TransferBlock<'a> {
     pub weights: &'a [f64],
 }
 
+/// Source/target support for a transfer: cell (of a given dimension) or node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    /// Cell support of the given topological dimension.
+    Cell(Dimension),
+    /// Node support (node fields, treated as a vertex block).
+    Node,
+}
+
+impl Support {
+    /// Topological dimension implied by the support.
+    ///
+    /// A cell support uses its dimension; node support is always zero-dimensional because node
+    /// fields are carried by [`ElementType::VERTEX`] elements.
+    pub const fn dimension(self) -> Dimension {
+        match self {
+            Self::Cell(dimension) => dimension,
+            Self::Node => Dimension::D0,
+        }
+    }
+}
+
 /// A unified sparse transfer operator, shared by all four transfer methods.
 ///
-/// The source cells are flattened over the per-element-type field arrays in `BTreeMap` order,
-/// exactly like the concatenation of the field arrays done at apply time, so the global index
-/// stored in [`RowSparse::src_idx`] is valid whatever the source element types are.
+/// The source support entries (cells or nodes) are flattened over the per-element-type field
+/// arrays in `BTreeMap` order, exactly like the concatenation of the field arrays done at apply
+/// time, so the global index stored in [`RowSparse::src_idx`] is valid whatever the source
+/// element types are.
 ///
 /// Build one with [`TransferOperator::new`] (or directly with the per-method `prepare` functions).
 #[derive(Clone, Debug)]
 pub struct TransferOperator {
     method: TransferMethod,
-    /// Topological dimension of the source cells (not necessarily full-dimensional for a
-    /// downcast transfer).
-    src_dim: Dimension,
-    tgt_dim: Dimension,
+    /// Source support (cell or node).
+    pub(crate) src_support: Support,
+    /// Target support (cell or node).
+    pub(crate) tgt_support: Support,
     /// Source element blocks, in the `BTreeMap` element-type order used to flatten the source
     /// field arrays at apply time. The counts are kept so a saved operator can be validated
     /// against a source mesh without rebuilding its coefficients.
@@ -131,15 +154,15 @@ impl TransferOperator {
     /// `prepare` functions in the respective submodules.
     pub(crate) fn build(
         method: TransferMethod,
-        src_dim: Dimension,
-        tgt_dim: Dimension,
+        src_support: Support,
+        tgt_support: Support,
         source_blocks: Vec<(ElementType, usize)>,
         data: Vec<(ElementType, RowSparse)>,
     ) -> Self {
         Self {
             method,
-            src_dim,
-            tgt_dim,
+            src_support,
+            tgt_support,
             source_blocks,
             data,
         }
@@ -150,14 +173,30 @@ impl TransferOperator {
         self.method
     }
 
-    /// Topological dimension of the source cells.
+    /// Topological dimension of the source support.
+    ///
+    /// This is derived from the support: [`Support::Cell`] yields its dimension and
+    /// [`Support::Node`] yields [`Dimension::D0`].
     pub fn src_dim(&self) -> Dimension {
-        self.src_dim
+        self.src_support.dimension()
     }
 
-    /// Topological dimension of the target cells.
+    /// Topological dimension of the target support.
+    ///
+    /// This is derived from the support: [`Support::Cell`] yields its dimension and
+    /// [`Support::Node`] yields [`Dimension::D0`].
     pub fn tgt_dim(&self) -> Dimension {
-        self.tgt_dim
+        self.tgt_support.dimension()
+    }
+
+    /// Source support.
+    pub fn src_support(&self) -> Support {
+        self.src_support
+    }
+
+    /// Target support.
+    pub fn tgt_support(&self) -> Support {
+        self.tgt_support
     }
 
     /// Total number of source cells the operator was built from.
@@ -216,6 +255,26 @@ impl TransferOperator {
         &self.data
     }
 
+    /// Reinterprets the operator support without changing either dimension.
+    ///
+    /// This is used when an operator built over an implicit `VERTEX` support mesh is exposed as a
+    /// node-supported operator. The assertion keeps the dimension invariant: only `Cell(D0)` and
+    /// `Node` may be exchanged.
+    pub(crate) fn set_support(&mut self, src_support: Support, tgt_support: Support) {
+        assert_eq!(
+            src_support.dimension(),
+            self.src_dim(),
+            "source support must preserve the operator dimension"
+        );
+        assert_eq!(
+            tgt_support.dimension(),
+            self.tgt_dim(),
+            "target support must preserve the operator dimension"
+        );
+        self.src_support = src_support;
+        self.tgt_support = tgt_support;
+    }
+
     /// Wraps raw `(indices, weights)` interpolation data into a full single-element-type operator.
     ///
     /// This is the inverse of the raw point-to-point path: it lets tests build an operator from
@@ -247,8 +306,8 @@ impl TransferOperator {
                 k: indices.ncols(),
                 weighting: DistanceWeighting::Constant,
             },
-            src_dim,
-            tgt_dim,
+            src_support: Support::Cell(src_dim),
+            tgt_support: Support::Cell(tgt_dim),
             source_blocks: vec![(et, n_src)],
             data: vec![(
                 et,
@@ -352,9 +411,9 @@ impl Transfer for TransferOperator {
     fn apply(&self, field: &FieldViewD, field_nature: FieldNature, default: f64) -> FieldOwnedD {
         assert_eq!(
             field.dimension(),
-            Some(self.src_dim),
+            Some(self.src_dim()),
             "The field should be defined on the source topological dimension {src_dim:?}, got {got:?}",
-            src_dim = self.src_dim,
+            src_dim = self.src_dim(),
             got = field.dimension()
         );
         // Concatenate the per-element-type source arrays in the same order used to build the
@@ -370,8 +429,36 @@ impl Transfer for TransferOperator {
         )
     }
 
-    fn tgt_dim(&self) -> Dimension {
-        self.tgt_dim
+    fn apply_update(
+        &self,
+        target: &mut crate::mesh::UMesh,
+        name: &str,
+        field: &FieldViewD,
+        field_nature: FieldNature,
+        default: f64,
+    ) -> Option<FieldArcD> {
+        let result = self.apply(field, field_nature, default);
+        if self.tgt_support == Support::Node {
+            let values = result
+                .0
+                .get(&ElementType::VERTEX)
+                .expect("a node-target transfer must produce VERTEX values")
+                .clone()
+                .into_shared();
+            target
+                .set_node_field(name, values)
+                .expect("node-target transfer produced invalid node-field values");
+            return None;
+        }
+        target.update_field(name, result.into_shared())
+    }
+
+    fn src_support(&self) -> Support {
+        self.src_support
+    }
+
+    fn tgt_support(&self) -> Support {
+        self.tgt_support
     }
 }
 
@@ -425,6 +512,27 @@ pub(crate) fn build_row_ptr(indices: &nd::Array2<usize>) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn support_implies_dimension() {
+        assert_eq!(Support::Cell(Dimension::D2).dimension(), Dimension::D2);
+        assert_eq!(Support::Cell(Dimension::D0).dimension(), Dimension::D0);
+        assert_eq!(Support::Node.dimension(), Dimension::D0);
+    }
+
+    #[test]
+    #[should_panic(expected = "source support must preserve the operator dimension")]
+    fn set_support_rejects_a_dimension_change() {
+        let mut operator = TransferOperator::from_neighbours(
+            Dimension::D2,
+            Dimension::D2,
+            3,
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1], [2, 2]]),
+            nd::arr2(&[[0.25, 0.75], [1.0, 1.0]]),
+        );
+        operator.set_support(Support::Cell(Dimension::D3), Support::Cell(Dimension::D2));
+    }
 
     #[test]
     fn block_exposes_sparse_data() {

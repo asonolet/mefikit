@@ -11,5 +11,9 @@ pub fn simplexize(mesh: &UMeshView, _dim: Option<Dimension>) -> UMesh {
             new_mesh.add_element(et, &co, None);
         }
     }
+    if let Some(block) = mesh.clone_node_block() {
+        new_mesh.set_node_block(block);
+        new_mesh.retain_node_support();
+    }
     new_mesh
 }

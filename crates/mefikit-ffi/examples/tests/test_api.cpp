@@ -341,12 +341,40 @@ void test_transfer_matrix() {
   }
 }
 
+void test_node_fields() {
+  auto mesh = make_grid(1, 0.0, 1.0);
+  check(!mesh->has_node_block(), "fresh mesh has no node fields");
+  mesh->set_node_field("T", 1, {1.0, 2.0, 3.0, 4.0});
+  check(mesh->has_node_block(), "node field was created");
+  check(contains(mesh->node_field_names(), "T"), "node field name");
+  const auto info = mesh->node_field_info("T");
+  check(info.n_elements == 4 && info.n_components == 1,
+        "node field shape");
+  const auto values = mesh->node_field_values("T");
+  check(values.size() == 4, "node field value count");
+  check_close(values[3], 4.0, "last node value");
+  check(mesh->n_elements() == 1, "node fields are not a geometric block");
+
+  TempFile file{temp_med_path("_nodes")};
+  mesh->write(file.path);
+  auto reread = mefikit::UMesh::read(file.path);
+  check(reread->has_node_block(), "node field round-trip");
+  check(reread->node_field_values("T").size() == 4,
+        "node field round-trip");
+  check(reread->n_elements() == 1, "no PO1 block was written");
+
+  check(mesh->remove_node_field("T").size() == 4,
+        "node field removal returns values");
+  check(!mesh->has_node_block(), "node fields were removed");
+}
+
 } // namespace
 
 int main() {
   try {
     test_mesh_accessors_and_med();
     test_transfer_matrix();
+    test_node_fields();
     std::cout << "C++ API: OK\n";
     return 0;
   } catch (const rust::Error &error) {

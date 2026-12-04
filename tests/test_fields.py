@@ -435,3 +435,140 @@ def test_group_to_mesh_carries_fields(quad2):
     bare = quad2.groups["g"].to_mesh(with_fields=False)
     assert bare.fields.keys() == []
     assert bare.num_elements() == 2
+
+
+# --- node fields ---
+
+
+def _unused_coords_mesh():
+    mesh = mf.UMesh(
+        np.array(
+            [
+                [10.0, 10.0],
+                [0.0, 0.0],
+                [20.0, 20.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 1.0],
+            ]
+        )
+    )
+    mesh.add_regular_block("TRI3", np.array([[1, 3, 4]], dtype=np.uint))
+    return mesh
+
+
+def test_node_support_is_used_nodes():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    assert np.array_equal(mesh.used_nodes(), [1, 3, 4])
+    assert np.array_equal(mesh.node_block_ids(), [1, 3, 4])
+    assert np.array_equal(mesh.node_fields["T"].numpy(), [2.0, 4.0, 5.0])
+
+    del mesh.node_fields["T"]
+    assert mesh.node_block_ids() is None
+    assert mesh.node_fields.keys() == []
+
+
+def test_node_fields_are_scattered_for_pyvista():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    ug = mesh.to_pyvista()
+    values = np.asarray(ug.point_data["T"])
+    assert np.isnan(values[[0, 2, 5]]).all()
+    assert np.allclose(values[[1, 3, 4]], [2.0, 4.0, 5.0])
+
+
+def test_node_field_rename_rejects_empty_name_without_dropping_field():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    with pytest.raises(ValueError):
+        mesh.node_fields.rename("T", "")
+
+    assert "T" in mesh.node_fields
+    assert np.allclose(mesh.node_fields["T"].numpy(), [2.0, 4.0, 5.0])
+
+
+def test_topology_mutation_keeps_or_drops_node_support():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    # A lower-dimensional block using supported nodes keeps the fields.
+    mesh.add_regular_block("SEG2", np.array([[1, 3]], dtype=np.uint))
+    assert np.array_equal(mesh.node_block_ids(), [1, 3, 4])
+    assert np.allclose(mesh.node_fields["T"].numpy(), [2.0, 4.0, 5.0])
+
+    # A block using a new node has no value for it: support is dropped.
+    mesh.add_regular_block("SEG2", np.array([[0, 5]], dtype=np.uint))
+    assert mesh.node_block_ids() is None
+
+
+def test_extract_filters_node_support():
+    mesh = mf.UMesh(
+        np.array(
+            [
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 1.0],
+                [2.0, 0.0],
+                [2.0, 1.0],
+            ]
+        )
+    )
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uint)
+    )
+    mesh.node_fields["T"] = np.arange(6.0)
+    mesh.groups["second"] = {"QUAD4": np.array([1], dtype=np.uint)}
+
+    extracted = mesh.groups["second"].to_mesh()
+    assert np.array_equal(extracted.node_block_ids(), [1, 2, 4, 5])
+    assert np.array_equal(extracted.node_fields["T"].numpy(), [1.0, 2.0, 4.0, 5.0])
+
+    bare = mesh.groups["second"].to_mesh(with_fields=False)
+    assert bare.node_block_ids() is None
+
+
+def test_node_field_reference_and_expression_api():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    ref = mesh.node_fields["T"]
+    assert np.allclose(ref.numpy(), [2.0, 4.0, 5.0])
+    assert np.array_equal(ref.node_ids, [1, 3, 4])
+    assert ref.shape == (1,)
+    assert len(ref) == 3
+    assert ref.mean() == pytest.approx(11.0 / 3.0)
+
+    # `mesh.eval` stays cell-only; node fields must use `eval_node`.
+    with pytest.raises(ValueError, match="node field"):
+        mesh.eval(mf.Field("T"))
+    with pytest.raises(ValueError, match="node field"):
+        mesh.eval_update("bad", mf.Field("T"))
+
+    # Ordinary mf.Field expressions are evaluated on the node support.
+    mesh.node_fields["doubled"] = mf.Field("T") * 2.0
+    mesh.node_fields["shifted"] = mf.Field("T") + mf.X
+    mesh.node_fields["norm"] = mf.Field("T").abs()
+    assert np.allclose(mesh.node_fields["doubled"].numpy(), [4.0, 8.0, 10.0])
+    assert np.allclose(mesh.node_fields["shifted"].numpy(), [2.0, 5.0, 6.0])
+    assert np.allclose(mesh.node_fields["norm"].numpy(), [2.0, 4.0, 5.0])
+
+    assert np.allclose(mesh.eval_node(mf.Field("T") * 2.0), [4.0, 8.0, 10.0])
+    mesh.eval_update_node("squared", mf.Field("T").square())
+    assert np.allclose(mesh.node_fields["squared"].numpy(), [4.0, 16.0, 25.0])
+
+    mesh.node_fields["copy_ref"] = mesh.node_fields["T"]
+    mesh.node_fields["copy_name"] = "T"
+    mesh.node_fields["constant"] = 7.0
+    assert np.allclose(mesh.node_fields["copy_ref"].numpy(), [2.0, 4.0, 5.0])
+    assert np.allclose(mesh.node_fields["copy_name"].numpy(), [2.0, 4.0, 5.0])
+    assert np.allclose(mesh.node_fields["constant"].numpy(), [7.0, 7.0, 7.0])
+
+    values = mesh.node_fields.values()
+    assert all(isinstance(value, mf.NodeFieldRef) for value in values)
+    exported = mesh.node_fields.to_dict()
+    assert np.allclose(exported["T"], [2.0, 4.0, 5.0])

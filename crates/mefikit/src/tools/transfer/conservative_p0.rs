@@ -22,7 +22,7 @@ use ndarray::{self as nd, Array1};
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
 
-use super::operator::{RowSparse, TransferMethod, TransferOperator, validated_dims};
+use super::operator::{RowSparse, Support, TransferMethod, TransferOperator, validated_dims};
 use crate::element_traits::ElementGeo;
 use crate::geometry::{cross2, into_ccw2, signed_area2};
 use crate::mesh::{
@@ -101,8 +101,8 @@ fn prepare_same_dim(
     };
     TransferOperator::build(
         TransferMethod::ConservativeP0,
-        src_dim,
-        src_dim,
+        Support::Cell(src_dim),
+        Support::Cell(src_dim),
         src_blocks,
         data,
     )

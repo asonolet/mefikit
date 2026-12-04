@@ -212,8 +212,14 @@ fn find_group(n: &usize, nodes: &[usize], groups: &[usize]) -> Option<usize> {
 ///
 /// Be careful, this method can produce degenerated elements if used with an epsilon greater than
 /// the distance between two nodes of the same element.
+///
+/// Node fields are preserved when no nodes are merged; otherwise the node
+/// support is dropped because the merge remaps node ids.
 pub fn merge_nodes(mesh: &mut UMesh, eps: f64) {
     let dups = duplicates(&mesh.view(), eps);
+    if dups.iter().all(|group| group.len() <= 1) {
+        return;
+    }
     let sorted_nodes_dup: Vec<(usize, usize)> = dups
         .iter()
         .enumerate()
@@ -236,6 +242,10 @@ pub fn merge_nodes(mesh: &mut UMesh, eps: f64) {
             }
         }
     }
+
+    // Node fields live on used nodes; merge_nodes changes the used-node set,
+    // so drop them (users can recompute afterwards).
+    mesh.remove_node_block();
 }
 
 pub trait NodeDuplicates {
@@ -295,6 +305,49 @@ mod tests {
         merge_nodes(&mut mesh, 0.01);
         // After merging, some nodes should be merged
         assert!(mesh.coords().nrows() <= original_num_nodes);
+    }
+
+    #[test]
+    fn test_merge_nodes_without_duplicates_keeps_node_fields() {
+        let mesh_coords =
+            nd::Array2::from_shape_vec((4, 2), vec![0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 3.0, 1.0])
+                .unwrap();
+        let mut mesh = UMesh::new(mesh_coords.into());
+        mesh.add_regular_block(
+            ElementType::SEG2,
+            nd::arr2(&[[0, 2], [2, 3]]).to_shared(),
+            None,
+        );
+        mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0].into_dyn().into_shared())
+            .unwrap();
+
+        merge_nodes(&mut mesh, 0.0);
+
+        assert_eq!(mesh.node_block_ids().unwrap().to_vec(), vec![0, 2, 3]);
+        assert_eq!(
+            mesh.node_field("T").unwrap().values,
+            nd::array![1.0, 2.0, 3.0].into_dyn().view()
+        );
+    }
+
+    #[test]
+    fn test_merge_nodes_with_duplicates_drops_node_fields() {
+        let mesh_coords =
+            nd::Array2::from_shape_vec((4, 2), vec![0.0, 0.0, 0.001, 0.001, 1.0, 0.0, 1.0, 1.0])
+                .unwrap();
+        let mut mesh = UMesh::new(mesh_coords.into());
+        mesh.add_regular_block(
+            ElementType::SEG2,
+            nd::arr2(&[[0, 2], [1, 3]]).to_shared(),
+            None,
+        );
+        mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared())
+            .unwrap();
+
+        merge_nodes(&mut mesh, 0.01);
+
+        assert!(mesh.node_block_ids().is_none());
+        mesh.validate_structure().unwrap();
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod pyfields;
 mod pygradient;
 mod pygroups;
 mod pymedfile;
+mod pynodefields;
 mod pytimeseries;
 mod pytransfer;
 mod pytransform;
@@ -70,6 +71,9 @@ mod mefipy {
 
     #[pymodule_export]
     use super::pyfields::{PyFieldRef, PyFieldsMapping};
+
+    #[pymodule_export]
+    use super::pynodefields::{PyNodeFieldRef, PyNodeFieldsMapping};
 
     #[pymodule_export]
     use super::pytimeseries::{PyTimeSeries, PyTimeSeriesMapping};

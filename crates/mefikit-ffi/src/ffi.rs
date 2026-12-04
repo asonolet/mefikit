@@ -522,8 +522,37 @@ pub mod bridge {
             element_type: ElementType,
         ) -> Result<&'a [f64]>;
 
+        /// Whether the mesh carries any node field.
+        fn has_node_block(self: &UMesh) -> bool;
+
+        /// Names of the node fields, sorted.
+        fn node_field_names(self: &UMesh) -> Vec<String>;
+
+        /// Shape of node field `name`, where `n_elements` is the support size.
+        fn node_field_info(self: &UMesh, name: &str) -> Result<FieldInfo>;
+
+        /// Sets a node field from `n_support * n_components` row-major values.
+        fn set_node_field(
+            self: &mut UMesh,
+            name: &str,
+            n_components: usize,
+            values: &CxxVector<f64>,
+        ) -> Result<()>;
+
+        /// Copies the row-major values of node field `name`.
+        fn node_field_values(self: &UMesh, name: &str) -> Result<Vec<f64>>;
+
+        /// Removes node field `name`, returning its row-major values.
+        fn remove_node_field(self: &mut UMesh, name: &str) -> Vec<f64>;
+
+        /// Returns the row-major values of node field `name` at one node.
+        fn node_field_at(self: &UMesh, name: &str, node: usize) -> Result<Vec<f64>>;
+
         /// Number of nodes in the mesh.
         fn n_nodes(self: &UMesh) -> usize;
+
+        /// Number of used nodes (the node-support size).
+        fn n_used_nodes(self: &UMesh) -> usize;
 
         /// Coordinate dimension (1, 2 or 3).
         fn space_dimension(self: &UMesh) -> usize;

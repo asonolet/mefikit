@@ -396,6 +396,12 @@ fn aggregate_with_family_mode(
     if meshes.is_empty() {
         return Err("aggregate requires at least one mesh.".to_string());
     }
+    let has_support: Vec<bool> = meshes.iter().map(|m| m.node_block().is_some()).collect();
+    if has_support.iter().any(|&x| x) && !has_support.iter().all(|&x| x) {
+        return Err(
+            "aggregate requires all or none of the meshes to carry node support.".to_string(),
+        );
+    }
     let space_dim = meshes[0].coords().ncols();
     for (i, m) in meshes.iter().enumerate() {
         if m.coords().ncols() != space_dim {
@@ -433,6 +439,95 @@ fn aggregate_with_family_mode(
             family_mode,
         )?;
     }
+    if has_support[0] {
+        let node_field_names: BTreeSet<String> =
+            meshes.iter().flat_map(|m| m.node_field_names()).collect();
+        for name in &node_field_names {
+            for m in meshes {
+                if m.node_field(name).is_none() {
+                    return Err(format!(
+                        "Node field '{name}' is missing on one of the aggregated meshes."
+                    ));
+                }
+            }
+        }
+        let mut trailing: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for name in &node_field_names {
+            for m in meshes {
+                let field = m.node_field(name).unwrap();
+                let t = field.values.shape()[1..].to_vec();
+                if let Some(expected) = trailing.get(name) {
+                    if *expected != t {
+                        return Err(format!(
+                            "Node field '{name}' has incompatible trailing shapes."
+                        ));
+                    }
+                } else {
+                    trailing.insert(name.clone(), t);
+                }
+            }
+        }
+
+        let mut all_ids: Vec<usize> = Vec::new();
+        let mut all_families: Vec<usize> = Vec::new();
+        let mut family_offset = 0usize;
+        let mut groups_map: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        let mut field_parts: BTreeMap<String, Vec<nd::ArrayViewD<f64>>> = BTreeMap::new();
+        for name in &node_field_names {
+            field_parts.insert(name.clone(), Vec::new());
+        }
+
+        for (i, m) in meshes.iter().enumerate() {
+            let ids = m.node_block_ids().unwrap();
+            for &id in ids.iter() {
+                all_ids.push(id + node_offsets[i]);
+            }
+            let block = m.node_block().unwrap();
+            let fams = block.families();
+            let shift = match family_mode {
+                FamilyMode::Relabel => family_offset,
+                FamilyMode::Preserve => 0,
+            };
+            all_families.extend(fams.iter().map(|&f| f + shift));
+            for (gname, gids) in block.groups().iter() {
+                let entry = groups_map.entry(gname.clone()).or_default();
+                for &gid in gids {
+                    entry.insert(gid + shift);
+                }
+            }
+            if matches!(family_mode, FamilyMode::Relabel) {
+                family_offset += fams.iter().copied().max().unwrap_or(0) + 1;
+            }
+
+            for name in &node_field_names {
+                let field = m.node_field(name).unwrap();
+                field_parts.get_mut(name).unwrap().push(field.values);
+            }
+        }
+
+        let mut fields: BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
+        for name in &node_field_names {
+            let parts = field_parts.get(name).unwrap();
+            let views: Vec<nd::ArrayViewD<f64>> = parts.clone();
+            let arr = nd::concatenate(nd::Axis(0), &views).map_err(|e| e.to_string())?;
+            fields.insert(name.clone(), arr.into_shared());
+        }
+
+        let n = all_ids.len();
+        let connectivity =
+            nd::Array2::from_shape_vec((n, 1), all_ids).map_err(|e| e.to_string())?;
+        let families_arr = nd::Array1::from_vec(all_families).into_shared();
+        let groups = ArcGroups(Arc::new(groups_map));
+        let block = ElementBlock::new_with_metadata(
+            ElementType::VERTEX,
+            Connectivity::new_regular(connectivity.into_shared()),
+            families_arr,
+            fields,
+            groups,
+        );
+        out.set_node_block(block);
+    }
+
     out.validate_structure()?;
     Ok(out)
 }
@@ -683,6 +778,8 @@ pub fn from_mesh(
     coords: Option<nd::ArrayView2<'_, f64>>,
     selected: Option<&BTreeSet<ElementType>>,
 ) -> Result<UMesh, String> {
+    // When element types are selected, the node support is kept on the nodes
+    // still used by the selected blocks.
     if let Some(selected) = selected {
         if selected.is_empty() {
             return Err("Element type selection cannot be empty.".to_string());
@@ -892,6 +989,54 @@ mod tests {
             vec![&ElementType::QUAD4]
         );
         assert!(selected_copy.block(ElementType::SEG2).is_none());
+    }
+
+    #[test]
+    fn test_from_mesh_selection_keeps_node_support() {
+        let coords = nd::arr2(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [3.0, 0.0],
+            [2.0, 1.0],
+        ]);
+        let mut mesh = UMesh::new(coords.into_shared());
+        mesh.add_regular_block(
+            ElementType::QUAD4,
+            nd::arr2(&[[0, 1, 2, 3]]).into_shared(),
+            None,
+        );
+        mesh.add_regular_block(
+            ElementType::TRI3,
+            nd::arr2(&[[4, 5, 6]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field(
+            "T",
+            nd::Array1::from_vec((0..7).map(|i| i as f64).collect())
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+
+        let selected = from_mesh(
+            &mesh.view(),
+            None,
+            Some(&BTreeSet::from([ElementType::QUAD4])),
+        )
+        .unwrap();
+
+        assert_eq!(
+            selected.node_block_ids().unwrap().to_vec(),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(
+            selected.node_field("T").unwrap().values,
+            nd::array![0.0, 1.0, 2.0, 3.0].into_dyn().view()
+        );
+        selected.validate_structure().unwrap();
     }
 
     #[test]
@@ -1498,6 +1643,45 @@ mod tests {
                 .to_vec(),
             vec![0, 3]
         );
+    }
+
+    #[test]
+    fn test_duplicate_preserves_node_support_families_and_groups() {
+        let mut mesh = make_mesh_2d_quad();
+        let fields = BTreeMap::from([(
+            "T".to_string(),
+            nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared(),
+        )]);
+        let block = ElementBlock::new_with_metadata(
+            ElementType::VERTEX,
+            Connectivity::new_regular(nd::arr2(&[[0], [1], [2], [3]]).into_shared()),
+            nd::arr1(&[5, 5, 5, 5]).into_shared(),
+            fields,
+            ArcGroups(Arc::new(BTreeMap::from([(
+                "g".to_string(),
+                BTreeSet::from([5]),
+            )]))),
+        );
+        mesh.set_node_block(block);
+
+        let step = Transform::translation(&[2.0, 0.0]).unwrap();
+        let duplicated = duplicate(&mesh.view(), &step, 2).unwrap();
+
+        assert_eq!(
+            duplicated.node_block_ids().unwrap().to_vec(),
+            vec![0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        let node_block = duplicated.node_block().unwrap();
+        // `Preserve` keeps family ids instead of shifting them by the row count.
+        assert_eq!(node_block.families().to_vec(), vec![5; 8]);
+        assert_eq!(node_block.groups()["g"], BTreeSet::from([5]));
+        assert_eq!(
+            duplicated.node_field("T").unwrap().values,
+            nd::array![1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0]
+                .into_dyn()
+                .view()
+        );
+        duplicated.validate_structure().unwrap();
     }
 
     #[test]

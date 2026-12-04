@@ -129,3 +129,7 @@ harness = false
 [[bench]]
 name = "is_conform"
 harness = false
+
+[[bench]]
+name = "node_fields"
+harness = false

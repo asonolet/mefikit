@@ -220,7 +220,7 @@ use crate::mesh::IntoElementBlockEntry;
 use crate::mesh::Regularity;
 use crate::mesh::UMesh;
 use crate::mesh::UMeshView;
-use crate::tools::timeseries::FieldKey;
+use crate::tools::timeseries::{FieldKey, TimeStep};
 
 use hdf5_metno::types::FixedAscii;
 use hdf5_metno::types::TypeDescriptor;
@@ -272,11 +272,9 @@ impl ElementType {
 
 pub fn write(path: impl AsRef<std::path::Path>, mesh: &UMeshView) -> Result<(), MefikitIOError> {
     let file = hdf5_metno::File::create(path)?;
-
     write_general_info(&file)?;
     write_mesh(&file, mesh)?;
     write_fields_named(&file, "mesh", mesh)?;
-
     Ok(())
 }
 
@@ -679,6 +677,18 @@ struct FieldWriteGroup {
     steps: Vec<FieldWriteStep>,
 }
 
+struct NodeFieldWriteStep {
+    step: u64,
+    time: f64,
+    values: nd::ArrayD<f64>,
+    n_components: usize,
+}
+
+struct NodeFieldWriteGroup {
+    name: String,
+    steps: Vec<NodeFieldWriteStep>,
+}
+
 /// Write all fields of one mesh, grouping time-series steps under one MED field.
 pub(crate) fn write_fields_named(
     file: &File,
@@ -750,7 +760,9 @@ pub(crate) fn write_fields_named(
         }
     }
 
-    if groups.is_empty() {
+    let node_groups = collect_node_fields(mesh, mesh_name)?;
+
+    if groups.is_empty() && node_groups.is_empty() {
         return Ok(());
     }
 
@@ -759,6 +771,229 @@ pub(crate) fn write_fields_named(
     for ((_base, _dim), group) in groups {
         validate_field_components(&group)?;
         write_field_group(&cha, mesh_name, &group)?;
+    }
+    for group in node_groups.values() {
+        write_node_field_group(&cha, mesh_name, mesh, group)?;
+    }
+
+    Ok(())
+}
+
+/// Collects the node fields of the sidecar support, enforcing the MED
+/// `ON_NODES` coverage rule and the file-level field namespace.
+fn collect_node_fields(
+    mesh: &UMeshView,
+    mesh_name: &str,
+) -> Result<BTreeMap<String, NodeFieldWriteGroup>, MefikitIOError> {
+    let Some(block) = mesh.node_block() else {
+        return Ok(BTreeMap::new());
+    };
+    if block.fields.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    let n_nodes = mesh.coords().nrows();
+    let ids = mesh.node_block_ids().ok_or_else(|| {
+        MefikitIOError::InvalidMesh(
+            "the node support is not a regular one-node-per-cell connectivity".to_string(),
+        )
+    })?;
+    if let Some(&id) = ids.iter().find(|&&id| id >= n_nodes) {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "node field support on mesh {mesh_name:?} references node {id}, but the mesh has \
+             {n_nodes} coordinates"
+        )));
+    }
+
+    let mut plain_names = BTreeSet::new();
+    let mut series_bases = BTreeSet::new();
+    for name in block.fields.keys() {
+        match FieldKey::parse(name) {
+            Some(key) => {
+                series_bases.insert(key.base);
+            }
+            None => {
+                plain_names.insert(name.clone());
+            }
+        }
+    }
+
+    let mut groups = BTreeMap::new();
+    for name in plain_names {
+        let Some(view) = mesh.node_field(&name) else {
+            continue;
+        };
+        let Some(step) = make_node_field_step(1, 0.0, n_nodes, &view) else {
+            continue;
+        };
+        groups.insert(
+            name.clone(),
+            NodeFieldWriteGroup {
+                name,
+                steps: vec![step],
+            },
+        );
+    }
+
+    for base in series_bases {
+        if groups.contains_key(&base) {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "node field name {base:?} is both a static field and a time series on mesh \
+                 {mesh_name:?}; MED stores one field per name"
+            )));
+        }
+        let mut steps: Vec<TimeStep> = block
+            .fields
+            .keys()
+            .filter_map(|name| FieldKey::parse(name).map(|key| (name, key)))
+            .filter(|(_, key)| key.base == base)
+            .map(|(name, key)| TimeStep {
+                step: key.step,
+                time: key.time,
+                name: name.clone(),
+            })
+            .collect();
+        steps.sort_by(|a, b| a.step.cmp(&b.step).then_with(|| a.time.total_cmp(&b.time)));
+        let mut write_steps = Vec::with_capacity(steps.len());
+        for step in steps {
+            let Some(view) = mesh.node_field(&step.name) else {
+                continue;
+            };
+            if let Some(write_step) = make_node_field_step(step.step, step.time, n_nodes, &view) {
+                write_steps.push(write_step);
+            }
+        }
+        if !write_steps.is_empty() {
+            groups.insert(
+                base.clone(),
+                NodeFieldWriteGroup {
+                    name: base,
+                    steps: write_steps,
+                },
+            );
+        }
+    }
+
+    // Node and cell fields share the file-global MED field namespace.
+    for name in groups.keys() {
+        let clash = mesh.blocks().any(|(_, block)| {
+            block.fields.keys().any(|cell_name| {
+                FieldKey::parse(cell_name).map_or(cell_name == name, |key| key.base == *name)
+            })
+        });
+        if clash {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "field name {name:?} is used both on cells and on nodes of mesh {mesh_name:?}; \
+                 MED stores one field per name"
+            )));
+        }
+    }
+
+    Ok(groups)
+}
+
+fn make_node_field_step(
+    step: u64,
+    time: f64,
+    n_nodes: usize,
+    field: &crate::mesh::NodeFieldView<'_>,
+) -> Option<NodeFieldWriteStep> {
+    if field.values.ndim() == 0 || field.values.shape()[0] != field.ids.len() {
+        return None;
+    }
+    let n_components = field.values.shape()[1..].iter().product();
+    let values = field.to_full_coords_support(n_nodes, f64::NAN).ok()?;
+    Some(NodeFieldWriteStep {
+        step,
+        time,
+        values,
+        n_components,
+    })
+}
+
+fn write_node_field_group(
+    cha: &Group,
+    mesh_name: &str,
+    mesh: &UMeshView,
+    group: &NodeFieldWriteGroup,
+) -> Result<(), MefikitIOError> {
+    let field_grp = match cha.group(&group.name) {
+        Ok(existing) => existing,
+        Err(_) => cha.create_group(&group.name)?,
+    };
+
+    if let Ok(existing_mesh) = read_group_attr(&field_grp, "MAI") {
+        let existing_mesh = existing_mesh.trim();
+        if !existing_mesh.is_empty() && existing_mesh != mesh_name {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "field {:?} belongs to mesh {existing_mesh:?} in the target file and cannot \
+                 be written on mesh {mesh_name:?}; MED field names are file-global",
+                group.name
+            )));
+        }
+    }
+
+    let n_components = group.steps[0].n_components;
+    if group
+        .steps
+        .iter()
+        .any(|step| step.n_components != n_components)
+    {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "node field {:?} changes its component count between steps",
+            group.name
+        )));
+    }
+
+    if let Ok(attr) = field_grp.attr("NCO") {
+        let existing = attr.read_scalar::<i64>().unwrap_or(0) as usize;
+        if existing != n_components {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "field {:?} has {} components in the file but {n_components} in memory",
+                group.name, existing
+            )));
+        }
+    } else {
+        write_scalar_attr(&field_grp, "TYP", 6i64)?;
+        write_scalar_attr(&field_grp, "NCO", n_components as i64)?;
+        write_field_nom_attr(&field_grp, "MAI", mesh_name.as_bytes(), mesh_name.len())?;
+        write_fixed_bytes_attr::<8>(&field_grp, "UNI", b"")?;
+        write_fixed_bytes_attr::<8>(&field_grp, "UNT", b"")?;
+        let nom_bytes = build_field_nom(&group.name, n_components);
+        let nom_len = nom_bytes.len();
+        write_field_nom_attr(&field_grp, "NOM", &nom_bytes, nom_len)?;
+    }
+
+    let n_nodes = mesh.coords().nrows();
+    for step in &group.steps {
+        let step_key = format!("{:020}{:020}", step.step, step.step);
+        let _ = field_grp.unlink(&step_key);
+        let step_grp = field_grp.create_group(&step_key)?;
+        write_scalar_attr(&step_grp, "NDT", step.step as i64)?;
+        write_scalar_attr(&step_grp, "NOR", step.step as i64)?;
+        write_scalar_attr(&step_grp, "PDT", step.time)?;
+        write_scalar_attr(&step_grp, "RDT", -1i64)?;
+        write_scalar_attr(&step_grp, "ROR", -1i64)?;
+
+        let noe_grp = step_grp.create_group("NOE")?;
+        write_fixed_bytes_attr::<1>(&noe_grp, "GAU", b"")?;
+        write_fixed_bytes_attr::<23>(&noe_grp, "PFL", MED_NO_PROFILE.as_bytes())?;
+
+        let prof_grp = noe_grp.create_group(MED_NO_PROFILE)?;
+        write_scalar_attr(&prof_grp, "NBR", n_nodes as i64)?;
+        write_scalar_attr(&prof_grp, "NGA", 1i64)?;
+        write_fixed_bytes_attr::<1>(&prof_grp, "GAU", b"")?;
+
+        let co_data: Vec<f64> = if n_components == 1 {
+            step.values.iter().copied().collect()
+        } else {
+            let arr = nd::Array2::from_shape_vec(
+                (n_nodes, n_components),
+                step.values.iter().copied().collect(),
+            )?;
+            arr.reversed_axes().iter().copied().collect()
+        };
+        write_flat_dataset(&prof_grp, "CO", &co_data, n_nodes)?;
     }
 
     Ok(())
@@ -1587,152 +1822,307 @@ fn read_field_values(prof: &Group, n_components: usize) -> Option<nd::ArrayD<f64
 ///
 /// `selected_steps` is an optional set of zero-based step indices in the
 /// file's step order. `None` reads every step.
+/// Whether a MED field group stores its values on nodes.
+pub(crate) fn field_has_node_support(field_grp: &Group) -> bool {
+    field_grp
+        .member_names()
+        .unwrap_or_default()
+        .into_iter()
+        .any(|step_name| {
+            field_grp
+                .group(&step_name)
+                .ok()
+                .and_then(|step| step.group("NOE").ok())
+                .is_some()
+        })
+}
+
+/// Reads a node-supported MED field into the mesh's sidecar node support.
+fn read_node_field(
+    field_grp: &Group,
+    field_name: &str,
+    mesh_name: &str,
+    mesh: &mut UMesh,
+    n_co: usize,
+    field_steps: Option<&BTreeMap<String, BTreeSet<usize>>>,
+) -> Result<(), MefikitIOError> {
+    let mut steps: Vec<(usize, i64, i64, f64, Group)> = Vec::new();
+    for (index, step_name) in field_grp
+        .member_names()
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+    {
+        let Ok(step_grp) = field_grp.group(&step_name) else {
+            continue;
+        };
+        let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(index as i64);
+        let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(index as i64);
+        let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
+        steps.push((index, iteration, order, time, step_grp));
+    }
+    steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
+    let steps: Vec<(usize, i64, i64, f64, Group)> = steps
+        .into_iter()
+        .enumerate()
+        .map(|(file_index, (_, iteration, order, time, group))| {
+            (file_index, iteration, order, time, group)
+        })
+        .collect();
+    let total_steps = steps.len();
+    if total_steps == 0 {
+        return Ok(());
+    }
+    let chosen: BTreeSet<usize> = match field_steps.and_then(|fields| fields.get(field_name)) {
+        Some(set) => set
+            .iter()
+            .copied()
+            .filter(|index| *index < total_steps)
+            .collect(),
+        None => (0..total_steps).collect(),
+    };
+    if chosen.is_empty() {
+        return Ok(());
+    }
+
+    let n_nodes = mesh.coords().nrows();
+    for (file_index, iteration, _order, time, step_grp) in steps {
+        if !chosen.contains(&file_index) {
+            continue;
+        }
+        let Ok(noe_grp) = step_grp.group("NOE") else {
+            continue;
+        };
+        let Ok(prof) = noe_grp.group(MED_NO_PROFILE) else {
+            eprintln!(
+                "warning: skipping node field {field_name:?} on mesh {mesh_name:?}: profiles \
+                 and partial node supports are not supported"
+            );
+            continue;
+        };
+        let Some(values) = read_field_values(&prof, n_co) else {
+            continue;
+        };
+        if values.ndim() == 0 || values.shape()[0] != n_nodes {
+            eprintln!(
+                "warning: skipping node field {field_name:?} on mesh {mesh_name:?}: it has {} \
+                 values for {n_nodes} nodes",
+                values.shape().first().copied().unwrap_or(0)
+            );
+            continue;
+        }
+
+        // Node fields live on used nodes only; subset MED's full-node array.
+        let used = mesh.used_nodes();
+        let values = if values.ndim() == 1 {
+            let mut v = nd::Array1::zeros(used.len());
+            for (i, &node) in used.iter().enumerate() {
+                if node < values.shape()[0] {
+                    v[i] = values[[node]];
+                }
+            }
+            v.into_dyn()
+        } else {
+            let mut shape = vec![used.len()];
+            shape.extend_from_slice(&values.shape()[1..]);
+            let mut v = nd::ArrayD::zeros(nd::IxDyn(&shape));
+            for (i, &node) in used.iter().enumerate() {
+                if node < values.shape()[0] {
+                    v.index_axis_mut(nd::Axis(0), i)
+                        .assign(&values.index_axis(nd::Axis(0), node));
+                }
+            }
+            v
+        };
+
+        let step_number = if iteration >= 0 {
+            iteration as u64
+        } else {
+            file_index as u64
+        };
+        let field_key = if total_steps == 1 {
+            field_name.to_owned()
+        } else {
+            FieldKey::new(field_name, step_number, time).name()
+        };
+        mesh.set_node_field(&field_key, values.into_shared())
+            .map_err(MefikitIOError::InvalidMesh)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn read_fields_named(
     file: &File,
     mesh_name: &str,
     mesh: &mut UMesh,
     field_steps: Option<&BTreeMap<String, BTreeSet<usize>>>,
 ) -> Result<(), MefikitIOError> {
-    let cha = match file.group("CHA") {
-        Ok(g) => g,
-        Err(_) => return Ok(()),
-    };
+    let roots: Vec<Group> = ["CHA", "DDA"]
+        .iter()
+        .filter_map(|name| file.group(name).ok())
+        .collect();
 
-    for field_name in cha.member_names().unwrap_or_default() {
-        if let Some(fields) = field_steps
-            && !fields.contains_key(&field_name)
-        {
-            continue;
-        }
-        let field_grp = match cha.group(&field_name) {
-            Ok(g) => g,
-            Err(_) => continue,
-        };
-
-        let field_mesh = read_group_attr(&field_grp, "MAI").unwrap_or_default();
-        let field_mesh = field_mesh.trim();
-        if !field_mesh.is_empty() && field_mesh != mesh_name {
-            continue;
-        }
-
-        let n_co = read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
-
-        let mut steps: Vec<(usize, i64, i64, f64, Group)> = Vec::new();
-        for (index, step_name) in field_grp
-            .member_names()
-            .unwrap_or_default()
-            .into_iter()
-            .enumerate()
-        {
-            let Ok(step_grp) = field_grp.group(&step_name) else {
+    for cha in roots {
+        for field_name in cha.member_names().unwrap_or_default() {
+            if let Some(fields) = field_steps
+                && !fields.contains_key(&field_name)
+            {
                 continue;
+            }
+            let field_grp = match cha.group(&field_name) {
+                Ok(g) => g,
+                Err(_) => continue,
             };
-            let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(index as i64);
-            let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(index as i64);
-            let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
-            steps.push((index, iteration, order, time, step_grp));
-        }
-        steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
-        let steps: Vec<FieldStep> = steps
-            .into_iter()
-            .enumerate()
-            .map(
-                |(file_index, (_, iteration, _order, time, group))| FieldStep {
-                    file_index,
-                    iteration,
-                    time,
-                    group,
-                },
-            )
-            .collect();
 
-        let total_steps = steps.len();
-        if total_steps == 0 {
-            continue;
-        }
-        let chosen: BTreeSet<usize> = match field_steps.and_then(|fields| fields.get(&field_name)) {
-            Some(set) => set
-                .iter()
-                .copied()
-                .filter(|index| *index < total_steps)
-                .collect(),
-            None => (0..total_steps).collect(),
-        };
-        if chosen.is_empty() {
-            continue;
-        }
-        let steps: Vec<FieldStep> = steps
-            .into_iter()
-            .filter(|step| chosen.contains(&step.file_index))
-            .collect();
+            let field_mesh = read_group_attr(&field_grp, "MAI").unwrap_or_default();
+            let field_mesh = field_mesh.trim();
+            if !field_mesh.is_empty() && field_mesh != mesh_name {
+                continue;
+            }
 
-        let mut expected_types: Option<BTreeSet<ElementType>> = None;
-        let mut has_non_cell = false;
-        let mut skip_reason = None;
-        for step in &steps {
-            match field_step_support(&step.group, mesh) {
-                Ok(support) => {
-                    if let Some(expected) = &expected_types {
-                        if expected != &support.types {
-                            skip_reason =
-                                Some("cell support changes between selected steps".to_string());
-                            break;
-                        }
+            let n_co = read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
+
+            let mut node_steps = 0usize;
+            let mut cell_steps = 0usize;
+            for step_name in field_grp.member_names().unwrap_or_default() {
+                if let Ok(step_grp) = field_grp.group(&step_name) {
+                    if step_grp.group("NOE").is_ok() {
+                        node_steps += 1;
                     } else {
-                        expected_types = Some(support.types);
+                        cell_steps += 1;
                     }
-                    has_non_cell |= support.has_non_cell;
-                }
-                Err(reason) => {
-                    skip_reason = Some(reason);
-                    break;
                 }
             }
-        }
-        if let Some(reason) = skip_reason {
-            eprintln!("warning: skipping field {field_name:?} on mesh {mesh_name:?}: {reason}");
-            continue;
-        }
-        if has_non_cell {
-            eprintln!(
-                "warning: loading only cell values of MED field {field_name:?} on mesh \
-                 {mesh_name:?}; non-cell supports are not supported"
-            );
-        }
+            if node_steps > 0 && cell_steps > 0 {
+                return Err(MefikitIOError::InvalidMesh(format!(
+                    "field {field_name:?} on mesh {mesh_name:?} mixes node and cell steps, \
+                     which is not supported"
+                )));
+            }
 
-        for step in steps {
-            let step_number = if step.iteration >= 0 {
-                step.iteration as u64
-            } else {
-                step.file_index as u64
-            };
-            let field_key = if total_steps == 1 {
-                field_name.clone()
-            } else {
-                FieldKey::new(field_name.clone(), step_number, step.time).name()
-            };
+            if node_steps > 0 {
+                read_node_field(&field_grp, &field_name, mesh_name, mesh, n_co, field_steps)?;
+                continue;
+            }
 
-            for member in step.group.member_names().unwrap_or_default() {
-                let Some(med_type) = member.strip_prefix("MAI.") else {
+            let mut steps: Vec<(usize, i64, i64, f64, Group)> = Vec::new();
+            for (index, step_name) in field_grp
+                .member_names()
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+            {
+                let Ok(step_grp) = field_grp.group(&step_name) else {
                     continue;
                 };
-                let Some(et) = med_name_to_element_type(med_type) else {
-                    eprintln!(
-                        "warning: skipping field {field_name:?} on unsupported MED element type {med_type:?}"
-                    );
-                    continue;
+                let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(index as i64);
+                let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(index as i64);
+                let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
+                steps.push((index, iteration, order, time, step_grp));
+            }
+            steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
+            let steps: Vec<FieldStep> = steps
+                .into_iter()
+                .enumerate()
+                .map(
+                    |(file_index, (_, iteration, _order, time, group))| FieldStep {
+                        file_index,
+                        iteration,
+                        time,
+                        group,
+                    },
+                )
+                .collect();
+
+            let total_steps = steps.len();
+            if total_steps == 0 {
+                continue;
+            }
+            let chosen: BTreeSet<usize> =
+                match field_steps.and_then(|fields| fields.get(&field_name)) {
+                    Some(set) => set
+                        .iter()
+                        .copied()
+                        .filter(|index| *index < total_steps)
+                        .collect(),
+                    None => (0..total_steps).collect(),
                 };
-                let Ok(mai_grp) = step.group.group(&member) else {
-                    continue;
+            if chosen.is_empty() {
+                continue;
+            }
+            let steps: Vec<FieldStep> = steps
+                .into_iter()
+                .filter(|step| chosen.contains(&step.file_index))
+                .collect();
+
+            let mut expected_types: Option<BTreeSet<ElementType>> = None;
+            let mut has_non_cell = false;
+            let mut skip_reason = None;
+            for step in &steps {
+                match field_step_support(&step.group, mesh) {
+                    Ok(support) => {
+                        if let Some(expected) = &expected_types {
+                            if expected != &support.types {
+                                skip_reason =
+                                    Some("cell support changes between selected steps".to_string());
+                                break;
+                            }
+                        } else {
+                            expected_types = Some(support.types);
+                        }
+                        has_non_cell |= support.has_non_cell;
+                    }
+                    Err(reason) => {
+                        skip_reason = Some(reason);
+                        break;
+                    }
+                }
+            }
+            if let Some(reason) = skip_reason {
+                eprintln!("warning: skipping field {field_name:?} on mesh {mesh_name:?}: {reason}");
+                continue;
+            }
+            if has_non_cell {
+                eprintln!(
+                    "warning: loading only cell values of MED field {field_name:?} on mesh \
+                     {mesh_name:?}; non-cell supports are not supported"
+                );
+            }
+
+            for step in steps {
+                let step_number = if step.iteration >= 0 {
+                    step.iteration as u64
+                } else {
+                    step.file_index as u64
                 };
-                let Ok(prof) = mai_grp.group(MED_NO_PROFILE) else {
-                    continue;
+                let field_key = if total_steps == 1 {
+                    field_name.clone()
+                } else {
+                    FieldKey::new(field_name.clone(), step_number, step.time).name()
                 };
-                let Some(arr) = read_field_values(&prof, n_co) else {
-                    continue;
-                };
-                if let Some(block) = mesh.element_blocks.get_mut(&et) {
-                    block.fields.insert(field_key.clone(), arr.into_shared());
+
+                for member in step.group.member_names().unwrap_or_default() {
+                    let Some(med_type) = member.strip_prefix("MAI.") else {
+                        continue;
+                    };
+                    let Some(et) = med_name_to_element_type(med_type) else {
+                        eprintln!(
+                            "warning: skipping field {field_name:?} on unsupported MED element type {med_type:?}"
+                        );
+                        continue;
+                    };
+                    let Ok(mai_grp) = step.group.group(&member) else {
+                        continue;
+                    };
+                    let Ok(prof) = mai_grp.group(MED_NO_PROFILE) else {
+                        continue;
+                    };
+                    let Some(arr) = read_field_values(&prof, n_co) else {
+                        continue;
+                    };
+                    if let Some(block) = mesh.element_blocks.get_mut(&et) {
+                        block.fields.insert(field_key.clone(), arr.into_shared());
+                    }
                 }
             }
         }
@@ -2199,6 +2589,146 @@ mod tests {
             let v2 = f2.0.get(et).unwrap();
             assert_eq!(v1, v2, "velocity differs for {et:?}");
         }
+    }
+
+    #[test]
+    fn test_roundtrip_node_field() {
+        let path = PathBuf::from("test_roundtrip_node_field.med");
+        let mut mesh = me::make_mesh_2d_quad();
+        let n_nodes = mesh.coords().nrows();
+        mesh.set_node_field(
+            "temperature",
+            Array1::from_vec((0..n_nodes).map(|i| i as f64 + 0.5).collect())
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+        let mut velocity = Array2::zeros((n_nodes, 2));
+        for i in 0..n_nodes {
+            velocity[[i, 0]] = i as f64;
+            velocity[[i, 1]] = i as f64 * 2.0;
+        }
+        mesh.set_node_field("velocity", velocity.into_dyn().into_shared())
+            .unwrap();
+
+        write(&path, &mesh.view()).unwrap();
+        let mesh2 = read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(
+            mesh2.node_block_ids().unwrap().to_vec(),
+            (0..n_nodes).collect::<Vec<_>>()
+        );
+        // Node fields must not be written as a PO1 cell block.
+        assert!(mesh2.block(ElementType::VERTEX).is_none());
+        assert_eq!(
+            mesh2.node_field("temperature").unwrap().values,
+            Array1::from_vec((0..n_nodes).map(|i| i as f64 + 0.5).collect())
+                .into_dyn()
+                .view()
+        );
+        assert_eq!(
+            mesh2.node_field("velocity").unwrap().values,
+            mesh.node_field("velocity").unwrap().values
+        );
+        mesh2.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn test_node_field_step_selection_uses_sorted_order() {
+        let path = PathBuf::from("test_node_field_step_selection.med");
+        let mut mesh = me::make_mesh_2d_quad();
+        let n_nodes = mesh.coords().nrows();
+        mesh.set_node_field(
+            "T_step_1_time_0",
+            Array1::from_elem(n_nodes, 1.0).into_dyn().into_shared(),
+        )
+        .unwrap();
+        mesh.set_node_field(
+            "T_step_2_time_1",
+            Array1::from_elem(n_nodes, 2.0).into_dyn().into_shared(),
+        )
+        .unwrap();
+        write(&path, &mesh.view()).unwrap();
+
+        // Swap the logical step order without changing the HDF5 member order.
+        // `inspect` now sorts the second member first.
+        {
+            let file = hdf5_metno::File::open_rw(&path).unwrap();
+            let field = file.group("CHA").unwrap().group("T").unwrap();
+            let names = field.member_names().unwrap();
+            let first = field.group(&names[0]).unwrap();
+            first.attr("NDT").unwrap().write_scalar(&2i64).unwrap();
+            first.attr("NOR").unwrap().write_scalar(&2i64).unwrap();
+            let second = field.group(&names[1]).unwrap();
+            second.attr("NDT").unwrap().write_scalar(&1i64).unwrap();
+            second.attr("NOR").unwrap().write_scalar(&1i64).unwrap();
+        }
+
+        let file = hdf5_metno::File::open(&path).unwrap();
+        let field = file.group("CHA").unwrap().group("T").unwrap();
+        let mut selected = BTreeMap::new();
+        selected.insert("T".to_string(), BTreeSet::from([0]));
+        let mut mesh0 = me::make_mesh_2d_quad();
+        read_node_field(&field, "T", "mesh", &mut mesh0, 1, Some(&selected)).unwrap();
+        let values0 = mesh0.node_field("T_step_1_time_1").unwrap();
+        assert_eq!(
+            values0.values,
+            Array1::from_elem(n_nodes, 2.0).into_dyn().view()
+        );
+
+        let mut selected = BTreeMap::new();
+        selected.insert("T".to_string(), BTreeSet::from([1]));
+        let mut mesh1 = me::make_mesh_2d_quad();
+        read_node_field(&field, "T", "mesh", &mut mesh1, 1, Some(&selected)).unwrap();
+        let values1 = mesh1.node_field("T_step_2_time_0").unwrap();
+        assert_eq!(
+            values1.values,
+            Array1::from_elem(n_nodes, 1.0).into_dyn().view()
+        );
+
+        drop(file);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn test_roundtrip_node_field_with_unused_coords() {
+        let path = PathBuf::from("test_roundtrip_node_field_unused_coords.med");
+        let coords = nd::arr2(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [10.0, 10.0],
+            [20.0, 20.0],
+        ]);
+        let mut mesh = UMesh::new(coords.into_shared());
+        mesh.add_regular_block(
+            ElementType::TRI3,
+            nd::arr2(&[[0, 1, 2]]).into_shared(),
+            None,
+        );
+        mesh.set_node_field(
+            "temperature",
+            Array1::from_vec(vec![1.5, 2.5, 3.5])
+                .into_dyn()
+                .into_shared(),
+        )
+        .unwrap();
+        assert_eq!(mesh.node_block_ids().unwrap().to_vec(), vec![0, 1, 2]);
+
+        write(&path, &mesh.view()).unwrap();
+        let mesh2 = read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        // Unused coordinates are serialised (with a NaN fill) rather than
+        // silently compacted away.
+        assert_eq!(mesh2.coords().nrows(), 5);
+        assert_eq!(mesh2.node_block_ids().unwrap().to_vec(), vec![0, 1, 2]);
+        assert_eq!(
+            mesh2.node_field("temperature").unwrap().values,
+            Array1::from_vec(vec![1.5, 2.5, 3.5]).into_dyn().view()
+        );
+        mesh2.validate_structure().unwrap();
     }
 
     #[test]

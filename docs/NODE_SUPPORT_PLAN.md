@@ -1,4 +1,4 @@
-# `field_nodes` sidecar — design and implementation plan
+# `node_block` sidecar — design and implementation plan
 
 ## Status
 
@@ -6,7 +6,7 @@ Design proposal, not implemented. This document is the reference for a later
 implementation. It does not change the current `VERTEX` semantics.
 
 This plan supersedes the earlier `ElementType::NODE_SUPPORT` proposal. The
-primary design is now a sidecar `field_nodes` block at the `UMesh` level. The
+primary design is now a sidecar `node_block` block at the `UMesh` level. The
 `NODE_SUPPORT` element-type alternative is kept in §13 for comparison and
 possible future evolution.
 
@@ -45,7 +45,7 @@ outside `element_blocks`:
 UMesh
 ├── coords
 ├── element_blocks          # geometric D3/D2/D1 elements
-└── field_nodes             # optional VERTEX block, one cell per field node
+└── node_block             # optional VERTEX block, one cell per field node
     └── fields              # normal ElementBlock/FieldBase fields
 ```
 
@@ -54,7 +54,7 @@ is deliberately excluded from geometric element iteration and MED cell output.
 
 ## 2. Decision summary
 
-Add an optional `field_nodes: Option<ElementBlock>` to `UMeshBase` and
+Add an optional `node_block: Option<ElementBlock>` to `UMeshBase` and
 `UMeshView`.
 
 - It is a `VERTEX` block with one cell per node.
@@ -77,10 +77,10 @@ reuses element/field machinery while keeping node support out of geometry.
 - **No new `ElementType` variant.** No exhaustive-match audit for
   `ElementType`, no FFI/Python enum change, no MED geometry code.
 - **No field-coverage exception.** Generic geometric fields remain unchanged;
-  `field_nodes` fields are accessed through a separate API.
+  `node_block` fields are accessed through a separate API.
 - **No collision with real `VERTEX` elements.** A mesh can have both geometric
   vertices and node support.
-- **Geometry tools are safe by construction.** Since `field_nodes` is not in
+- **Geometry tools are safe by construction.** Since `node_block` is not in
   `element_blocks`, `elements()`, `descend`, `boundaries`, transfers and
   conformance do not see it unless explicitly requested.
 - **MED writing is simpler.** The mesh writer naturally cannot emit the
@@ -92,7 +92,7 @@ reuses element/field machinery while keeping node support out of geometry.
 ### Costs
 
 - Every `UMesh` constructor, view, clone, serialization path and mesh
-  transformation must explicitly carry `field_nodes`. This is the main
+  transformation must explicitly carry `node_block`. This is the main
   robustness risk.
 - Node fields are not visible to generic `fields()`, selectors or transfers;
   a dedicated `NodeField` API is required.
@@ -107,13 +107,13 @@ reuses element/field machinery while keeping node support out of geometry.
 | `ElementType::NODE_SUPPORT` in `element_blocks` | More integrated, but requires enum plumbing, field-coverage exception, geometry filtering and MED cell special cases. Kept as a future option. |
 | Separate `node_fields` map | Pure I/O sidecar; duplicates field/group/selector APIs and needs a node mask. Not preferred. |
 | `supports: BTreeMap<Support, ElementBlock>` | Most extensible; overkill for the first CHAMPPOINT implementation. A possible later refactor. |
-| `field_nodes: Option<ElementBlock>` sidecar | **Recommended first implementation.** |
+| `node_block: Option<ElementBlock>` sidecar | **Recommended first implementation.** |
 
 ## 4. Data model
 
 ### 4.1 Type
 
-`field_nodes` is an `ElementBlockBase<C, F, G>` whose `cell_type` is
+`node_block` is an `ElementBlockBase<C, F, G>` whose `cell_type` is
 `ElementType::VERTEX`.
 
 - Regular connectivity, one node per cell.
@@ -126,67 +126,53 @@ reuses element/field machinery while keeping node support out of geometry.
 pub struct UMeshBase<N, C, F, G> {
     coords: ArrayBase<N, Ix2>,
     element_blocks: BTreeMap<ElementType, ElementBlockBase<C, F, G>>,
-    field_nodes: Option<ElementBlockBase<C, F, G>>,
+    node_block: Option<ElementBlockBase<C, F, G>>,
 }
 ```
 
 ### 4.2 Invariants
 
-At most one `field_nodes` block exists.
+At most one `node_block` block exists.
 
 If present:
 
 - connectivity is regular, one node per cell;
 - node ids are unique;
 - node ids are sorted ascending, for deterministic field order;
+- node ids equal `UMesh::used_nodes()` exactly;
 - every node id is a valid coordinate row;
 - there are no `usize::MAX` or negative sentinels;
-- field arrays have length `n_field_nodes` (or
-  `n_field_nodes × n_components`).
+- field arrays have length `n_node_block` (or
+  `n_node_block × n_components`).
 
 ### 4.3 Coverage
 
-Let `G` be the set of geometric element blocks (`element_blocks` only).
-Let `d_max` be the maximum topological dimension in `G`, and let
+Let `G` be the set of geometric element blocks (`element_blocks` only) and
 
 ```text
-R = union of node ids referenced by all blocks of dimension d_max
+R = union of node ids referenced by every block in G
 ```
 
-`R` is the set of nodes of the highest-dimensional geometric elements.
-
-The construction invariant is:
+i.e. `UMesh::used_nodes()`. The construction invariant is:
 
 ```text
-R ⊆ S
+S = R
 ```
 
-where `S` is the set of `field_nodes` ids.
+where `S` is the set of `node_block` ids. The support is therefore purely
+derived: topology changes filter it to the surviving used nodes, and removing
+the last node field removes the support.
 
-Extra support nodes are allowed: they can represent nodes that carry values but
-are not referenced by top-dimensional cells.
-
-For **MED `ON_NODES` output**, a stronger invariant is required:
-
-```text
-S = set of all nodes of the mesh being written
-```
-
-If `S` does not cover all written mesh nodes, the writer must either:
-
-- call/require `remove_unused_coords()` and compact the mesh; or
-- refuse to write the node field with a clear error.
-
+For **MED `ON_NODES` output**, the writer scatters support-order values onto the
+full coordinate table, filling coordinates that are not in the support with
+`NaN`. It does not compact the mesh and does not require an identity support.
 Profiles/partial node supports are not in scope for the first implementation.
 
 ### 4.4 Empty mesh / no geometric elements
 
-If `G` is empty:
-
-- `field_nodes` may still exist for a point cloud or a pure node-field mesh;
-- the coverage rule is vacuous;
-- `topological_dimension()` remains defined by geometric blocks only and may
-  be `None`.
+If `G` is empty, `used_nodes()` is empty, so a valid node support is empty. A
+point cloud that needs node fields must carry `VERTEX` elements (or another
+geometric block) for its nodes to count as used.
 
 ## 5. Field model
 
@@ -195,7 +181,7 @@ Generic geometric fields and node fields are separate:
 - `UMesh::field`, `UMesh::fields`, `UMesh::field_names`, `set_field`,
   `remove_field` operate on `element_blocks` only.
 - `UMesh::node_field`, `node_field_names`, `set_node_field`,
-  `remove_node_field` operate on `field_nodes` only.
+  `remove_node_field` operate on `node_block` only.
 
 This preserves the existing field-coverage rule unchanged and avoids the
 ambiguity of a D0 field type that is both geometric and nodal.
@@ -204,13 +190,13 @@ Suggested API:
 
 ```rust
 impl UMesh {
-    pub fn field_nodes(&self) -> Option<&ElementBlock>;
-    pub fn field_nodes_mut(&mut self) -> Option<&mut ElementBlock>;
-    pub fn field_node_ids(&self) -> Option<&[usize]>;
+    pub fn node_block(&self) -> Option<&ElementBlock>;
+    pub fn node_block_mut(&mut self) -> Option<&mut ElementBlock>;
+    pub fn node_block_ids(&self) -> Option<&[usize]>;
 
-    pub fn set_field_nodes(&mut self, ids: Vec<usize>) -> Result<(), MeshError>;
-    pub fn remove_field_nodes(&mut self);
-    pub fn validate_field_nodes(&self) -> Result<(), MeshError>;
+    pub fn set_node_block(&mut self, ids: Vec<usize>) -> Result<(), MeshError>;
+    pub fn remove_node_block(&mut self);
+    pub fn validate_node_block(&self) -> Result<(), MeshError>;
 
     pub fn node_field_names(&self) -> Vec<String>;
     pub fn node_field(&self, name: &str) -> Option<NodeFieldView<'_>>;
@@ -228,7 +214,7 @@ impl UMesh {
 ```rust
 pub struct NodeFieldView<'a> {
     pub ids: &'a [usize],
-    pub values: ArrayViewD<'a, f64>, // (n_field_nodes, n_components)
+    pub values: ArrayViewD<'a, f64>, // (n_node_block, n_components)
 }
 ```
 
@@ -248,19 +234,17 @@ order.
 
 ### Field-node creation policy
 
-- `set_node_field` requires `field_nodes` to exist; it should not silently
-  create identity support over all coordinates, because that may not satisfy
-  the coverage rule.
-- `set_field_nodes(ids)` creates or replaces the block and clears existing node
-  fields, or rejects replacement when fields are present; document the choice.
-  Recommended: clear with a warning, or provide `replace_field_nodes` with
-  explicit semantics.
-- A mesh with no node fields may have no `field_nodes` block at all.
+- `set_node_field` creates the support from `used_nodes()` when it is absent,
+  and validates the value axis against the used-node count.
+- `set_node_block(block)` takes an already-built block and requires sorted,
+  unique ids equal to the used nodes; internal tools derive such blocks, and
+  `validate_structure` checks the invariant.
+- A mesh with no node fields has no `node_block` block.
 
 ## 6. UMesh propagation
 
 Every operation that constructs or transforms a `UMesh` must explicitly decide
-what happens to `field_nodes`.
+what happens to `node_block`.
 
 ### 6.1 Must carry it
 
@@ -269,20 +253,21 @@ what happens to `field_nodes`.
 - `clone`, `to_owned`, `to_shared`, `with_coords` and similar conversions.
 - serde serialization/deserialization: optional field with
   `#[serde(default, skip_serializing_if = "Option::is_none")]`.
-- `remove_unused_coords`: include `field_nodes` ids in the used-node set, remap
-  connectivity, keep field values in support order.
-- `merge_nodes`: merge/deduplicate support entries and define the field-value
-  policy. Recommended initial policy: reject when node fields are present;
-  otherwise deduplicate ids.
-- `select` / `to_mesh`: carry the support, subset it to the selected node set,
-  or drop it with a warning.
+- `remove_unused_coords`: remap support ids with the coordinates; field values
+  stay in support order.
+- `merge_nodes`: keep support when no nodes are actually merged; drop it when
+  node ids are remapped and the original values cannot be assigned unambiguously.
+- `select` / `to_mesh`: carry the support and subset it to the selected used
+  nodes.
 - affine transforms and `snap`: coordinates only; support unchanged.
+- Public topology mutators: keep support when all resulting used nodes are
+  already in the support; drop it when new used nodes have no values.
 
 ### 6.2 Must drop or reject
 
 - `split`, `refine`, `crack`, `overlay`, `stitch`, `conformize` and other
   topology-changing operations invalidate the field-node set.
-  Recommended initial policy: drop `field_nodes` with a warning, or reject when
+  Recommended initial policy: drop `node_block` with a warning, or reject when
   node fields are present. A later version can regenerate/interpolate.
 - `polyze`/`unpolyze`: preserve support; the top-element node set is unchanged.
 
@@ -299,34 +284,35 @@ what happens to `field_nodes`.
 Add a single internal helper used by all UMesh transformations, e.g.:
 
 ```rust
-fn copy_field_nodes_from(&mut self, other: &UMesh, remap: impl Fn(usize) -> usize);
+fn copy_node_block_from(&mut self, other: &UMesh, remap: impl Fn(usize) -> usize);
 ```
 
 This reduces the risk of silently dropping node fields in one operation.
 
 ## 7. Mesh operations
 
-| Operation | `field_nodes` behaviour |
+| Operation | `node_block` behaviour |
 |---|---|
 | `snap`, affine transforms | Coordinates move; support ids and values unchanged. |
-| `remove_unused_coords` | Support nodes count as used; connectivity is remapped; support order and field values stay unchanged. Unused coordinates are removed. |
-| `merge_nodes` | Must deduplicate support entries. Initial policy: reject when node fields are present, otherwise merge ids. |
-| `select` / `to_mesh` | Include only when explicitly selected; subset ids/fields or drop with warning. |
-| `split`, `refine`, `crack` | Topology changes; drop support with warning or reject if node fields exist. |
+| `remove_unused_coords` | Support ids are remapped with connectivity; support order and field values stay unchanged. Unused coordinates are removed. |
+| `merge_nodes` | Keep support when no nodes are merged; drop it when node ids are remapped. |
+| `select` / `to_mesh` | Carry the support and subset it to the surviving used nodes. |
+| `split`, `refine`, `crack` | Topology changes; drop support or reject if node fields exist. |
 | `overlay`, `stitch`, `conformize` | Same as topology-changing operations. |
 | `polyze` / `unpolyze` | Preserve support; top-element nodes are unchanged. |
+| `add_regular_block`, `add_poly_block`, `add_element`, `replace`, `update` | Keep support when every resulting used node is already supported; otherwise drop it. |
 | `descend`, `boundaries` | Ignore. |
 | `is_conform` | Ignore. |
-| Generic transfers | Ignore `field_nodes`; a dedicated cell-to-node helper may target it. |
-| Groups | Node groups live on `field_nodes`; expose separately from geometric groups. |
-| Serialization | Optional `field_nodes` block; fields stored normally. |
+| Generic transfers | Ignore `node_block`; a dedicated cell-to-node helper may target it. |
+| Groups | Node groups live on `node_block`; expose separately from geometric groups. |
+| Serialization | Optional `node_block` block; fields stored normally. |
 
 ### Transfers and links
 
 Cell-to-node sampling can be implemented explicitly:
 
 - build a temporary view with the top-dimensional cells as source;
-- use the `field_nodes` block as target;
+- use the `node_block` block as target;
 - evaluate at node coordinates or cell locations;
 - write the result with `set_node_field`.
 
@@ -344,9 +330,9 @@ provide only cell-to-node sampling.
 
 ### Reading
 
-- `read_mesh_base` must not create `field_nodes` for geometry-only reads.
+- `read_mesh_base` must not create `node_block` for geometry-only reads.
 - `read_fields_named` must detect MED node fields (`ON_NODES` support), create
-  a `field_nodes` block if needed, and store values through `set_node_field`.
+  a `node_block` block if needed, and store values through `set_node_field`.
 - The support ids should be the MED mesh node ids used by the field, normally
   `0..n_nodes` (or profile ids; profiles are unsupported initially).
 - `inspect`/`MedFieldInfo` should report node fields as node/D0 support rather
@@ -356,16 +342,14 @@ provide only cell-to-node sampling.
 
 ### Writing
 
-- `write_mesh_named` does not see `field_nodes`, so it cannot write it as
+- `write_mesh_named` does not see `node_block`, so it cannot write it as
   `MAI.PO1`.
 - `write_fields_named` must branch for node fields:
   - write as `ON_NODES`/`DDA` with the mesh node support;
   - preserve field name, component count and time-step logic;
   - do not use `MAI.PO1`/`ON_CELLS`.
-- Before writing, enforce the MED coverage invariant:
-  - if support does not cover all mesh nodes, either call
-    `remove_unused_coords` or error with a clear message;
-  - do not write a field whose values cannot be mapped to the mesh node table.
+- Before writing, scatter support-order values onto the full coordinate table
+  (unused coordinates get `NaN`); do not compact the mesh implicitly.
 - Field values are scattered from support order to coordinate order when the
   support is not identity.
 
@@ -375,22 +359,22 @@ provide only cell-to-node sampling.
   point data if the format supports it.
 - CGNS: skip the support block; node fields should map to vertex/flow-solution
   data; may be deferred.
-- JSON/YAML: serialize `field_nodes` and node fields; use an optional key for
+- JSON/YAML: serialize `node_block` and node fields; use an optional key for
   backward compatibility.
 - Transfer serialization: source/target block ordering must ignore or
-  explicitly support `field_nodes`; document the choice.
+  explicitly support `node_block`; document the choice.
 
 ## 9. FFI, Python and serialization
 
 - No new `ElementType` is needed.
-- Add `field_nodes`/`field_node_ids` and `node_field`/`set_node_field` methods
+- Add `node_block`/`node_block_ids` and `node_field`/`set_node_field` methods
   to the C++ and Python APIs.
 - Keep `element_types()`, `blocks()`, `elements()` and `num_elements()`
   unchanged.
 - Expose `NodeFieldView` as ids + values so foreign mesh adapters can map to
   their own node ordering.
 - Add stubs, docstrings and tests.
-- `field_nodes` is an optional serialized block; old JSON/YAML files remain
+- `node_block` is an optional serialized block; old JSON/YAML files remain
   readable.
 
 ## 10. TRUST-facing expectations
@@ -398,7 +382,7 @@ provide only cell-to-node sampling.
 This section is context for downstream integration; it is not part of the
 mefikit implementation itself.
 
-- `Mefikit::domaine_to_umesh()` should create `field_nodes` with identity
+- `Mefikit::domaine_to_umesh()` should create `node_block` with identity
   connectivity over the domain nodes when a SOM field is exported.
 - `Mefikit::set_node_field()` should accept a `DoubleTab` of node values.
 - `Mefikit::umesh_to_domaine()` should map node fields to
@@ -412,19 +396,19 @@ mefikit implementation itself.
 
 Add tests for:
 
-1. `field_nodes` block shape:
+1. `node_block` block shape:
    - VERTEX, one node per cell;
    - unique sorted ids;
    - invalid ids rejected.
 2. Coverage:
-   - covers all top-dimensional nodes: valid;
-   - misses a top node: invalid;
-   - extra support nodes: valid;
+   - support equals all used nodes: valid;
+   - missing any used node: invalid;
+   - extra support node: invalid;
    - empty mesh/empty support.
 3. Fields:
    - set/get node field, component shapes, ids/values mapping;
    - generic geometric fields are unaffected;
-   - `VERTEX` and `field_nodes` coexist.
+   - `VERTEX` and `node_block` coexist.
 4. Propagation:
    - `view`, clone, serde round trip;
    - `remove_unused_coords` with extra coordinates and subset support;
@@ -440,7 +424,7 @@ Add tests for:
    - JSON/YAML round trip;
    - VTK point data if implemented.
 7. FFI/Python:
-   - `field_nodes`/`node_field` APIs;
+   - `node_block`/`node_field` APIs;
    - no accidental change to `element_types()`/`set_field`.
 8. Regression:
    - existing `VERTEX` fields and MED `PO1` round trips still work.
@@ -449,15 +433,15 @@ Add tests for:
 
 ### Phase 0 — Structural audit
 
-- Add `field_nodes` to `UMeshBase`/`UMeshView` and all constructors/views.
+- Add `node_block` to `UMeshBase`/`UMeshView` and all constructors/views.
 - Add serde defaults.
 - Add propagation tests; compile errors will reveal missed constructors.
-- Decide `set_field_nodes` replacement semantics.
+- Decide `set_node_block` replacement semantics.
 
 ### Phase 1 — Support and fields
 
-- Add `field_nodes`, `field_node_ids`, `set_field_nodes`,
-  `validate_field_nodes`.
+- Add `node_block`, `node_block_ids`, `set_node_block`,
+  `validate_node_block`.
 - Add `NodeFieldView`, `node_field`, `set_node_field`, `remove_node_field`.
 - Enforce coverage and shape invariants.
 
@@ -469,8 +453,8 @@ Add tests for:
 
 ### Phase 3 — MED I/O
 
-- Reader: `ON_NODES` → `field_nodes` + node field.
-- Writer: `field_nodes` → `ON_NODES`, never `MAI.PO1`.
+- Reader: `ON_NODES` → `node_block` + node field.
+- Writer: `node_block` → `ON_NODES`, never `MAI.PO1`.
 - Coverage/scatter/error handling.
 - Round-trip tests against MEDCoupling.
 
@@ -500,7 +484,7 @@ iteration and could be a D0 transfer target. It requires:
 - resolution of the real `VERTEX`/`NODE_SUPPORT` coexistence issue.
 
 It is a valid later step if node fields become first-class geometric supports,
-but it is more invasive than `field_nodes`.
+but it is more invasive than `node_block`.
 
 ### `supports: BTreeMap<Support, ElementBlock>`
 
@@ -517,23 +501,23 @@ supports: BTreeMap<Support, ElementBlock>
 
 It would allow multiple field supports without new element types and keep them
 out of `element_blocks`. It is overkill for the first CHAMPPOINT
-implementation; `field_nodes` can later be migrated to `supports[Support::Nodes]`
+implementation; `node_block` can later be migrated to `supports[Support::Nodes]`
 without changing the external node-field API if the accessors are designed
 carefully.
 
-## 14. Open decisions
+## 14. Resolved decisions
 
-1. **Replacement semantics** for `set_field_nodes`: clear existing node fields
-   or reject replacement when fields exist?
-2. **Coverage check timing**: validate on every mutation, on explicit
-   `validate_field_nodes`, or both?
-3. **`merge_nodes` policy**: reject when node fields exist, keep-first, or
-   average?
-4. **Topology-changing operations**: drop support with warning or reject when
-   node fields exist?
-5. **`select`/`to_mesh`**: subset support nodes or drop support entirely?
-6. **Serialization key**: `field_nodes` vs `node_support`; recommended
-   `field_nodes` to match the user-facing API.
+1. **Replacement semantics** for the internal node-support setter: callers
+   derive sorted support blocks; `validate_structure` checks coverage.
+2. **Coverage check timing**: mutators keep or drop the support; explicit
+   `validate_structure` checks the invariant.
+3. **`merge_nodes` policy**: keep support when no node is merged; drop it when
+   node ids are remapped.
+4. **Topology-changing operations**: drop support when new used nodes have no
+   values; keep it when the existing support still covers the result.
+5. **`select`/`to_mesh`**: carry the support and subset it to the surviving used
+   nodes.
+6. **Serialization key**: `node_block` matches the user-facing API.
 7. **Node-to-cell links**: out of scope initially; define P1/Q1 evaluation
    before adding.
 
@@ -541,11 +525,11 @@ carefully.
 
 The feature is complete when:
 
-- `field_nodes` can coexist with a geometric `VERTEX` block;
+- `node_block` can coexist with a geometric `VERTEX` block;
 - node fields can be set, read and round-tripped through MED as `ON_NODES`;
-- no `MAI.PO1` cell block is produced for `field_nodes`;
+- no `MAI.PO1` cell block is produced for `node_block`;
 - support coverage is validated, including unused/midpoint coordinates;
-- `field_nodes` survives all operations that should preserve it and is
+- `node_block` survives all operations that should preserve it and is
   explicitly dropped/rejected by topology-changing operations;
 - `element_types()`, `num_elements()`, `elements()` and generic fields are
   unchanged;

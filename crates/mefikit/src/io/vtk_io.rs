@@ -83,6 +83,45 @@ pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
         .map(|x| to_vtk_cell(x.element_type()))
         .collect::<Result<Vec<CellType>, MefikitIOError>>()?;
 
+    // Point data for node fields: scatter from support (used nodes) to coord order.
+    let mut point_attrs: Vec<Attribute> = Vec::new();
+    if let Some(ids) = mesh.node_block_ids() {
+        let n_nodes = mesh.coords().nrows();
+        for name in mesh.node_field_names() {
+            if let Some(field) = mesh.node_field(&name) {
+                let values = field.values;
+                let n_comp = if values.ndim() <= 1 {
+                    1usize
+                } else {
+                    values.shape()[1..].iter().product()
+                };
+                let mut flat = vec![f64::NAN; n_nodes * n_comp];
+                for (i, &node) in ids.iter().enumerate() {
+                    if node < n_nodes {
+                        if values.ndim() <= 1 {
+                            flat[node] = values[[i]];
+                        } else {
+                            for c in 0..n_comp {
+                                flat[node * n_comp + c] = values[[i, c]];
+                            }
+                        }
+                    }
+                }
+                let buf = IOBuffer::new(flat);
+                let da = DataArray {
+                    name: name.clone(),
+                    elem: vtkio::model::ElementType::Generic(n_comp as u32),
+                    data: buf,
+                };
+                point_attrs.push(Attribute::DataArray(da));
+            }
+        }
+    }
+    let attributes = Attributes {
+        point: point_attrs,
+        cell: Vec::new(),
+    };
+
     let vtk = Vtk {
         version: Version::XML { major: 1, minor: 0 },
         byte_order: ByteOrder::BigEndian,
@@ -97,7 +136,7 @@ pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
                 },
                 types,
             },
-            data: Attributes::new(),
+            data: attributes,
         }),
     };
     vtk.export(path)
@@ -149,6 +188,36 @@ pub fn read(path: &Path) -> Result<UMesh, MefikitIOError> {
             cell_connectivity.as_slice(),
             None,
         );
+    }
+
+    // Point data → node fields (only when support covers every node).
+    let n_nodes = mesh.coords().nrows();
+    for attr in &piece.data.point {
+        if let Attribute::DataArray(da) = attr
+            && let Some(flat) = da.data.clone().into_vec::<f64>()
+        {
+            let n_comp = da.elem.num_comp() as usize;
+            if n_comp == 0 || flat.len() != n_nodes * n_comp {
+                continue;
+            }
+            let used = mesh.used_nodes();
+            let arr = if n_comp == 1 {
+                let selected: Vec<f64> = used.iter().map(|&i| flat[i]).collect();
+                ndarray::Array1::from_vec(selected).into_dyn().into_shared()
+            } else {
+                let mut selected = Vec::with_capacity(used.len() * n_comp);
+                for &i in &used {
+                    for c in 0..n_comp {
+                        selected.push(flat[i * n_comp + c]);
+                    }
+                }
+                Array2::from_shape_vec((used.len(), n_comp), selected)
+                    .map_err(|e| MefikitIOError::Parse(e.to_string()))?
+                    .into_dyn()
+                    .into_shared()
+            };
+            let _ = mesh.set_node_field(&da.name, arr);
+        }
     }
 
     Ok(mesh)
