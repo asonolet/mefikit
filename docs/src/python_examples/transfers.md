@@ -492,22 +492,23 @@ m_tgt.fields["temp"] = trsf(rho * cp)
 ## Transferring node fields
 
 `MovingLeastSquares` and `InverseDistance` can use node fields as source
-and/or target with `src_support="nodes"` and `tgt_support="nodes"`. Both
-sides use the same dict-like `node_fields` mapping as ordinary fields and
-the same symbolic transfer API: assign `tr(mf.Field("temperature"))` to the
-target mapping. The target node support is created from its used nodes when
-needed. A target point cloud must carry `VERTEX` elements so its nodes are
-considered used.
+and/or target with `src_support="nodes"` and `tgt_support="nodes"`. Node
+fields are carried by ordinary geometric meshes; no `VERTEX` point-cloud
+block is needed. Both sides use the same dict-like `node_fields` mapping and
+the same symbolic transfer API. Here the source is a `TRI3` mesh and the
+target is a `QUAD4` mesh of the same dimension:
 
 
 
 ```python
-node_src = mf.UMesh(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]))
-node_src.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
-node_src.node_fields["temperature"] = np.array([10.0, 20.0, 30.0, 40.0])
+node_src = mf.build_cmesh(
+    np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3)
+).simplexize()  # TRI3 mesh
+node_src.node_fields["temperature"] = node_src.coords()[:, 0] + node_src.coords()[:, 1]
 
-node_tgt = mf.UMesh(np.array([[0.25, 0.25], [0.75, 0.75]]))
-node_tgt.add_regular_block("VERTEX", np.array([[0], [1]], dtype=np.uintp))
+node_tgt = mf.build_cmesh(
+    np.linspace(0.0, 1.0, 4), np.linspace(0.0, 1.0, 4)
+)  # QUAD4 mesh
 
 node_trsf = mf.transfer.MovingLeastSquares(
     node_src,
@@ -518,18 +519,20 @@ node_trsf = mf.transfer.MovingLeastSquares(
 )
 node_tgt.node_fields["temperature"] = node_trsf(mf.Field("temperature"))
 print(node_tgt.node_fields.keys())
-print(node_tgt.node_fields["temperature"].numpy())
+print("node ids:", node_tgt.node_fields["temperature"].node_ids)
+print("values:", node_tgt.node_fields["temperature"].numpy())
 ```
 
     ['temperature']
-    [20. 30.]
+    node ids: [ 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15]
+    values: [0.         0.33333333 0.66666667 1.         0.33333333 0.66666667
+     1.         1.33333333 0.66666667 1.         1.33333333 1.66666667
+     1.         1.33333333 1.66666667 2.        ]
 
 
 
 ```python
-node_tgt.to_pyvista().plot(
-    scalars="temperature", point_size=16, render_points_as_spheres=True
-)
+node_tgt.to_pyvista().plot(scalars="temperature", show_edges=True, point_size=12)
 ```
 
 

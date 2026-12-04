@@ -130,6 +130,25 @@ def test_target_node_transfer_symbolic_from_cell_source():
     np.testing.assert_allclose(tgt.node_fields["T"].numpy().ravel(), expected)
 
 
+def test_node_transfer_between_tri3_and_quad4_meshes():
+    src = mf.build_cmesh(
+        np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3)
+    ).simplexize()
+    src.node_fields["T"] = src.coords()[:, 0] + src.coords()[:, 1]
+    tgt = mf.build_cmesh(np.linspace(0.0, 1.0, 4), np.linspace(0.0, 1.0, 4))
+
+    trsf = mf.MovingLeastSquares(
+        src, tgt, k=4, src_support="nodes", tgt_support="nodes"
+    )
+    tgt.node_fields["T"] = trsf(mf.Field("T"))
+
+    assert tgt.block_types() == ["QUAD4"]
+    assert np.array_equal(tgt.node_fields["T"].node_ids, np.arange(16))
+    np.testing.assert_allclose(
+        tgt.node_fields["T"].numpy(), tgt.coords()[:, 0] + tgt.coords()[:, 1]
+    )
+
+
 def test_downcast_roundtrip(tmp_path):
     src = mf.build_cmesh(
         np.array([0.0, 1.0]), np.array([0.0, 1.0]), np.array([0.0, 1.0])
