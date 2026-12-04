@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use ndarray as nd;
 
-use super::operator::{RowSparse, TransferMethod, TransferOperator, source_blocks, validated_dims};
+use super::operator::{
+    RowSparse, Support, TransferMethod, TransferOperator, source_blocks, validated_dims,
+};
 use super::transfer_trait::PointLocation;
 use crate::element_traits::{ElementGeo, ElementTopo};
 use crate::geometry::{Polygon, point_in_phed};
@@ -91,8 +93,8 @@ pub(crate) fn prepare(
         TransferMethod::ConstantPiecewise {
             point_location: *point,
         },
-        src_dim,
-        tgt_dim,
+        Support::Cell(src_dim),
+        Support::Cell(tgt_dim),
         src_blocks,
         data,
     )

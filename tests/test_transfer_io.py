@@ -185,6 +185,11 @@ def test_saved_matrix_is_scipy_compatible(tmp_path):
 
     with np.load(path) as archive:
         meta = json.loads(archive["mefikit_meta"].tobytes())
+    assert meta["version"] == 2
+    assert "src_dim" not in meta
+    assert "tgt_dim" not in meta
+    assert meta["src_support"] == {"kind": "cell", "dimension": 2}
+    assert meta["tgt_support"] == {"kind": "cell", "dimension": 2}
     # Blocks are written name-sorted, not in ElementType declaration order.
     assert [block["element_type"] for block in meta["source_blocks"]] == [
         "QUAD4",

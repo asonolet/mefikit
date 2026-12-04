@@ -36,12 +36,10 @@ impl TransferOperator {
         nature: FieldNature,
         default: f64,
     ) -> FieldExpr {
-        let tgt_dim = self.tgt_dim();
         let source_values = eval_source(source_mesh, source);
         FieldExpr::Transfer {
             source_values,
             op: self,
-            tgt_dim,
             default,
             nature,
         }
@@ -146,10 +144,8 @@ pub enum FieldExpr {
     Transfer {
         /// Source field values, pre-evaluated on the source mesh.
         source_values: FieldOwnedD,
-        /// The transfer operator.
+        /// The transfer operator, which carries the target support and its dimension.
         op: Arc<TransferOperator>,
-        /// Topological dimension of the target cells.
-        tgt_dim: Dimension,
         /// Default value for uncovered target cells.
         default: f64,
         /// Nature of the source field, forwarded to the transfer operator.
@@ -431,8 +427,8 @@ fn collect_dim_hints(
         | FieldExpr::X
         | FieldExpr::Y
         | FieldExpr::Z => {}
-        FieldExpr::Transfer { tgt_dim, .. } => {
-            field_dims.insert(*tgt_dim);
+        FieldExpr::Transfer { op, .. } => {
+            field_dims.insert(op.tgt_dim());
         }
         FieldExpr::Gradient { tgt_dim, .. } => {
             field_dims.insert(*tgt_dim);
@@ -611,7 +607,6 @@ impl Evaluable for FieldExpr {
             FieldExpr::Transfer {
                 source_values,
                 op,
-                tgt_dim: _,
                 default,
                 nature,
             } => op.apply(&source_values.view(), *nature, *default).into(),

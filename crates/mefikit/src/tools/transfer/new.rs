@@ -45,6 +45,10 @@ impl TransferOperator {
     }
 
     /// Builds a transfer operator with explicit source/target support.
+    ///
+    /// A [`Support::Cell`] dimension must match the corresponding mesh topological dimension.
+    /// [`Support::Node`] is only available for the meshless methods
+    /// ([`TransferMethod::InverseDistance`] and [`TransferMethod::MovingLeastSquares`]).
     pub fn new_with_support(
         mesh_src: &UMeshView,
         mesh_tgt: &UMeshView,

@@ -52,8 +52,8 @@ pub(crate) fn prepare(
 
     TransferOperator::build(
         TransferMethod::MovingLeastSquares { k, weighting },
-        src_dim,
-        tgt_dim,
+        Support::Cell(src_dim),
+        Support::Cell(tgt_dim),
         src_blocks,
         point_interpolation(mesh_tgt, src_space, |coords| {
             solve_neighbours(

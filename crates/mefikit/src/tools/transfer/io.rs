@@ -3,7 +3,8 @@
 //! The file is a regular NumPy `.npz` archive: a zip containing `.npy` arrays. The CSR matrix
 //! entries use the same names and dtypes as `scipy.sparse.save_npz`, so the raw matrix can be
 //! opened with `scipy.sparse.load_npz`. Extra arrays carry the mefikit metadata and are ignored
-//! by SciPy.
+//! by SciPy. The metadata stores the source and target support; their dimensions are derived
+//! from the support when the operator is loaded.
 //!
 //! # Block ordering
 //!
@@ -34,7 +35,7 @@ use crate::mesh::{Dimension, ElementType, UMeshView};
 use crate::tools::meshless::DistanceWeighting;
 
 const MAGIC: &str = "mefikit-transfer";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 const FORMAT: &str = "format.npy";
 const SHAPE: &str = "shape.npy";
@@ -72,14 +73,8 @@ struct TransferMetadata {
     magic: String,
     version: u32,
     method: MethodMetadata,
-    src_dim: u8,
-    tgt_dim: u8,
-    /// Source support. Missing in files written before node support existed.
-    #[serde(default)]
-    src_support: Option<SupportMetadata>,
-    /// Target support. Missing in files written before node support existed.
-    #[serde(default)]
-    tgt_support: Option<SupportMetadata>,
+    src_support: SupportMetadata,
+    tgt_support: SupportMetadata,
     source_blocks: Vec<SourceBlock>,
     target_blocks: Vec<TargetBlock>,
 }
@@ -360,10 +355,8 @@ impl TransferOperator {
             magic: MAGIC.to_string(),
             version: VERSION,
             method: self.method().into(),
-            src_dim: u8::from(self.src_dim()),
-            tgt_dim: u8::from(self.tgt_dim()),
-            src_support: Some(self.src_support().into()),
-            tgt_support: Some(self.tgt_support().into()),
+            src_support: self.src_support().into(),
+            tgt_support: self.tgt_support().into(),
             source_blocks: source_blocks
                 .iter()
                 .map(|(et, count)| SourceBlock {
@@ -509,43 +502,17 @@ impl TransferOperator {
         let n_tgt = usize_from_i64(shape[0], "n_tgt")?;
         let n_src = usize_from_i64(shape[1], "n_src")?;
 
-        let src_dim = Dimension::try_from(metadata.src_dim)
-            .map_err(|e| invalid(format!("invalid source dimension: {e}")))?;
-        let tgt_dim = Dimension::try_from(metadata.tgt_dim)
-            .map_err(|e| invalid(format!("invalid target dimension: {e}")))?;
         let method = TransferMethod::try_from(metadata.method)
             .map_err(|e| invalid(format!("invalid transfer method: {e}")))?;
+        let src_support = Support::try_from(metadata.src_support)
+            .map_err(|e| invalid(format!("invalid source support: {e}")))?;
+        let tgt_support = Support::try_from(metadata.tgt_support)
+            .map_err(|e| invalid(format!("invalid target support: {e}")))?;
+        let src_dim = src_support.dimension();
+        let tgt_dim = tgt_support.dimension();
         if matches!(method, TransferMethod::ConservativeP0) && src_dim < tgt_dim {
             return Err(invalid(format!(
                 "conservative P0 cannot transfer from {src_dim:?} to {tgt_dim:?}"
-            )));
-        }
-        let src_support = metadata
-            .src_support
-            .map(Support::try_from)
-            .transpose()
-            .map_err(|e| invalid(format!("invalid source support: {e}")))?
-            .unwrap_or(Support::Cell(src_dim));
-        let tgt_support = metadata
-            .tgt_support
-            .map(Support::try_from)
-            .transpose()
-            .map_err(|e| invalid(format!("invalid target support: {e}")))?
-            .unwrap_or(Support::Cell(tgt_dim));
-        if let Support::Cell(dimension) = src_support
-            && dimension != src_dim
-        {
-            return Err(invalid(format!(
-                "source support dimension {dimension:?} does not match the operator source \
-                 dimension {src_dim:?}"
-            )));
-        }
-        if let Support::Cell(dimension) = tgt_support
-            && dimension != tgt_dim
-        {
-            return Err(invalid(format!(
-                "target support dimension {dimension:?} does not match the operator target \
-                 dimension {tgt_dim:?}"
             )));
         }
         if (src_support == Support::Node || tgt_support == Support::Node)
@@ -557,16 +524,6 @@ impl TransferOperator {
             return Err(invalid(
                 "node support is only supported by InverseDistance and MovingLeastSquares",
             ));
-        }
-        if src_support == Support::Node && src_dim != Dimension::D0 {
-            return Err(invalid(format!(
-                "node source support requires a D0 operator, got {src_dim:?}"
-            )));
-        }
-        if tgt_support == Support::Node && tgt_dim != Dimension::D0 {
-            return Err(invalid(format!(
-                "node target support requires a D0 operator, got {tgt_dim:?}"
-            )));
         }
 
         let file_source = checked_source_blocks(&metadata.source_blocks, n_src, src_dim)?;
@@ -649,8 +606,8 @@ impl TransferOperator {
         }
         target.sort_by_key(|(et, _)| *et);
 
-        let mut operator = TransferOperator::build(method, src_dim, tgt_dim, source_blocks, target);
-        operator.set_support(src_support, tgt_support);
+        let operator =
+            TransferOperator::build(method, src_support, tgt_support, source_blocks, target);
         operator.validate_structure()?;
         Ok((operator, default_value))
     }
@@ -754,34 +711,6 @@ impl TransferOperator {
     fn validate_structure(&self) -> Result<(), MefikitIOError> {
         let _ = TransferMethod::try_from(MethodMetadata::from(self.method()))
             .map_err(|e| invalid(format!("invalid transfer method: {e}")))?;
-        if let Support::Cell(dimension) = self.src_support()
-            && dimension != self.src_dim()
-        {
-            return Err(invalid(format!(
-                "source support dimension {dimension:?} does not match source dimension {:?}",
-                self.src_dim()
-            )));
-        }
-        if let Support::Cell(dimension) = self.tgt_support()
-            && dimension != self.tgt_dim()
-        {
-            return Err(invalid(format!(
-                "target support dimension {dimension:?} does not match target dimension {:?}",
-                self.tgt_dim()
-            )));
-        }
-        if self.src_support() == Support::Node && self.src_dim() != Dimension::D0 {
-            return Err(invalid(format!(
-                "node source support requires a D0 operator, got {:?}",
-                self.src_dim()
-            )));
-        }
-        if self.tgt_support() == Support::Node && self.tgt_dim() != Dimension::D0 {
-            return Err(invalid(format!(
-                "node target support requires a D0 operator, got {:?}",
-                self.tgt_dim()
-            )));
-        }
         if (self.src_support() == Support::Node || self.tgt_support() == Support::Node)
             && !matches!(
                 self.method(),
@@ -1284,11 +1213,15 @@ mod tests {
                 *src_support,
                 *tgt_support,
             );
+            assert_eq!(op.src_dim(), src_support.dimension());
+            assert_eq!(op.tgt_dim(), tgt_support.dimension());
             let path = dir.path().join(format!("node-{index}.npz"));
             op.save(&path).unwrap();
             let (loaded, _) = TransferOperator::load(&path).unwrap();
             assert_eq!(loaded.src_support(), *src_support);
             assert_eq!(loaded.tgt_support(), *tgt_support);
+            assert_eq!(loaded.src_dim(), src_support.dimension());
+            assert_eq!(loaded.tgt_dim(), tgt_support.dimension());
             assert_same_operator(&op, &loaded);
             loaded.validate(&src.view(), Some(&tgt.view())).unwrap();
             std::fs::remove_file(path).unwrap();
