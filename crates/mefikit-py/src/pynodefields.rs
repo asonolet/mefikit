@@ -9,6 +9,7 @@ use crate::pyfields::{ReduceOp, reduce_blocks, reduce_to_py};
 use crate::pyumesh::PyUMesh;
 use mefikit::mesh::NodeFieldView;
 use mefikit::prelude as mf;
+use mefikit::tools::fieldexpr::MeshNodeEvalUpdatable;
 
 /// Reference to a named node field.
 ///

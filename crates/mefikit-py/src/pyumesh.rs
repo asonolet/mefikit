@@ -10,7 +10,7 @@ use mefikit::{
     prelude as mf,
     tools::{
         Descendable, Measurable, NodeDuplicates, Overlayable, Reorientable, Transformable,
-        fieldexpr::{MeshEvalUpdatable, MeshEvaluable},
+        fieldexpr::{MeshEvalUpdatable, MeshEvaluable, MeshNodeEvalUpdatable, MeshNodeEvaluable},
     },
 };
 

@@ -46,3 +46,10 @@ repos:
         # information).
         #
         # [this discussion]: https://github.com/rust-lang/rust-clippy/discussions/9979
+      - id: mesh-core-layering
+        name: Check mesh core does not depend on tools
+        types: [rust]
+        language: system
+        files: ^crates/mefikit/src/mesh/.*\.rs$
+        pass_filenames: true
+        entry: python3 tools/check_mesh_layering.py

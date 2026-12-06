@@ -282,6 +282,15 @@ git commit -a # pre-commit runs on your committed files
 
 This will check the coding style and report any issues.
 
+#### Layering
+
+`crates/mefikit/src/mesh/` is the core mesh data layer and must not depend on
+`crate::tools`. Field-expression evaluation, transfers, measurements,
+selection, and other algorithms belong in `crates/mefikit/src/tools/`,
+implemented as extension traits or free functions over the mesh types. The
+`mesh-core-layering` pre-commit hook rejects `crate::tools` references in mesh
+production code.
+
 Please use [Conventional Commits](https://www.conventionalcommits.org/) for your
 commit messages (`feat:`, `fix:`, `docs:`, `perf:`, `refactor:`, `test:`, ...).
 The `conventional-pre-commit` hook enforces it, and the automated release

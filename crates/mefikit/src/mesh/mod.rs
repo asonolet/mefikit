@@ -2,6 +2,10 @@
 //!
 //! This module provides the fundamental types for representing unstructured meshes,
 //! including connectivity, element blocks, fields, and the main `UMesh` type.
+//!
+//! The mesh core must not depend on `crate::tools`: field-expression evaluation,
+//! transfers, measurements, selection, and other algorithms belong in the tools
+//! layer as extension traits or free functions over the mesh types.
 
 mod connectivity;
 mod dimension;

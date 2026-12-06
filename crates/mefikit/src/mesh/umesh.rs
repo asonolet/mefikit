@@ -16,7 +16,6 @@ use super::connectivity::{Connectivity, ConnectivityBase};
 use super::element_block::{
     ArcGroups, ElementBlock, ElementBlockBase, ElementBlockView, IntoElementBlockEntry,
 };
-use crate::tools::fieldexpr::{Evaluable, FieldExpr};
 
 /// An unstrustured mesh.
 ///
@@ -944,82 +943,6 @@ impl UMesh {
         Some(field.index_axis(nd::Axis(0), idx))
     }
 
-    /// Evaluates a field expression on the node support.
-    ///
-    /// The expression uses ordinary [`FieldExpr::Field`] references: it is
-    /// evaluated on a temporary `VERTEX` mesh built from the support
-    /// coordinates and node fields, with `Dimension::D0`. The result is
-    /// returned in support order. When the mesh has no node support yet, the
-    /// support is derived from [`Self::used_nodes`] for this evaluation only;
-    /// storing the result creates the persistent support.
-    pub fn eval_node_field(&self, expr: FieldExpr) -> Result<nd::ArcArrayD<f64>, String> {
-        let ids: Vec<usize> = if let Some(ids) = self.node_block_ids() {
-            ids.to_vec()
-        } else {
-            let used = self.used_nodes();
-            if used.is_empty() {
-                (0..self.coords().nrows()).collect()
-            } else {
-                used
-            }
-        };
-        let n = ids.len();
-        let coords = self
-            .coords()
-            .select(nd::Axis(0), ids.as_slice())
-            .to_owned()
-            .into_shared();
-        let mut temp = UMesh::new(coords);
-        let connectivity =
-            nd::Array2::from_shape_vec((n, 1), (0..n).collect()).map_err(|e| e.to_string())?;
-        let mut fields: BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
-        for name in self.node_field_names() {
-            if let Some(field) = self.node_field(&name) {
-                fields.insert(name, field.values.to_owned().into_shared());
-            }
-        }
-        temp.add_regular_block(
-            ElementType::VERTEX,
-            connectivity.into_shared(),
-            Some(fields),
-        );
-
-        let mut references = Vec::new();
-        collect_node_expr_field_names(&expr, &mut references);
-        for name in references {
-            if temp.field(name, Some(Dimension::D0)).is_none() {
-                return Err(format!(
-                    "expression references node field '{name}', which is not available on this \
-                     mesh"
-                ));
-            }
-        }
-
-        let view = temp.view();
-        let result = expr.evaluate(&view, Some(Dimension::D0));
-        let values = result
-            .0
-            .get(&ElementType::VERTEX)
-            .ok_or_else(|| "node-field expression produced no VERTEX values".to_string())?;
-        Ok(values.to_owned().into_shared())
-    }
-
-    /// Evaluates an expression on the node support and stores it as a node field.
-    ///
-    /// Returns the previous value when the field already existed.
-    pub fn eval_update_node_field(
-        &mut self,
-        name: &str,
-        expr: FieldExpr,
-    ) -> Result<Option<nd::ArcArrayD<f64>>, String> {
-        let values = self.eval_node_field(expr)?;
-        let previous = self
-            .node_field(name)
-            .map(|field| field.values.to_owned().into_shared());
-        self.set_node_field(name, values)?;
-        Ok(previous)
-    }
-
     pub fn validate_structure(&self) -> Result<(), String> {
         let space_dim = self.coords.ncols();
         if !(1..=3).contains(&space_dim) {
@@ -1707,21 +1630,6 @@ impl UMesh {
     }
 }
 
-/// Collects the ordinary field names referenced by an expression.
-fn collect_node_expr_field_names<'a>(expr: &'a FieldExpr, out: &mut Vec<&'a str>) {
-    match expr {
-        FieldExpr::Field(name) => out.push(name),
-        FieldExpr::BinaryExpr { left, right, .. } => {
-            collect_node_expr_field_names(left, out);
-            collect_node_expr_field_names(right, out);
-        }
-        FieldExpr::UnaryExpr { expr, .. } | FieldExpr::Index(expr, _) => {
-            collect_node_expr_field_names(expr, out);
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2187,37 +2095,6 @@ mod tests {
         assert_eq!(
             mesh.node_field("T").unwrap().values,
             nd::array![0.0, 1.0, 2.0, 3.0].into_dyn().view()
-        );
-        mesh.validate_structure().unwrap();
-    }
-
-    #[test]
-    fn test_node_field_expressions() {
-        use ndarray as nd;
-
-        let mut mesh = me::make_mesh_2d_quad();
-        mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared())
-            .unwrap();
-
-        let expr =
-            crate::tools::fieldexpr::field("T") * crate::tools::fieldexpr::arr(nd::arr0(2.0));
-        let values = mesh.eval_node_field(expr).unwrap();
-        assert_eq!(values, nd::array![2.0, 4.0, 6.0, 8.0].into_dyn().view());
-
-        let expr = crate::tools::fieldexpr::field("T") + FieldExpr::X;
-        let values = mesh.eval_node_field(expr).unwrap();
-        assert_eq!(values, nd::array![1.0, 3.0, 3.0, 5.0].into_dyn().view());
-
-        assert!(
-            mesh.eval_node_field(crate::tools::fieldexpr::field("missing"))
-                .is_err()
-        );
-
-        mesh.eval_update_node_field("squared", FieldExpr::X * FieldExpr::X)
-            .unwrap();
-        assert_eq!(
-            mesh.node_field("squared").unwrap().values,
-            nd::array![0.0, 1.0, 0.0, 1.0].into_dyn().view()
         );
         mesh.validate_structure().unwrap();
     }
