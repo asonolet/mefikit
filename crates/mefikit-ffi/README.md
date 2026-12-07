@@ -12,7 +12,8 @@ generic mesh, MED and transfer data.
 The C++ surface exposes:
 
 - `mefikit::UMesh`: construction, generic read/write, validation,
-  introspection, connectivity, groups, fields and time-series metadata;
+  introspection, connectivity, groups, fields, time-series metadata and
+  reorientation;
 - `mefikit::MedFile`, `MedSelection`/`MeshSelection`, and the
   `MedFile::read_mesh`/`write_mesh`/`inspect` methods for named MED I/O;
 - `mefikit::TransferOperator` with one generic `TransferMethod` interface and
@@ -107,6 +108,7 @@ mesh->coords();                      // flat (n_nodes, space_dim)
 mesh->regular_connectivity(et);      // flat (n_elements, nodes_per_element)
 mesh->poly_connectivity_data(et);    // flat node list
 mesh->poly_connectivity_offsets(et); // cumulative end offsets
+auto fixed = mesh->reorient();       // new mesh with canonical winding
 ```
 
 `nodes_per_element(et)` returns the fixed node count, or 0 for poly types.
@@ -114,6 +116,10 @@ mesh->poly_connectivity_offsets(et); // cumulative end offsets
 formats supported by mefikit and operate on one mesh. Use
 `MedFile::read_mesh`/`write_mesh` or the `MedFile` container when the MED mesh
 name and field/step selection matter.
+
+`reorient()` returns a new mesh whose elements follow the canonical winding
+(counter-clockwise in 2D, positive signed volume in 3D). The source mesh is
+unchanged, and blocks, fields, groups and node fields are preserved.
 
 Groups are per element type:
 

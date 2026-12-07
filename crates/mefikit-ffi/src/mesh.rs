@@ -216,6 +216,15 @@ impl UMesh {
         })
     }
 
+    /// Returns a new mesh with every element wound to the canonical convention.
+    ///
+    /// The source mesh is unchanged. Element blocks, fields, groups and node fields are
+    /// preserved; only the connectivity arrays are rebuilt.
+    #[must_use]
+    pub fn reorient(&self) -> Box<Self> {
+        Box::new(Self::from_core(mf::Reorientable::reorient(&self.mesh)))
+    }
+
     /// Sets a field on a mesh with a single block at its dimension.
     pub fn set_field_uniform(
         &mut self,

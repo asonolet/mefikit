@@ -2,8 +2,8 @@
 //!
 //! The C++ API exposes:
 //!
-//! - building and inspecting a [`UMesh`] and its fields, groups and
-//!   time-series metadata;
+//! - building, inspecting and reorienting a [`UMesh`] and its fields,
+//!   groups and time-series metadata;
 //! - reading, inspecting and writing named meshes in MED files, with whole-file
 //!   and per-mesh selections;
 //! - preparing and applying mefikit's transfer methods through one generic

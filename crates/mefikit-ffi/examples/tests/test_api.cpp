@@ -24,6 +24,21 @@ void check_close(double actual, double expected, const char *what) {
   }
 }
 
+// Twice the signed area of the first 2D cell; positive means counter-clockwise.
+double signed_area2(const mefikit::UMesh &mesh, mefikit::ElementType type) {
+  const auto coords = mesh.coords();
+  const auto conn = mesh.regular_connectivity(type);
+  const std::size_t n = mefikit::nodes_per_element(type);
+  double sum = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::size_t a = conn[i];
+    const std::size_t b = conn[(i + 1) % n];
+    sum += coords[2 * a] * coords[2 * b + 1] -
+           coords[2 * b] * coords[2 * a + 1];
+  }
+  return sum;
+}
+
 rust::Box<mefikit::UMesh> make_grid(int n, double lo, double hi) {
   std::vector<double> coords;
   coords.reserve(static_cast<std::size_t>((n + 1) * (n + 1) * 2));
@@ -341,6 +356,44 @@ void test_transfer_matrix() {
   }
 }
 
+void test_reorient() {
+  auto mesh = mefikit::UMesh::from_coords(
+      std::vector<double>{0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0}, 4, 2);
+  mesh->add_regular_block(mefikit::ElementType::QUAD4, {0, 3, 2, 1}, 1);
+  mesh->set_field_uniform("tag", mefikit::ElementType::QUAD4, 1, {42.0});
+  mesh->add_group("all", mefikit::ElementType::QUAD4, {0});
+  mesh->set_node_field("T", 1, {1.0, 2.0, 3.0, 4.0});
+
+  check(signed_area2(*mesh, mefikit::ElementType::QUAD4) < 0.0,
+        "reversed quad has negative area");
+
+  auto fixed = mesh->reorient();
+  check(signed_area2(*fixed, mefikit::ElementType::QUAD4) > 0.0,
+        "reorient gives a counter-clockwise quad");
+  check(fixed->num_nodes() == 4, "reorient keeps nodes");
+  check(fixed->num_elements_of_type(mefikit::ElementType::QUAD4) == 1,
+        "reorient keeps elements");
+  check_close(fixed->field_values("tag", mefikit::ElementType::QUAD4)[0],
+              42.0, "reorient keeps fields");
+  check(ids_of(fixed->group_ids("all", mefikit::ElementType::QUAD4)) ==
+            std::vector<std::size_t>({0}),
+        "reorient keeps groups");
+  check(fixed->node_field_values("T").size() == 4,
+        "reorient keeps node fields");
+
+  // The source is unchanged and reorientation is idempotent.
+  check(signed_area2(*mesh, mefikit::ElementType::QUAD4) < 0.0,
+        "reorient does not modify the source");
+  auto again = fixed->reorient();
+  const auto fixed_conn =
+      fixed->regular_connectivity(mefikit::ElementType::QUAD4);
+  const auto again_conn =
+      again->regular_connectivity(mefikit::ElementType::QUAD4);
+  check(std::vector<std::size_t>(fixed_conn.begin(), fixed_conn.end()) ==
+            std::vector<std::size_t>(again_conn.begin(), again_conn.end()),
+        "reorient is idempotent");
+}
+
 void test_node_fields() {
   auto mesh = make_grid(1, 0.0, 1.0);
   check(mesh->node_block_ids().empty(), "fresh mesh has no node fields");
@@ -383,6 +436,7 @@ int main() {
   try {
     test_mesh_accessors_and_med();
     test_transfer_matrix();
+    test_reorient();
     test_node_fields();
     std::cout << "C++ API: OK\n";
     return 0;

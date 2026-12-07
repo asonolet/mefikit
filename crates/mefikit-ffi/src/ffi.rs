@@ -527,6 +527,12 @@ pub mod bridge {
         /// Writes the mesh; the format follows the file extension.
         fn write(self: &UMesh, path: &str) -> Result<()>;
 
+        /// Returns a new mesh with every element wound to the canonical convention.
+        ///
+        /// The source mesh is unchanged. Element blocks, fields, groups and node fields are
+        /// preserved; only the connectivity arrays are rebuilt.
+        fn reorient(self: &UMesh) -> Box<UMesh>;
+
         /// Zero-copy view of field `name` on one element type, row-major
         /// `(num_elements_of_type(element_type), n_components)`.
         ///
