@@ -275,6 +275,20 @@ def test_node_to_cell_apply_update():
     assert np.allclose(tgt.fields["T"].numpy().ravel(), [20.0, 30.0])
 
 
+def test_node_target_transfer_rejects_cell_field_assignment():
+    src = _nodal_source()
+    tgt = _point_mesh([[0.25, 0.25], [0.75, 0.75]])
+    trsf = mf.MovingLeastSquares(
+        src, tgt, k=4, src_support="nodes", tgt_support="nodes"
+    )
+    expr = trsf(mf.Field("T"))
+
+    with pytest.raises(ValueError, match="targets node fields"):
+        tgt.eval_update("bad", expr)
+    with pytest.raises(ValueError, match="targets node fields"):
+        tgt.fields["bad"] = expr
+
+
 def test_invalid_support_string_raises():
     src = mf.build_cmesh(np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3))
     tgt = mf.build_cmesh(np.linspace(0.0, 1.0, 2), np.linspace(0.0, 1.0, 2))

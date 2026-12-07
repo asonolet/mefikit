@@ -445,10 +445,16 @@ impl Transfer for TransferOperator {
                 .expect("a node-target transfer must produce VERTEX values")
                 .clone()
                 .into_shared();
+            let previous = target.node_field(name).map(|field| {
+                FieldArcD::new(std::collections::BTreeMap::from([(
+                    ElementType::VERTEX,
+                    field.values.to_owned().into_shared(),
+                )]))
+            });
             target
                 .set_node_field(name, values)
-                .expect("node-target transfer produced invalid node-field values");
-            return None;
+                .expect("the target mesh does not match the prepared node support");
+            return previous;
         }
         target.update_field(name, result.into_shared())
     }

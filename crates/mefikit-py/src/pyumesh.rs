@@ -21,7 +21,7 @@ use numpy::{self as np, PyReadonlyArray2};
 
 use super::element::{etype_to_str, str_to_etype};
 use crate::pyfield::PyField;
-use crate::pyfields::{PyFieldsMapping, expr_field_references};
+use crate::pyfields::{PyFieldsMapping, validate_cell_expr, validate_selection_cell_fields};
 use crate::pygroups::PyGroupsMapping;
 use crate::pynodefields::PyNodeFieldsMapping;
 use crate::pytimeseries::PyTimeSeriesMapping;
@@ -62,35 +62,6 @@ enum PyConnectivity<'py> {
         Bound<'py, np::PyArray1<usize>>,
         Bound<'py, np::PyArray1<usize>>,
     ),
-}
-
-impl PyUMesh {
-    /// Rejects expressions that cannot be evaluated as cell fields.
-    fn validate_cell_expr(&self, expr: &PyField, dim: Option<mf::Dimension>) -> PyResult<()> {
-        let mut references = Vec::new();
-        expr_field_references(&expr.inner, &mut references);
-        for name in references {
-            let available = match dim {
-                Some(dim) => self.inner.field(name, Some(dim)).is_some(),
-                None => self
-                    .inner
-                    .blocks()
-                    .any(|(_, block)| block.fields.contains_key(name)),
-            };
-            if available {
-                continue;
-            }
-            if self.inner.node_field(name).is_some() {
-                return Err(PyValueError::new_err(format!(
-                    "field '{name}' is a node field; use eval_node or node_fields"
-                )));
-            }
-            return Err(PyValueError::new_err(format!(
-                "field '{name}' is not available as a cell field"
-            )));
-        }
-        Ok(())
-    }
 }
 
 #[pymethods]
@@ -458,6 +429,7 @@ impl PyUMesh {
     ) -> PyResult<PySelectionResult> {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
         let sel = selector_to_selection(extract_selector(expr)?);
+        validate_selection_cell_fields(&slf.borrow().inner, &sel)?;
         Ok(PySelectionResult {
             mesh: slf.clone().unbind(),
             expr: sel,
@@ -473,7 +445,7 @@ impl PyUMesh {
         dim: Option<usize>,
     ) -> PyResult<BTreeMap<String, Bound<'py, np::PyArray<f64, nd::IxDyn>>>> {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
-        self.validate_cell_expr(&expr, dim)?;
+        validate_cell_expr(&self.inner, &expr.inner, dim)?;
         let f = self.inner.eval_field(dim, expr.into());
         Ok(f.0
             .into_iter()
@@ -484,7 +456,7 @@ impl PyUMesh {
     #[pyo3(signature = (name, expr, dim=None))]
     fn eval_update(&mut self, name: &str, expr: PyField, dim: Option<usize>) -> PyResult<()> {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
-        self.validate_cell_expr(&expr, dim)?;
+        validate_cell_expr(&self.inner, &expr.inner, dim)?;
         self.inner.eval_update_field(name, dim, expr.into());
         Ok(())
     }

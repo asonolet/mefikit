@@ -85,7 +85,7 @@ impl PyGroupsMapping {
     pub fn __setitem__(&self, name: &str, source: &Bound<'_, PyAny>) -> PyResult<()> {
         let selector = extract_selector(source)?;
         let eids =
-            Python::attach(|py| resolve_selector(&self.mesh.bind(py).borrow().inner, selector));
+            Python::attach(|py| resolve_selector(&self.mesh.bind(py).borrow().inner, selector))?;
         self.with_inner_mut(|m| {
             if m.has_group(name) {
                 m.delete_group(name);
@@ -160,7 +160,7 @@ impl PyGroupRef {
         self.ensure_exists()?;
         let selector = extract_selector(source)?;
         let eids =
-            Python::attach(|py| resolve_selector(&self.mesh.bind(py).borrow().inner, selector));
+            Python::attach(|py| resolve_selector(&self.mesh.bind(py).borrow().inner, selector))?;
         let name = self.name.clone();
         self.with_inner_mut(move |m| m.add_to_group(&name, &eids));
         Ok(())
@@ -170,7 +170,7 @@ impl PyGroupRef {
         self.ensure_exists()?;
         let selector = extract_selector(source)?;
         let eids =
-            Python::attach(|py| resolve_selector(&self.mesh.bind(py).borrow().inner, selector));
+            Python::attach(|py| resolve_selector(&self.mesh.bind(py).borrow().inner, selector))?;
         let name = self.name.clone();
         self.with_inner_mut(move |m| m.remove_from_group(&name, &eids));
         Ok(())

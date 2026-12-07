@@ -726,23 +726,27 @@ where
             .select(nd::Axis(0), ids.as_slice())
             .to_owned()
             .into_shared();
+        let mut references = Vec::new();
+        expr.field_references(&mut references);
+        references.sort_unstable();
+        references.dedup();
+
+        let mut fields: BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
+        for name in &references {
+            if let Some(field) = self.node_field(name) {
+                fields.insert((*name).to_string(), field.values.to_owned().into_shared());
+            }
+        }
+
         let mut temp = UMesh::new(coords);
         let connectivity =
             nd::Array2::from_shape_vec((n, 1), (0..n).collect()).map_err(|e| e.to_string())?;
-        let mut fields: BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
-        for name in self.node_field_names() {
-            if let Some(field) = self.node_field(&name) {
-                fields.insert(name, field.values.to_owned().into_shared());
-            }
-        }
         temp.add_regular_block(
             ElementType::VERTEX,
             connectivity.into_shared(),
             Some(fields),
         );
 
-        let mut references = Vec::new();
-        expr.field_references(&mut references);
         for name in references {
             if temp.field(name, Some(Dimension::D0)).is_none() {
                 return Err(format!(

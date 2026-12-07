@@ -480,6 +480,16 @@ def test_node_fields_are_scattered_for_pyvista():
     assert np.allclose(values[[1, 3, 4]], [2.0, 4.0, 5.0])
 
 
+def test_node_fields_are_not_cell_selectors():
+    mesh = _unused_coords_mesh()
+    mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
+
+    with pytest.raises(ValueError, match="node field"):
+        mesh.select(mf.Field("T") > 1.0)
+    with pytest.raises(ValueError, match="node field"):
+        mesh.groups["g"] = mf.Field("T") > 1.0
+
+
 def test_node_field_rename_rejects_empty_name_without_dropping_field():
     mesh = _unused_coords_mesh()
     mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
@@ -564,9 +574,18 @@ def test_node_field_reference_and_expression_api():
     mesh.node_fields["copy_ref"] = mesh.node_fields["T"]
     mesh.node_fields["copy_name"] = "T"
     mesh.node_fields["constant"] = 7.0
+    mesh.node_fields["int_list"] = [2, 4, 5]
+    mesh.node_fields["float32"] = np.array([2.0, 4.0, 5.0], dtype=np.float32)
     assert np.allclose(mesh.node_fields["copy_ref"].numpy(), [2.0, 4.0, 5.0])
     assert np.allclose(mesh.node_fields["copy_name"].numpy(), [2.0, 4.0, 5.0])
     assert np.allclose(mesh.node_fields["constant"].numpy(), [7.0, 7.0, 7.0])
+    assert np.allclose(mesh.node_fields["int_list"].numpy(), [2.0, 4.0, 5.0])
+    assert np.allclose(mesh.node_fields["float32"].numpy(), [2.0, 4.0, 5.0])
+
+    other = _unused_coords_mesh()
+    other.node_fields["T"] = np.array([20.0, 40.0, 50.0])
+    with pytest.raises(ValueError, match="another mesh"):
+        mesh.node_fields["copied"] = other.node_fields["T"]
 
     values = mesh.node_fields.values()
     assert all(isinstance(value, mf.NodeFieldRef) for value in values)

@@ -73,10 +73,10 @@ int main() {
     auto src = make_grid(2, 0.0, 1.0);
     auto tgt = make_grid(4, 0.05, 0.95);
 
-    if (src->n_elements_of(mefikit::ElementType::QUAD4) != 4) {
+    if (src->num_elements_of_type(mefikit::ElementType::QUAD4) != 4) {
       throw std::runtime_error("source should have four QUAD4 cells");
     }
-    if (tgt->n_elements_of(mefikit::ElementType::QUAD4) != 16) {
+    if (tgt->num_elements_of_type(mefikit::ElementType::QUAD4) != 16) {
       throw std::runtime_error("target should have sixteen QUAD4 cells");
     }
 
@@ -120,6 +120,24 @@ int main() {
     const auto one_shot_values =
         one_shot->field_values("T_target", mefikit::ElementType::QUAD4);
     check_close(one_shot_values[0], 7.0, "transfer_field");
+
+    // Node-supported transfer: a constant node field is reproduced on the
+    // target node support.
+    std::vector<double> node_values(src->used_nodes().size(), 5.0);
+    src->set_node_field("T_nodes", 1, node_values);
+    auto node_op = mefikit::TransferOperator::prepare_with_support(
+        *src, *tgt,
+        mefikit::moving_least_squares(4, mefikit::DistanceWeighting::Constant),
+        mefikit::node_support(), mefikit::node_support());
+    mefikit::apply_update(*node_op, *src, "T_nodes", *tgt, "T_nodes", 0.0,
+                          mefikit::FieldNature::Intensive);
+    const auto transferred_nodes = tgt->node_field_values("T_nodes");
+    if (transferred_nodes.size() != tgt->node_block_ids().size()) {
+      throw std::runtime_error("node transfer produced the wrong support size");
+    }
+    for (double value : transferred_nodes) {
+      check_close(value, 5.0, "node transfer");
+    }
 
     // Invalid parameters become rust::Error instead of crossing the FFI as a
     // panic.

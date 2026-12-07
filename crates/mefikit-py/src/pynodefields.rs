@@ -260,6 +260,11 @@ impl PyNodeFieldsMapping {
             });
         }
         if let Ok(source) = value.extract::<PyRef<'_, PyNodeFieldRef>>() {
+            if source.mesh.bind(py).as_ptr() != self.mesh.bind(py).as_ptr() {
+                return Err(PyValueError::new_err(
+                    "cannot copy a node field from another mesh",
+                ));
+            }
             return self.copy_field(name, &source.name);
         }
         if let Ok(source) = value.extract::<String>() {
@@ -273,7 +278,9 @@ impl PyNodeFieldsMapping {
             readonly.as_array().to_owned()
         } else {
             let numpy = py.import("numpy")?;
-            let converted = numpy.getattr("asarray")?.call1((value,))?;
+            let converted = numpy
+                .getattr("asarray")?
+                .call1((value, numpy.getattr("float64")?))?;
             converted
                 .extract::<np::PyReadonlyArray<'_, f64, nd::IxDyn>>()
                 .map_err(|_| PyTypeError::new_err("expected an array-like of floats"))?

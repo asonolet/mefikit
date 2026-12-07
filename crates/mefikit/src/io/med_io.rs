@@ -932,6 +932,24 @@ fn write_node_field_group(
             )));
         }
     }
+    let has_cell_steps = field_grp
+        .member_names()
+        .unwrap_or_default()
+        .into_iter()
+        .any(|step_name| {
+            field_grp
+                .group(&step_name)
+                .ok()
+                .and_then(|step| step.group("MAI").ok())
+                .is_some()
+        });
+    if has_cell_steps {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "field {:?} is a cell field in the target file and cannot be updated as a node \
+             field",
+            group.name
+        )));
+    }
 
     let n_components = group.steps[0].n_components;
     if group
@@ -1066,6 +1084,13 @@ fn write_field_group(
                 group.name
             )));
         }
+    }
+    if field_has_node_support(&field_grp) {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "field {:?} is a node field in the target file and cannot be updated as a cell \
+             field",
+            group.name
+        )));
     }
 
     if let Ok(attr) = field_grp.attr("NCO") {
@@ -1886,6 +1911,7 @@ fn read_node_field(
     }
 
     let n_nodes = mesh.coords().nrows();
+    let used = mesh.used_nodes();
     for (file_index, iteration, _order, time, step_grp) in steps {
         if !chosen.contains(&file_index) {
             continue;
@@ -1913,7 +1939,6 @@ fn read_node_field(
         }
 
         // Node fields live on used nodes only; subset MED's full-node array.
-        let used = mesh.used_nodes();
         let values = if values.ndim() == 1 {
             let mut v = nd::Array1::zeros(used.len());
             for (i, &node) in used.iter().enumerate() {

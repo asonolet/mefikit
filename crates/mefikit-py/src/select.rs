@@ -17,6 +17,7 @@ use super::pyfield::PyField;
 use super::pyumesh::PyUMesh;
 use crate::pyfields::{
     ReduceOp, measure_weighted, reduce_blocks, reduce_to_py, validate_expr_fields,
+    validate_selection_cell_fields,
 };
 
 #[pyclass(str, from_py_object)]
@@ -215,10 +216,13 @@ fn is_wildcard(obj: &Bound<'_, PyAny>) -> bool {
     false
 }
 
-pub(crate) fn resolve_selector(mesh: &mf::UMesh, selector: Selector) -> mf::ElementIds {
+pub(crate) fn resolve_selector(mesh: &mf::UMesh, selector: Selector) -> PyResult<mf::ElementIds> {
     match selector {
-        Selector::Expr(expr) => mesh.select_ids(expr, None),
-        Selector::Ids(ids) => ids,
+        Selector::Expr(expr) => {
+            validate_selection_cell_fields(mesh, &expr)?;
+            Ok(mesh.select_ids(expr, None))
+        }
+        Selector::Ids(ids) => Ok(ids),
     }
 }
 

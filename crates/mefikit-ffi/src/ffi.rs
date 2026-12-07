@@ -208,6 +208,20 @@ pub mod bridge {
         MovingLeastSquares,
     }
 
+    /// Whether a transfer side is supported by cells or by nodes.
+    #[derive(Debug)]
+    enum SupportKind {
+        Cell,
+        Node,
+    }
+
+    /// One side's support for a transfer.
+    #[derive(Clone, Copy, Debug)]
+    struct Support {
+        kind: SupportKind,
+        dimension: Dimension,
+    }
+
     /// Description of a transfer method.
     ///
     /// Prefer the factories in `<mefikit/mefikit.hpp>` so the fields a variant
@@ -513,7 +527,7 @@ pub mod bridge {
         fn write(self: &UMesh, path: &str) -> Result<()>;
 
         /// Zero-copy view of field `name` on one element type, row-major
-        /// `(n_elements_of(element_type), n_components)`.
+        /// `(num_elements_of_type(element_type), n_components)`.
         ///
         /// The slice is invalidated by any mutable operation on the mesh.
         unsafe fn field_values<'a>(
@@ -522,8 +536,11 @@ pub mod bridge {
             element_type: ElementType,
         ) -> Result<&'a [f64]>;
 
-        /// Whether the mesh carries any node field.
-        fn has_node_block(self: &UMesh) -> bool;
+        /// Node ids referenced by the mesh elements, sorted ascending.
+        fn used_nodes(self: &UMesh) -> Vec<usize>;
+
+        /// Node ids of the current node support, or an empty vector when none exists.
+        fn node_block_ids(self: &UMesh) -> Vec<usize>;
 
         /// Names of the node fields, sorted.
         fn node_field_names(self: &UMesh) -> Vec<String>;
@@ -543,16 +560,13 @@ pub mod bridge {
         fn node_field_values(self: &UMesh, name: &str) -> Result<Vec<f64>>;
 
         /// Removes node field `name`, returning its row-major values.
-        fn remove_node_field(self: &mut UMesh, name: &str) -> Vec<f64>;
+        fn remove_node_field(self: &mut UMesh, name: &str) -> Result<Vec<f64>>;
 
         /// Returns the row-major values of node field `name` at one node.
         fn node_field_at(self: &UMesh, name: &str, node: usize) -> Result<Vec<f64>>;
 
         /// Number of nodes in the mesh.
-        fn n_nodes(self: &UMesh) -> usize;
-
-        /// Number of used nodes (the node-support size).
-        fn n_used_nodes(self: &UMesh) -> usize;
+        fn num_nodes(self: &UMesh) -> usize;
 
         /// Coordinate dimension (1, 2 or 3).
         fn space_dimension(self: &UMesh) -> usize;
@@ -561,10 +575,10 @@ pub mod bridge {
         fn element_types(self: &UMesh) -> Vec<ElementType>;
 
         /// Number of cells carried by one element type, or 0 if the block is absent.
-        fn n_elements_of(self: &UMesh, element_type: ElementType) -> usize;
+        fn num_elements_of_type(self: &UMesh, element_type: ElementType) -> usize;
 
         /// Total number of cells over all element types.
-        fn n_elements(self: &UMesh) -> usize;
+        fn num_elements(self: &UMesh) -> usize;
 
         /// Whether the mesh has no element block.
         fn is_empty(self: &UMesh) -> bool;
@@ -649,6 +663,16 @@ pub mod bridge {
             src: &UMesh,
             tgt: &UMesh,
             method: &TransferMethod,
+        ) -> Result<Box<TransferOperator>>;
+
+        /// Precomputes a transfer with explicit source/target support.
+        #[Self = "TransferOperator"]
+        fn prepare_with_support(
+            src: &UMesh,
+            tgt: &UMesh,
+            method: &TransferMethod,
+            src_support: Support,
+            tgt_support: Support,
         ) -> Result<Box<TransferOperator>>;
 
         /// Prepares and applies a transfer in one call.

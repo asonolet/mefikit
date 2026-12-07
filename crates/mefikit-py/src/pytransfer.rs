@@ -32,7 +32,6 @@ fn save_transfer(
 }
 
 use crate::element::etype_to_str;
-use crate::element::str_to_etype;
 use crate::pyfield::PyField;
 use crate::pyumesh::{PyUMesh, into_mut, into_view};
 
@@ -89,6 +88,33 @@ fn node_support_ids(mesh: &mf::UMesh) -> Vec<usize> {
         })
 }
 
+/// Builds the temporary VERTEX mesh used to evaluate a node-field expression.
+fn node_expression_mesh(mesh: &mf::UMesh, expr: &mf::fieldexpr::FieldExpr) -> PyResult<mf::UMesh> {
+    let ids = node_support_ids(mesh);
+    let n = ids.len();
+    let coords = mesh.coords().select(ndarray::Axis(0), &ids).to_owned();
+
+    let mut references = Vec::new();
+    expr.field_references(&mut references);
+    references.sort_unstable();
+    references.dedup();
+
+    let mut fields = std::collections::BTreeMap::new();
+    for name in &references {
+        let field = mesh.node_field(name).ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "source mesh has no node field named '{name}' for this expression"
+            ))
+        })?;
+        fields.insert((*name).to_string(), field.values.to_owned().into_shared());
+    }
+
+    let mut vm = mf::UMesh::new(coords.into_shared());
+    let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
+    vm.add_regular_block(mf::ElementType::VERTEX, conn.into_shared(), Some(fields));
+    Ok(vm)
+}
+
 /// Builds a transfer expression for `expr`, to be evaluated later on the target mesh.
 fn transfer_expr<'py>(
     py: Python<'py>,
@@ -101,22 +127,7 @@ fn transfer_expr<'py>(
     let pyf: PyField = expr.try_into()?;
     let guard = src_mesh.bind(py).borrow();
     let result = if op.src_support() == mf::Support::Node {
-        let ids = node_support_ids(&guard.inner);
-        let n = ids.len();
-        let coords = guard
-            .inner
-            .coords()
-            .select(ndarray::Axis(0), &ids)
-            .to_owned();
-        let mut vm = mf::UMesh::new(coords.into_shared());
-        let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
-        let mut fields = std::collections::BTreeMap::new();
-        for name in guard.inner.node_field_names() {
-            if let Some(nf) = guard.inner.node_field(&name) {
-                fields.insert(name, nf.values.to_owned().into_shared());
-            }
-        }
-        vm.add_regular_block(str_to_etype("VERTEX"), conn.into_shared(), Some(fields));
+        let vm = node_expression_mesh(&guard.inner, &pyf.inner)?;
         Arc::clone(op).expr(&vm, pyf.inner, field_nature(extensive), def_val)
     } else {
         Arc::clone(op).expr(&guard.inner, pyf.inner, field_nature(extensive), def_val)
@@ -136,22 +147,7 @@ fn transfer_eval<'py>(
     let pyf: PyField = expr.try_into()?;
     let guard = src_mesh.bind(py).borrow();
     let field = if op.src_support() == mf::Support::Node {
-        let ids = node_support_ids(&guard.inner);
-        let n = ids.len();
-        let coords = guard
-            .inner
-            .coords()
-            .select(ndarray::Axis(0), &ids)
-            .to_owned();
-        let mut vm = mf::UMesh::new(coords.into_shared());
-        let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
-        let mut fields = std::collections::BTreeMap::new();
-        for name in guard.inner.node_field_names() {
-            if let Some(nf) = guard.inner.node_field(&name) {
-                fields.insert(name, nf.values.to_owned().into_shared());
-            }
-        }
-        vm.add_regular_block(str_to_etype("VERTEX"), conn.into_shared(), Some(fields));
+        let vm = node_expression_mesh(&guard.inner, &pyf.inner)?;
         op.eval(&vm, pyf.inner, field_nature(extensive), def_val)
     } else {
         op.eval(&guard.inner, pyf.inner, field_nature(extensive), def_val)
@@ -193,6 +189,18 @@ fn transfer_apply_update(
         })?
     };
 
+    if op.tgt_support() == mf::Support::Node {
+        let n_support = tgt_mesh
+            .inner
+            .node_block_ids()
+            .map_or_else(|| tgt_mesh.inner.used_nodes().len(), |ids| ids.len());
+        if n_support != op.n_tgt() {
+            return Err(PyValueError::new_err(format!(
+                "the target node support has {n_support} nodes, but this transfer expects {}",
+                op.n_tgt()
+            )));
+        }
+    }
     op.apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
     Ok(())
 }

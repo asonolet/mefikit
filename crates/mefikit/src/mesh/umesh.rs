@@ -406,10 +406,9 @@ where
                 block.arc_groups().clone(),
             ));
         }
-        if let Some(block) = &self.node_block {
-            let ConnectivityBase::Regular(connectivity) = &block.connectivity else {
-                unreachable!("node_block connectivity is validated before compaction");
-            };
+        if let Some(block) = &self.node_block
+            && let ConnectivityBase::Regular(connectivity) = &block.connectivity
+        {
             // Determine which support rows survive compaction.
             let mut kept_rows: Vec<usize> = Vec::new();
             let mut new_ids: Vec<usize> = Vec::new();
@@ -418,6 +417,10 @@ where
                     kept_rows.push(row);
                     new_ids.push(pos);
                 }
+            }
+            if new_ids.len() != used_nodes.len() || new_ids.is_empty() {
+                result.node_block = None;
+                return result;
             }
             let fields = block
                 .fields
@@ -437,6 +440,16 @@ where
                 .select(nd::Axis(0), kept_rows.as_slice())
                 .to_owned()
                 .into_shared();
+            let surviving: BTreeSet<usize> = families.iter().copied().collect();
+            let mut groups: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+            for (name, family_ids) in block.groups() {
+                let kept: BTreeSet<usize> = family_ids
+                    .iter()
+                    .copied()
+                    .filter(|family| surviving.contains(family))
+                    .collect();
+                groups.insert(name.clone(), kept);
+            }
             result.node_block = Some(ElementBlock::new_with_metadata(
                 ElementType::VERTEX,
                 Connectivity::new_regular(
@@ -446,8 +459,7 @@ where
                 ),
                 families,
                 fields,
-                // Groups hold family ids, which do not change when rows move.
-                block.arc_groups().clone(),
+                ArcGroups(Arc::new(groups)),
             ));
         }
         result
@@ -752,8 +764,10 @@ impl UMesh {
         debug_assert!(
             match &block.connectivity {
                 Connectivity::Regular(connectivity) => {
-                    let ids: Vec<usize> = connectivity.column(0).to_vec();
-                    connectivity.ncols() == 1 && ids.windows(2).all(|window| window[0] < window[1])
+                    connectivity.ncols() == 1 && {
+                        let ids: Vec<usize> = connectivity.column(0).to_vec();
+                        ids.windows(2).all(|window| window[0] < window[1])
+                    }
                 }
                 Connectivity::Poly(_) => false,
             },
@@ -773,9 +787,14 @@ impl UMesh {
             return Err("a node field name may not be empty.".to_string());
         }
         let values = values.into_dyn();
+        let new_ids = if self.node_block.is_none() {
+            Some(self.used_nodes())
+        } else {
+            None
+        };
         let n_support = match &self.node_block {
             Some(block) => block.len(),
-            None => self.used_nodes().len(),
+            None => new_ids.as_ref().expect("new node support ids").len(),
         };
         if values.ndim() == 0 || values.shape()[0] != n_support {
             return Err(format!(
@@ -784,7 +803,7 @@ impl UMesh {
             ));
         }
         if self.node_block.is_none() {
-            let ids = self.used_nodes();
+            let ids = new_ids.expect("new node support ids");
             let n = ids.len();
             let connectivity =
                 nd::Array2::from_shape_vec((n, 1), ids).map_err(|e| e.to_string())?;
@@ -853,7 +872,7 @@ impl UMesh {
             .expect("node support ids are contiguous by construction");
         let used = self.used_nodes();
         if used.iter().all(|node| ids.binary_search(node).is_ok()) {
-            self.retain_node_support();
+            self.retain_node_support_with(&used);
         } else {
             self.node_block = None;
         }
@@ -866,6 +885,11 @@ impl UMesh {
     /// unchanged) and their relative order; groups drop family ids that do not
     /// survive.
     pub(crate) fn retain_node_support(&mut self) {
+        let used_nodes = self.used_nodes();
+        self.retain_node_support_with(&used_nodes);
+    }
+
+    fn retain_node_support_with(&mut self, used_nodes: &[usize]) {
         let Some(block) = self.node_block.take() else {
             return;
         };
@@ -873,7 +897,6 @@ impl UMesh {
             self.node_block = Some(block);
             return;
         };
-        let used_nodes = self.used_nodes();
         let mut kept_rows: Vec<usize> = Vec::new();
         let mut kept_ids: Vec<usize> = Vec::new();
         for (row, &node) in connectivity.column(0).iter().enumerate() {
@@ -881,6 +904,12 @@ impl UMesh {
                 kept_rows.push(row);
                 kept_ids.push(node);
             }
+        }
+        if kept_ids.len() != used_nodes.len() {
+            // The support no longer covers every used node, so there is no value for the
+            // missing nodes.
+            self.node_block = None;
+            return;
         }
         if kept_rows.len() == connectivity.nrows() {
             self.node_block = Some(block);
@@ -1198,11 +1227,9 @@ impl UMesh {
         fields: Option<BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>>>,
     ) {
         let replacing = self.element_blocks.contains_key(&et);
-        let new_nodes = if !replacing && self.node_block.is_some() {
-            Some(connectivity.iter().copied().collect::<Vec<_>>())
-        } else {
-            None
-        };
+        let unsupported_nodes = !replacing
+            && self.node_block.is_some()
+            && !self.node_support_contains_all(connectivity.iter().copied());
         // TODO: optionnaly add families and fields
         let block = ElementBlock::new_regular(et, connectivity, None, fields);
         let (key, wrapped) = block.into_entry();
@@ -1210,9 +1237,7 @@ impl UMesh {
         if self.node_block.is_some() {
             if replacing {
                 self.repair_node_support();
-            } else if let Some(nodes) = new_nodes
-                && !self.node_support_contains_all(nodes)
-            {
+            } else if unsupported_nodes {
                 self.node_block = None;
             }
         }
@@ -1231,20 +1256,16 @@ impl UMesh {
         fields: Option<BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>>>,
     ) {
         let replacing = self.element_blocks.contains_key(&et);
-        let new_nodes = if !replacing && self.node_block.is_some() {
-            Some(conn.iter().copied().collect::<Vec<_>>())
-        } else {
-            None
-        };
+        let unsupported_nodes = !replacing
+            && self.node_block.is_some()
+            && !self.node_support_contains_all(conn.iter().copied());
         let block = ElementBlock::new_poly(et, conn, offsets, None, fields);
         let (key, wrapped) = block.into_entry();
         self.element_blocks.insert(key, wrapped);
         if self.node_block.is_some() {
             if replacing {
                 self.repair_node_support();
-            } else if let Some(nodes) = new_nodes
-                && !self.node_support_contains_all(nodes)
-            {
+            } else if unsupported_nodes {
                 self.node_block = None;
             }
         }

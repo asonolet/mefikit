@@ -2,8 +2,8 @@
 
 ## Status
 
-Design proposal, not implemented. This document is the reference for a later
-implementation. It does not change the current `VERTEX` semantics.
+Implemented. This document is kept as the design reference for the node-support
+sidecar and its invariants.
 
 This plan supersedes the earlier `ElementType::NODE_SUPPORT` proposal. The
 primary design is now a sidecar `node_block` block at the `UMesh` level. The

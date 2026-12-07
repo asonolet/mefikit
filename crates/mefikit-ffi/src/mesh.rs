@@ -65,7 +65,7 @@ pub fn set_field(
     let mut expected = 0;
     for &code in element_types.as_slice() {
         let element_type = ElementType::from_code(code)?;
-        let n_elements = mesh.n_elements_of(element_type);
+        let n_elements = mesh.num_elements_of_type(element_type);
         let len = n_elements.checked_mul(n_components).ok_or_else(|| {
             Error::InvalidArgument(format!(
                 "field '{name}' on {element_type:?} has {n_elements} elements x \
@@ -313,7 +313,7 @@ impl UMesh {
         let mut map: BTreeMap<CoreElementType, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
         for block in blocks {
             let element_type = block.element_type.to_core()?;
-            let n_elements = self.n_elements_of(block.element_type);
+            let n_elements = self.num_elements_of_type(block.element_type);
             let expected = n_elements.checked_mul(n_components).ok_or_else(|| {
                 Error::InvalidArgument(format!(
                     "field '{name}' on {element_type:?} has {n_elements} elements x \
@@ -371,10 +371,18 @@ impl UMesh {
             .ok_or_else(|| Error::InvalidArgument(format!("field '{name}' is not contiguous")))
     }
 
-    /// Whether the mesh carries a node-support block.
+    /// Node ids referenced by the mesh elements, sorted ascending.
     #[must_use]
-    pub fn has_node_block(&self) -> bool {
-        self.mesh.node_block_ids().is_some()
+    pub fn used_nodes(&self) -> Vec<usize> {
+        self.mesh.used_nodes()
+    }
+
+    /// Node ids of the current node support, or an empty vector when none exists.
+    #[must_use]
+    pub fn node_block_ids(&self) -> Vec<usize> {
+        self.mesh
+            .node_block_ids()
+            .map_or_else(Vec::new, |ids| ids.to_vec())
     }
 
     /// Names of the fields carried by the node support, sorted.
@@ -442,10 +450,11 @@ impl UMesh {
     }
 
     /// Removes node field `name`, returning its row-major values.
-    pub fn remove_node_field(&mut self, name: &str) -> Vec<f64> {
+    pub fn remove_node_field(&mut self, name: &str) -> Result<Vec<f64>, Error> {
         self.mesh
             .remove_node_field(name)
-            .map_or_else(Vec::new, |values| values.iter().copied().collect())
+            .map(|values| values.iter().copied().collect())
+            .ok_or_else(|| Error::InvalidArgument(format!("mesh has no node field named '{name}'")))
     }
 
     /// Returns the row-major values of node field `name` at one node.
@@ -458,14 +467,8 @@ impl UMesh {
 
     /// Number of nodes in the mesh.
     #[must_use]
-    pub fn n_nodes(&self) -> usize {
+    pub fn num_nodes(&self) -> usize {
         self.mesh.coords().nrows()
-    }
-
-    /// Number of used nodes, i.e. the size of a node-field support.
-    #[must_use]
-    pub fn n_used_nodes(&self) -> usize {
-        self.mesh.used_nodes().len()
     }
 
     /// Coordinate dimension (1, 2 or 3).
@@ -485,7 +488,7 @@ impl UMesh {
 
     /// Number of cells carried by one element type, or 0 if the block is absent.
     #[must_use]
-    pub fn n_elements_of(&self, element_type: ElementType) -> usize {
+    pub fn num_elements_of_type(&self, element_type: ElementType) -> usize {
         element_type
             .to_core()
             .ok()
@@ -637,7 +640,7 @@ impl UMesh {
 
     /// Total number of cells over all element types.
     #[must_use]
-    pub fn n_elements(&self) -> usize {
+    pub fn num_elements(&self) -> usize {
         self.mesh.num_elements()
     }
 

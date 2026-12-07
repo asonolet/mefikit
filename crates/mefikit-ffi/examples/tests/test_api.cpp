@@ -96,16 +96,16 @@ void test_mesh_accessors_and_med() {
   mesh->add_group("wall", mefikit::ElementType::QUAD4, {0, 2});
   mesh->add_group("extra", mefikit::ElementType::QUAD4, {1, 3});
 
-  check(mesh->n_nodes() == 9, "n_nodes");
-  check(mesh->n_elements() == 4, "n_elements");
+  check(mesh->num_nodes() == 9, "num_nodes");
+  check(mesh->num_elements() == 4, "num_elements");
   check(mesh->space_dimension() == 2, "space_dimension");
   check(mesh->topological_dimension() == mefikit::Dimension::D2,
         "topological_dimension");
   check(!mesh->is_empty(), "mesh should not be empty");
-  check(mesh->n_elements_of(mefikit::ElementType::QUAD4) == 4,
-        "n_elements_of(QUAD4)");
-  check(mesh->n_elements_of(mefikit::ElementType::TRI3) == 0,
-        "n_elements_of(TRI3)");
+  check(mesh->num_elements_of_type(mefikit::ElementType::QUAD4) == 4,
+        "num_elements_of_type(QUAD4)");
+  check(mesh->num_elements_of_type(mefikit::ElementType::TRI3) == 0,
+        "num_elements_of_type(TRI3)");
 
   const rust::Vec<mefikit::ElementType> types = mesh->element_types();
   check(types.size() == 1 && types[0] == mefikit::ElementType::QUAD4,
@@ -219,7 +219,7 @@ void test_mesh_accessors_and_med() {
   auto geometry = mefikit::MedFile::read_mesh(file.path, "fluid", *geometry_selection);
   check(geometry->field_names().empty(), "geometry-only fields");
   check(contains(geometry->group_names(), "wall"), "geometry-only groups");
-  check(geometry->n_elements() == 4, "geometry-only elements");
+  check(geometry->num_elements() == 4, "geometry-only elements");
 
   auto empty_selection = mefikit::MeshSelection::none();
   auto unlisted = mefikit::MedFile::read_mesh(file.path, "fluid", *empty_selection);
@@ -247,7 +247,7 @@ void test_mesh_accessors_and_med() {
   check(container->keys().size() == 1, "MED container key count");
   {
     const mefikit::UMesh &fluid = container->mesh("fluid");
-    check(fluid.n_elements() == 4, "MED container mesh");
+    check(fluid.num_elements() == 4, "MED container mesh");
   }
   {
     mefikit::UMesh &fluid = container->mesh_mut("fluid");
@@ -283,7 +283,7 @@ void test_mesh_accessors_and_med() {
   mesh->write(generic_file.path);
   auto reread = mefikit::UMesh::read(generic_file.path);
   reread->validate_structure();
-  check(reread->n_elements() == 4, "generic UMesh read/write");
+  check(reread->num_elements() == 4, "generic UMesh read/write");
   check(contains(reread->field_names(), "pressure"),
         "generic UMesh field round-trip");
 }
@@ -343,9 +343,10 @@ void test_transfer_matrix() {
 
 void test_node_fields() {
   auto mesh = make_grid(1, 0.0, 1.0);
-  check(!mesh->has_node_block(), "fresh mesh has no node fields");
+  check(mesh->node_block_ids().empty(), "fresh mesh has no node fields");
+  check(mesh->used_nodes().size() == 4, "used node count");
   mesh->set_node_field("T", 1, {1.0, 2.0, 3.0, 4.0});
-  check(mesh->has_node_block(), "node field was created");
+  check(mesh->node_block_ids().size() == 4, "node support was created");
   check(contains(mesh->node_field_names(), "T"), "node field name");
   const auto info = mesh->node_field_info("T");
   check(info.n_elements == 4 && info.n_components == 1,
@@ -353,19 +354,27 @@ void test_node_fields() {
   const auto values = mesh->node_field_values("T");
   check(values.size() == 4, "node field value count");
   check_close(values[3], 4.0, "last node value");
-  check(mesh->n_elements() == 1, "node fields are not a geometric block");
+  check(mesh->num_elements() == 1, "node fields are not a geometric block");
 
   TempFile file{temp_med_path("_nodes")};
   mesh->write(file.path);
   auto reread = mefikit::UMesh::read(file.path);
-  check(reread->has_node_block(), "node field round-trip");
+  check(reread->node_block_ids().size() == 4, "node field round-trip");
   check(reread->node_field_values("T").size() == 4,
         "node field round-trip");
-  check(reread->n_elements() == 1, "no PO1 block was written");
+  check(reread->num_elements() == 1, "no PO1 block was written");
 
   check(mesh->remove_node_field("T").size() == 4,
         "node field removal returns values");
-  check(!mesh->has_node_block(), "node fields were removed");
+  check(mesh->node_block_ids().empty(), "node fields were removed");
+
+  bool threw = false;
+  try {
+    mesh->remove_node_field("missing");
+  } catch (const rust::Error &) {
+    threw = true;
+  }
+  check(threw, "removing a missing node field throws");
 }
 
 } // namespace

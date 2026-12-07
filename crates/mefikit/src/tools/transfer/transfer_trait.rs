@@ -73,6 +73,9 @@ pub trait Transfer {
     /// Evaluates the field and stores it in `target` under `name`.
     ///
     /// Returns the previous field if it existed, or `None` if it did not.
+    ///
+    /// The target mesh must still match the support the operator was prepared from. Passing a
+    /// changed mesh is a programming error, not a recoverable input error.
     fn apply_update(
         &self,
         target: &mut UMesh,

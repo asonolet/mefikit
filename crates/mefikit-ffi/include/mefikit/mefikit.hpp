@@ -41,13 +41,12 @@
 // Node fields
 // -----------
 // A mesh may carry optional node fields, stored as per-node arrays (one value
-// per used node, in ascending node order). They are not geometric blocks. Use
-// set_node_field() with a row-major `n_used * n_components` array, where
-// n_used_nodes() returns n_used. MED writes such fields as ON_NODES data,
-// filling unused coordinates with NaN. has_node_block() reports whether a
-// support is present; it becomes false once the last node field is removed.
-// Node fields are accessed by name through node_field_names() /
-// node_field_values().
+// per used node, in ascending node order). They are not geometric blocks.
+// used_nodes() returns the support ids; set_node_field() expects a row-major
+// `used_nodes().size() * n_components` array. node_block_ids() returns the
+// current support, or an empty vector when no node fields exist. MED writes
+// such fields as ON_NODES data, filling unused coordinates with NaN. Node
+// fields are accessed by name through node_field_names() / node_field_values().
 #pragma once
 
 #include <cstddef>
@@ -69,7 +68,7 @@ struct BlockSpec {
 
 // Sets a field over every element type of one dimension. `blocks` must name
 // exactly the mesh's element types at that dimension, and every block must
-// carry n_elements(et) * n_components values in row-major order.
+// carry num_elements_of_type(et) * n_components values in row-major order.
 inline void set_field(UMesh &mesh, const rust::Str &name,
                       std::size_t n_components,
                       std::initializer_list<BlockSpec> blocks) {
@@ -126,6 +125,13 @@ inline TransferMethod moving_least_squares(std::size_t k,
   method.weighting = weighting;
   return method;
 }
+
+// Source/target support for TransferOperator::prepare_with_support().
+inline Support cell_support(Dimension dimension) {
+  return Support{SupportKind::Cell, dimension};
+}
+
+inline Support node_support() { return Support{SupportKind::Node, Dimension::D0}; }
 
 // Checked entry point for applying a prepared transfer. The raw bridge method
 // takes the target by mutable reference, so passing the same mesh as source and

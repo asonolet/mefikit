@@ -297,6 +297,52 @@ pub(crate) fn expr_field_references<'a>(expr: &'a FieldExpr, out: &mut Vec<&'a s
     expr.field_references(out);
 }
 
+fn has_node_target(expr: &FieldExpr) -> bool {
+    match expr {
+        FieldExpr::Transfer { op, .. } => op.tgt_support() == mf::Support::Node,
+        FieldExpr::BinaryExpr { left, right, .. } => {
+            has_node_target(left) || has_node_target(right)
+        }
+        FieldExpr::UnaryExpr { expr, .. } | FieldExpr::Index(expr, _) => has_node_target(expr),
+        _ => false,
+    }
+}
+
+pub(crate) fn validate_cell_expr(
+    mesh: &mf::UMesh,
+    expr: &FieldExpr,
+    dim: Option<Dimension>,
+) -> PyResult<()> {
+    if has_node_target(expr) {
+        return Err(PyValueError::new_err(
+            "this transfer targets node fields; assign it with node_fields[...] = ... or use \
+             eval_node",
+        ));
+    }
+    let mut references = Vec::new();
+    expr.field_references(&mut references);
+    for name in references {
+        let available = match dim {
+            Some(dim) => mesh.field(name, Some(dim)).is_some(),
+            None => mesh
+                .blocks()
+                .any(|(_, block)| block.fields.contains_key(name)),
+        };
+        if available {
+            continue;
+        }
+        if mesh.node_field(name).is_some() {
+            return Err(PyValueError::new_err(format!(
+                "field '{name}' is a node field; use eval_node or node_fields"
+            )));
+        }
+        return Err(PyValueError::new_err(format!(
+            "field '{name}' is not available as a cell field"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_expr_fields(
     m: &mf::UMesh,
     expr: &FieldExpr,
@@ -311,6 +357,31 @@ pub(crate) fn validate_expr_fields(
                 u8::from(dim)
             )));
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_selection_cell_fields(
+    mesh: &mf::UMesh,
+    sel: &mf::Selection,
+) -> PyResult<()> {
+    let mut references = Vec::new();
+    selection_field_references(sel, &mut references);
+    for name in references {
+        if mesh
+            .blocks()
+            .any(|(_, block)| block.fields.contains_key(name))
+        {
+            continue;
+        }
+        if mesh.node_field(name).is_some() {
+            return Err(PyValueError::new_err(format!(
+                "selection references node field '{name}'; selectors only see cell fields"
+            )));
+        }
+        return Err(PyValueError::new_err(format!(
+            "selection references unknown field '{name}'"
+        )));
     }
     Ok(())
 }
@@ -524,16 +595,7 @@ pub(crate) fn assign_field_at(
 ) -> PyResult<()> {
     match value {
         FieldValue::Expr(expr) => {
-            let mut refs = Vec::new();
-            expr_field_references(&expr, &mut refs);
-            for name in refs {
-                let exists = m.blocks().any(|(_, b)| b.fields.contains_key(name));
-                if !exists {
-                    return Err(PyValueError::new_err(format!(
-                        "expression references unknown field '{name}'"
-                    )));
-                }
-            }
+            validate_cell_expr(m, &expr, forced_dim)?;
             m.eval_update_field(name, forced_dim, *expr);
             Ok(())
         }

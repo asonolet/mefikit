@@ -134,14 +134,14 @@ def install_conversions():
             ids = np.asarray(ids_arr)
             for name in self.node_fields:
                 values = np.asarray(self.node_fields[name].numpy(), dtype=float)
-                if values.ndim == 1:
-                    values = values.reshape(-1, 1)
-                n_comp = values.shape[1]
-                arr = np.full((n_nodes, n_comp), np.nan, dtype=float)
-                for i, node_id in enumerate(ids):
-                    if 0 <= int(node_id) < n_nodes:
-                        arr[int(node_id)] = values[i]
-                if n_comp == 1:
+                values = values.reshape(values.shape[0], -1)
+                if ids.size and (ids.min() < 0 or ids.max() >= n_nodes):
+                    raise ValueError(
+                        f"Node field '{name}' references a node outside the mesh"
+                    )
+                arr = np.full((n_nodes, values.shape[1]), np.nan, dtype=float)
+                arr[ids] = values
+                if values.shape[1] == 1:
                     arr = arr.reshape(n_nodes)
                 point_data[name] = arr
 
@@ -437,14 +437,16 @@ def install_conversions():
                 ids = np.asarray(ids_arr)
                 for name in node_field_names:
                     values = np.asarray(self.node_fields[name].numpy(), dtype=float)
-                    if values.ndim == 1:
-                        values = values.reshape(-1, 1)
-                    n_comp = values.shape[1]
-                    point_values = np.full((n_nodes, n_comp), np.nan, dtype=float)
-                    for i, node_id in enumerate(ids):
-                        if 0 <= int(node_id) < n_nodes:
-                            point_values[int(node_id)] = values[i]
-                    if n_comp == 1:
+                    values = values.reshape(values.shape[0], -1)
+                    if ids.size and (ids.min() < 0 or ids.max() >= n_nodes):
+                        raise ValueError(
+                            f"Node field '{name}' references a node outside the mesh"
+                        )
+                    point_values = np.full(
+                        (n_nodes, values.shape[1]), np.nan, dtype=float
+                    )
+                    point_values[ids] = values
+                    if values.shape[1] == 1:
                         point_values = point_values.reshape(n_nodes)
                     res.point_data[name] = point_values
         return res

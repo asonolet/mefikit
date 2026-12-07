@@ -192,6 +192,19 @@ def test_fields_groups_roundtrip(tmp_path, ext):
     assert sorted(m2.groups["left"].ids()["QUAD4"]) == [0, 2]
 
 
+def test_read_vtk_float32_node_field(tmp_path):
+    mesh = mf.build_cmesh(np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3))
+    grid = mesh.to_pyvista()
+    values = np.arange(grid.n_points, dtype=np.float32)
+    grid.point_data["T32"] = values
+    path = str(tmp_path / "float32.vtu")
+    grid.save(path)
+
+    loaded = mf.UMesh.read(path)
+    assert "T32" in loaded.node_fields
+    np.testing.assert_allclose(loaded.node_fields["T32"].numpy(), values)
+
+
 def test_med_node_field_roundtrip_with_unused_coords(tmp_path):
     path = str(tmp_path / "node_field.med")
     m = mf.UMesh(

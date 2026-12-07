@@ -1244,7 +1244,12 @@ mod tests {
         );
         let values = nd::array![5.0].into_dyn();
         let field = FieldViewD::new(BTreeMap::from([(ElementType::QUAD4, values.view())]));
-        op.apply_update(&mut tgt, "T", &field, FieldNature::Intensive, 0.0);
+        let previous = op.apply_update(&mut tgt, "T", &field, FieldNature::Intensive, 0.0);
+        assert!(previous.is_none());
+        let previous = op
+            .apply_update(&mut tgt, "T", &field, FieldNature::Intensive, 0.0)
+            .expect("the second write replaces the node field");
+        assert_eq!(previous.0[&ElementType::VERTEX][0], 5.0);
         assert!(tgt.node_field("T").is_some());
         assert!(tgt.block(ElementType::VERTEX).unwrap().fields.is_empty());
         tgt.validate_structure().unwrap();

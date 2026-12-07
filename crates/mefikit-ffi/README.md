@@ -93,12 +93,14 @@ represents maps and optional dimensions as `Vec<MedElementCount>` and
 
 ```cpp
 mesh->validate_structure();
-mesh->n_nodes();
-mesh->n_elements();
+mesh->num_nodes();
+mesh->num_elements();
 mesh->space_dimension();
 mesh->topological_dimension();       // mefikit::Dimension
 mesh->element_types();               // rust::Vec<ElementType>
-mesh->n_elements_of(mefikit::ElementType::QUAD4);
+mesh->num_elements_of_type(mefikit::ElementType::QUAD4);
+mesh->used_nodes();                  // sorted node ids referenced by elements
+mesh->node_block_ids();              // node-support ids, empty if none
 mesh->coords();                      // flat (n_nodes, space_dim)
 mesh->regular_connectivity(et);      // flat (n_elements, nodes_per_element)
 mesh->poly_connectivity_data(et);    // flat node list
@@ -176,6 +178,20 @@ The method factories are `constant_piecewise(PointLocation)`,
 `moving_least_squares(k, weighting, exponent)`. `transfer_field` prepares and
 applies in one call. The checked `mefikit::apply_update` wrapper rejects using
 the same mesh as source and target with `std::invalid_argument`.
+
+Node-supported transfers use the same methods with explicit supports:
+
+```cpp
+auto op = mefikit::TransferOperator::prepare_with_support(
+    *src, *tgt,
+    mefikit::moving_least_squares(4, mefikit::DistanceWeighting::Constant),
+    mefikit::node_support(), mefikit::node_support());
+mefikit::apply_update(*op, *src, "T", *tgt, "T", 0.0,
+                      mefikit::FieldNature::Intensive);
+```
+
+`cell_support(dimension)` selects the usual cell support. The source node ids
+are `used_nodes()`; `node_block_ids()` returns the current target support.
 
 The prepared matrix is read-only accessible:
 

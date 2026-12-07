@@ -74,6 +74,9 @@ pub(crate) fn prepare_with_support(
     src_support: Support,
     tgt_support: Support,
 ) -> TransferOperator {
+    if matches!(src_support, Support::Cell(_)) && matches!(tgt_support, Support::Cell(_)) {
+        return prepare(mesh_src, mesh_tgt, k, weighting);
+    }
     let src_mesh = support_mesh(mesh_src, src_support);
     let tgt_mesh = support_mesh(mesh_tgt, tgt_support);
     let src_view = src_mesh.view();
@@ -99,15 +102,9 @@ fn support_mesh(mesh: &UMeshView, support: Support) -> UMesh {
                 });
             let n = ids.len();
             let coords = mesh.coords().select(ndarray::Axis(0), &ids).to_owned();
-            let mut fields = std::collections::BTreeMap::new();
-            for name in mesh.node_field_names() {
-                if let Some(nf) = mesh.node_field(&name) {
-                    fields.insert(name, nf.values.to_owned().into_shared());
-                }
-            }
             let mut m = UMesh::new(coords.into_shared());
             let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
-            m.add_regular_block(ElementType::VERTEX, conn.into_shared(), Some(fields));
+            m.add_regular_block(ElementType::VERTEX, conn.into_shared(), None);
             m
         }
         Support::Cell(_) => mesh.to_shared(),
