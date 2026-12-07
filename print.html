@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bd4413e3.js";
+            window.path_to_searchindex_js = "searchindex-0c118fb4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-3dcbf833.js"></script>
@@ -769,6 +769,43 @@ through <code>ref[selector] = value</code> writes them. Selectors are:</p>
 <li>an ids dict: <code>{"QUAD4": [0, 3]}</code></li>
 <li>any selection expression: <code>mf.sel.rect(...)</code>, <code>mf.Field("T") &gt; 1.0</code>, …</li>
 </ul>
+<h2 id="the-node-fields-mapping"><a class="header" href="#the-node-fields-mapping">The node-fields mapping</a></h2>
+<p>Node fields (<code>TRUST CHAMPPOINT</code>, MED <code>ON_NODES</code>) live on the mesh’s <strong>used
+nodes</strong>, i.e. the node ids referenced by elements, sorted ascending. They are
+kept out of the element blocks and exposed through <code>mesh.node_fields</code>, a
+dict-like mapping of per-node arrays:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Operation</th><th>Call</th><th>Notes</th></tr>
+</thead>
+<tbody>
+<tr><td>list names</td><td><code>mesh.node_fields.keys()</code> / <code>len()</code> / <code>name in mesh.node_fields</code></td><td>sorted</td></tr>
+<tr><td>read</td><td><code>mesh.node_fields["T"]</code></td><td>a <code>NodeFieldRef</code>; call <code>.numpy()</code> for the values</td></tr>
+<tr><td>write</td><td><code>mesh.node_fields["T"] = array</code></td><td>first axis must match the used-node count</td></tr>
+<tr><td>write expression</td><td><code>mesh.node_fields["T"] = mf.Field("U") * 2</code></td><td>evaluated on the node support</td></tr>
+<tr><td>delete</td><td><code>del mesh.node_fields["T"]</code></td><td>removing the last field drops the support</td></tr>
+<tr><td>rename</td><td><code>mesh.node_fields.rename("T", "T2")</code></td><td></td></tr>
+<tr><td>bulk export</td><td><code>mesh.node_fields.to_dict()</code></td><td><code>{name: array}</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>mesh.used_nodes()</code> returns the sorted node ids referenced by elements and
+<code>mesh.node_block_ids()</code> returns the support ids (or <code>None</code>); the two are always
+equal when node fields exist. <code>NodeFieldRef</code> mirrors <code>FieldRef</code> for the simpler
+single-support case: <code>.numpy()</code> returns the values, <code>.node_ids</code> the matching
+node ids, <code>.shape</code> the component shape, and reductions
+(<code>min</code>, <code>max</code>, <code>sum</code>, <code>mean</code>, <code>var</code>, <code>std</code>) operate over support nodes.
+Node-field expressions use the ordinary <code>mf.Field("T")</code> constructor and are
+evaluated on the node support by <code>mesh.node_fields[...] = ...</code> or
+<code>mesh.eval_node(...)</code>; <code>mesh.eval(...)</code> remains the API for fields stored on element
+blocks.
+Derived meshes (selection, extraction, transforms, reorientation) keep only the
+surviving used nodes. <code>to_pyvista</code> and <code>to_meshio</code> scatter the values onto the
+full coordinate table (unused coordinates become <code>NaN</code>); MED writes them as
+<code>ON_NODES</code> and fills unused coordinates with <code>NaN</code> without compacting the mesh.
+Adding a lower-dimensional block whose nodes are already supported keeps the
+fields; adding used nodes that have no values drops the support.</p>
 <h2 id="the-time-series-mapping"><a class="header" href="#the-time-series-mapping">The time-series mapping</a></h2>
 <p>Steps of a transient field are stored as ordinary fields named
 <code>"&lt;base&gt;_step_&lt;n&gt;_time_&lt;t&gt;"</code>. The <code>mesh.time_series</code> mapping groups them by
@@ -1036,6 +1073,14 @@ operator to any field is then a single fast sparse product:</p>
 </tbody>
 </table>
 </div>
+<p><code>MovingLeastSquares</code> and <code>InverseDistance</code> also accept <code>src_support="nodes"</code>
+and/or <code>tgt_support="nodes"</code> to interpolate node fields. A node target receives
+values in the same used-node order, so the symbolic transfer can be assigned to
+the target mapping with the usual field API:</p>
+<pre><code class="language-python">tgt.node_fields["temperature"] = tr(mf.Field("temperature"))
+</code></pre>
+<p>The target node support is created from its used nodes if it does not exist
+yet. Use <code>tr.eval("temperature")</code> when the eager per-type arrays are needed.</p>
 <p>Weighting kernels for <code>MovingLeastSquares</code> come from
 <code>mf.DistanceWeighting</code>: <code>Constant()</code>, <code>InverseDistance(exponent)</code>
 and <code>Gaussian()</code>.</p>
@@ -1177,6 +1222,7 @@ of cells. Here x has 2 nodes, y 3 and z 4, so the mesh holds
             ),
         },
     },
+    node_block: None,
 }
 </code></pre>
 <p><code>print(volumes)</code> shows the two ingredients. The <strong>coords</strong>
@@ -1254,7 +1300,7 @@ Cell types present : NORM_HEXA8
 </code></pre>
 <pre><code class="language-python">print(volumes.to_pyvista())
 </code></pre>
-<pre><code>UnstructuredGrid (0x78585195b280)
+<pre><code>UnstructuredGrid (0x7fa6a04adc00)
   N Cells:    16
   N Points:   50
   X Bounds:   0.000e+00, 1.000e+00
@@ -1290,7 +1336,7 @@ Cell types present : NORM_HEXA8
 <h2 id="fields-and-groups"><a class="header" href="#fields-and-groups">Fields and groups</a></h2>
 <p>Cell-centered fields and element groups are stored alongside the geometry in every
 format. Coordinates are written once, and each field/group refers to cells through
-the same global cell ordering, so nothing is duplicated per element block.</p>
+the same global cell ordering, so nothing is duplicated per element block:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1352,6 +1398,9 @@ partial = mf.MedFile.read("data/case.med", {"fluid": {"T": -1}, "solid": {}})
 partial.write("data/case.med", mode="update")  # other entries stay untouched
 
 one_mesh = mf.MedFile.read_mesh("data/case.med", "fluid", {"T": 0})
+</code></pre>
+<pre><code>16
+[(0, 0, 0.0), (1, 1, 1.0)]
 </code></pre>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="mesh-extrusions"><a class="header" href="#mesh-extrusions">Mesh extrusions</a></h1>
@@ -2162,7 +2211,7 @@ toto.sqrt()
 toto.tan()
 toto.log10()
 </code></pre>
-<pre><code>&lt;Field at 0x72523d78a7b0&gt;
+<pre><code>&lt;Field at 0x70d9786a65b0&gt;
 </code></pre>
 <h3 id="vector-ops"><a class="header" href="#vector-ops">Vector ops</a></h3>
 <pre><code class="language-python">toto.dot(tata)
@@ -2358,6 +2407,55 @@ mesh2.fields["N"].values()
 top = mesh2.select(mf.sel.group("top")).to_mesh()
 </code></pre>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/fields_files/fields_58_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/fields_files/fields_58_0.png" alt="png"></span></label></p>
+<h2 id="node-fields"><a class="header" href="#node-fields">Node fields</a></h2>
+<p>Fields can also live on <strong>nodes</strong> rather than cells (TRUST <code>CHAMPPOINT</code> /
+MED <code>ON_NODES</code>). Node fields are attached to the mesh’s <strong>used nodes</strong> (the
+nodes referenced by its elements) and exposed through the dict-like
+<code>node_fields</code> mapping. Reading a field returns a <code>NodeFieldRef</code>; use <code>.numpy()</code>
+to get its values in support order:</p>
+<pre><code class="language-python">coords = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+mesh = mf.UMesh(coords)
+mesh.add_regular_block("QUAD4", np.array([[0, 1, 3, 2]], dtype=np.uintp))
+mesh.node_fields["temperature"] = np.array([1.0, 2.0, 3.0, 4.0])
+print("keys:", mesh.node_fields.keys())
+print("reference:", mesh.node_fields["temperature"])
+print("node ids:", mesh.node_fields["temperature"].node_ids)
+print("temperature:", mesh.node_fields["temperature"].numpy())
+print("to_dict:", mesh.node_fields.to_dict())
+</code></pre>
+<pre><code>keys: ['temperature']
+reference: NodeFieldRef("temperature")
+node ids: [0 1 2 3]
+temperature: [1. 2. 3. 4.]
+to_dict: {'temperature': array([1., 2., 3., 4.])}
+</code></pre>
+<h3 id="field-expressions-on-node-fields"><a class="header" href="#field-expressions-on-node-fields">Field expressions on node fields</a></h3>
+<p>Node fields use the ordinary <code>mf.Field</code> expression API. The evaluation
+context (<code>node_fields</code> assignment or <code>eval_node</code>) selects the node support,
+so expressions do not need a node-specific constructor:</p>
+<pre><code class="language-python">mesh.node_fields["doubled"] = mf.Field("temperature") * 2.0
+mesh.node_fields["shifted"] = mf.Field("temperature") + mf.X
+print(mesh.node_fields.keys())
+print("doubled:", mesh.node_fields["doubled"].numpy())
+print("shifted:", mesh.node_fields["shifted"].numpy())
+</code></pre>
+<pre><code>['doubled', 'shifted', 'temperature']
+doubled: [2. 4. 6. 8.]
+shifted: [1. 3. 3. 5.]
+</code></pre>
+<p>Node fields stay in <code>node_fields</code>; they are not inserted into cell blocks.
+The same expressions can be evaluated eagerly with <code>mesh.eval_node(...)</code>.
+When exporting to PyVista, node fields are exposed as point data on the mesh
+coordinates:</p>
+<pre><code class="language-python">mesh.node_fields["norm"] = mf.Field("temperature").abs()
+print("node field names:", mesh.node_fields.keys())
+print("eval_node:", mesh.eval_node(mf.Field("temperature") * 2.0))
+mesh.to_pyvista().plot(scalars="temperature", show_edges=True, point_size=12)
+</code></pre>
+<pre><code>node field names: ['doubled', 'norm', 'shifted', 'temperature']
+eval_node: [2. 4. 6. 8.]
+</code></pre>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/fields_files/fields_64_1.png" alt="png"><span class="img-wrapper"><img src="python_examples/fields_files/fields_64_1.png" alt="png"></span></label></p>
 <hr>
 <blockquote>
 <p><strong>Read next:</strong> <a href="#field-transfers-1">Field transfers</a> moves fields from one mesh to
@@ -2804,7 +2902,7 @@ obtained</em>:</p>
 <tr><td><code>ConstantPiecewise</code></td><td>cell-based</td><td>target cell center located in a source cell (centroid)</td><td>no</td><td>faithful piecewise-constant copy, coarsening</td></tr>
 <tr><td><code>InverseDistance</code></td><td>meshless</td><td><code>k</code> nearest source cell centers, weights <code>1 / r**exponent</code></td><td>no</td><td>cheap local fallback, unrelated point clouds</td></tr>
 <tr><td><code>MovingLeastSquares</code></td><td>meshless</td><td><code>k</code> nearest source cell centers, local fit with a distance kernel</td><td>no</td><td>smooth fields, trend reconstruction</td></tr>
-<tr><td><code>ConservativeP0</code></td><td>overlap</td><td>measure-weighted intersection (same-dim and downcast)</td><td><strong>yes</strong></td><td>keep the target integral exact, ALE / coupling, volume → surface / line</td></tr>
+<tr><td><code>ConservativeP0</code></td><td>overlap</td><td>volumetric intersection with source cells</td><td><strong>yes</strong></td><td>keep mass / energy exact (ALE, coupling)</td></tr>
 </tbody>
 </table>
 </div>
@@ -2873,7 +2971,7 @@ m_tgt.fields["Projection"] = cpt("Measure")
 </code></pre>
 <pre><code class="language-python">m_tgt.to_pyvista().plot(show_edges=True)
 </code></pre>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_8_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_8_0.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_9_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_9_0.png" alt="png"></span></label></p>
 <p>As you can see the <code>"Measure"</code> field from m_src was used to compute the
 <code>"Projection"</code> field on m_tgt. Both meshes are not completely overlapping but
 that is not an issue: cells from m_tgt whose center is not in a cell from m_src
@@ -2921,7 +3019,7 @@ m_tgt.fields["Projection"] = mlsqt("Measure")
 </code></pre>
 <pre><code class="language-python">m_tgt.to_pyvista().plot(show_edges=True)
 </code></pre>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_14_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_14_0.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_15_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_15_0.png" alt="png"></span></label></p>
 <p>As you can see the projection gets a value everywhere, even outside the initial domain. This can lead to bad extrapolations, so it is to your responsability. Here as an example the extrapolated Measure can have negative values.</p>
 <p>Inside the domain the interpolation works like a charm.</p>
 <h3 id="transfer-methods-comparison"><a class="header" href="#transfer-methods-comparison">Transfer methods comparison</a></h3>
@@ -2929,28 +3027,28 @@ m_tgt.fields["Projection"] = mlsqt("Measure")
 <p>Every method is timed on the same grid pair, split between the one-shot
 <strong>prepare</strong> (slow) and the repeated <strong>apply</strong> (fast). The timing loop is hidden
 for readability — it only fills the chart below.</p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_0.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_1.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_1.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_2.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_2.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_3.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_3.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_4.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_4.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_5.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_5.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_6.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_6.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_7.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_7.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_8.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_8.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_9.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_9.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_18_10.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_18_10.png" alt="png"></span></label></p>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_0.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_1.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_1.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_2.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_2.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_3.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_3.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_4.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_4.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_5.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_5.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_6.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_6.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_7.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_7.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_8.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_8.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_9.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_9.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_19_10.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_19_10.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_20_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_20_0.png" alt="png"></span></label></p>
 <h2 id="transfer-of-3d-fields"><a class="header" href="#transfer-of-3d-fields">Transfer of 3D fields</a></h2>
 <p>The same benchmark on a hexahedral grid pair — here <code>ConstantPiecewise</code>,
 <code>InverseDistance</code> and <code>ConservativeP0</code> are timed. The prepare / apply split is
 unchanged:</p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_22_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_22_0.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_22_1.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_22_1.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_22_2.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_22_2.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_22_3.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_22_3.png" alt="png"></span></label></p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_22_4.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_22_4.png" alt="png"></span></label></p>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_23_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_23_0.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_23_1.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_23_1.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_23_2.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_23_2.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_23_3.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_23_3.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_23_4.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_23_4.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_24_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_24_0.png" alt="png"></span></label></p>
 <h2 id="transfer-between-surfaces"><a class="header" href="#transfer-between-surfaces">Transfer between surfaces</a></h2>
 <p>Transfers do not apply to volumetric meshes only: they also work between surface
 meshes, i.e. 2D domains embedded in 3D space. Here <code>sin_mesh</code> builds such a surface
@@ -2968,17 +3066,17 @@ from a coarse surface to a finer one with the <code>InverseDistance</code> inter
 coarse.measure_update()
 coarse.to_pyvista().plot(show_edges=True)
 </code></pre>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_26_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_26_0.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_27_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_27_0.png" alt="png"></span></label></p>
 <pre><code class="language-python">fine = sin_mesh(20)
 fine.to_pyvista().plot(show_edges=True)
 </code></pre>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_27_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_27_0.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_28_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_28_0.png" alt="png"></span></label></p>
 <pre><code class="language-python">tr = mf.transfer.InverseDistance(coarse, fine)
 fine.fields["Measure"] = tr("Measure")
 </code></pre>
 <pre><code class="language-python">fine.to_pyvista().plot()
 </code></pre>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_29_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_29_0.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_30_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_30_0.png" alt="png"></span></label></p>
 <h2 id="comparison-to-medcoupling"><a class="header" href="#comparison-to-medcoupling">Comparison to medcoupling</a></h2>
 <pre><code class="language-python">import medcoupling as mc
 from medcoupling import MEDCouplingRemapper
@@ -3000,7 +3098,7 @@ t2 = time.time()
 mf_prepare = t1 - t0
 mf_apply = t2 - t1
 </code></pre>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_33_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_33_0.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_34_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_34_0.png" alt="png"></span></label></p>
 <pre><code class="language-python">mc_src = m_src.to_mc()
 mc_tgt = m_tgt.to_mc()
 
@@ -3022,7 +3120,7 @@ mf_f = m_tgt.fields["Measure"].numpy()
 mc_f = f_tgt.getArray().toNumPyArray()
 assert np.allclose(mc_f, mf_f)
 </code></pre>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_36_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_36_0.png" alt="png"></span></label></p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_37_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_37_0.png" alt="png"></span></label></p>
 <h2 id="using-transfer-as-a-fieldexpressions"><a class="header" href="#using-transfer-as-a-fieldexpressions">Using transfer as a FieldExpressions</a></h2>
 <pre><code class="language-python">trsf = mf.transfer.ConservativeP0(m_src, m_tgt)
 rho = 3.0 * mf.X + mf.Y.square()
@@ -3039,37 +3137,44 @@ m_tgt.fields["temp"] = trsf(rho)   # uncovered cells -&gt; NaN, covered cells -&
 <p>Cells covered by the source are transferred correctly; only the uncovered cells
 differ because of the chosen default value.</p>
 </blockquote>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_40_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_40_0.png" alt="png"></span></label></p>
-<h2 id="saving-and-reusing-a-prepared-operator"><a class="header" href="#saving-and-reusing-a-prepared-operator">Saving and reusing a prepared operator</a></h2>
-<p>Building a transfer operator is the expensive part; applying it is a sparse
-matrix-vector product. An operator can be written to disk and loaded back in a
-later session:</p>
-<pre><code class="language-python">trsf = mf.transfer.ConservativeP0(m_src, m_tgt, def_val=np.nan)
-trsf.save("transfer.npz")
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_41_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_41_0.png" alt="png"></span></label></p>
+<h2 id="transferring-node-fields"><a class="header" href="#transferring-node-fields">Transferring node fields</a></h2>
+<p><code>MovingLeastSquares</code> and <code>InverseDistance</code> can use node fields as source
+and/or target with <code>src_support="nodes"</code> and <code>tgt_support="nodes"</code>. Node
+fields are carried by ordinary geometric meshes; no <code>VERTEX</code> point-cloud
+block is needed. Both sides use the same dict-like <code>node_fields</code> mapping and
+the same symbolic transfer API. Here the source is a <code>TRI3</code> mesh and the
+target is a <code>QUAD4</code> mesh of the same dimension:</p>
+<pre><code class="language-python">node_src = mf.build_cmesh(
+    np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3)
+).simplexize()  # TRI3 mesh
+node_src.node_fields["temperature"] = node_src.coords()[:, 0] + node_src.coords()[:, 1]
 
-# src_mesh is required; tgt_mesh is optional but enables stronger validation.
-loaded = mf.transfer.load("transfer.npz", src_mesh=m_src, tgt_mesh=m_tgt)
-m_tgt.fields["temp"] = loaded("temp")
-</code></pre>
-<p>The file is a standard NumPy <code>.npz</code> archive, so it can also be opened without
-mefikit:</p>
-<pre><code class="language-python">import scipy.sparse as sp
+node_tgt = mf.build_cmesh(
+    np.linspace(0.0, 1.0, 4), np.linspace(0.0, 1.0, 4)
+)  # QUAD4 mesh
 
-matrix = sp.load_npz("transfer.npz")  # CSR matrix
+node_trsf = mf.transfer.MovingLeastSquares(
+    node_src,
+    node_tgt,
+    k=4,
+    src_support="nodes",
+    tgt_support="nodes",
+)
+node_tgt.node_fields["temperature"] = node_trsf(mf.Field("temperature"))
+print(node_tgt.node_fields.keys())
+print("node ids:", node_tgt.node_fields["temperature"].node_ids)
+print("values:", node_tgt.node_fields["temperature"].numpy())
 </code></pre>
-<p>The CSR matrix has one row per target cell and one column per source cell.
-Blocks are stored by element type; the file metadata records each block’s
-element type, size and explicit row/column offset. <code>mf.transfer.load</code> uses those
-offsets to remap columns to the current in-memory element-type order, so files
-remain valid if new element types are inserted into the enum later. The extra
-<code>mefikit_meta</code> array contains the JSON metadata; SciPy ignores it.</p>
-<p>On load, mefikit checks the CSR structure (row pointers, index bounds, array
-lengths), the method parameters, and, when meshes are supplied, the per-element-
-type block counts of both meshes. A mismatch raises <code>ValueError</code> with the
-expected and actual blocks. Validation is structural: it does not compare cell
-coordinates, so a saved operator is only meaningful for the geometry it was
-built from. Pass <code>compressed=False</code> to <code>save</code> if you prefer uncompressed
-(faster) I/O.</p>
+<pre><code>['temperature']
+node ids: [ 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15]
+values: [0.         0.33333333 0.66666667 1.         0.33333333 0.66666667
+ 1.         1.33333333 0.66666667 1.         1.33333333 1.66666667
+ 1.         1.33333333 1.66666667 2.        ]
+</code></pre>
+<pre><code class="language-python">node_tgt.to_pyvista().plot(scalars="temperature", show_edges=True, point_size=12)
+</code></pre>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="python_examples/transfers_files/transfers_44_0.png" alt="png"><span class="img-wrapper"><img src="python_examples/transfers_files/transfers_44_0.png" alt="png"></span></label></p>
 <h2 id="parallel-transfer-with-mpi"><a class="header" href="#parallel-transfer-with-mpi">Parallel transfer with MPI</a></h2>
 <p>When the source and target meshes are split across MPI ranks,
 <code>mf.transfer.DistributedConservativeP0</code> performs the same conservative P0

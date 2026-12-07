@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-bd4413e3.js";
+            window.path_to_searchindex_js = "../searchindex-0c118fb4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-3dcbf833.js"></script>
@@ -201,7 +201,7 @@ Cell types present : NORM_HEXA8
 </code></pre>
 <pre><code class="language-python">print(volumes.to_pyvista())
 </code></pre>
-<pre><code>UnstructuredGrid (0x78585195b280)
+<pre><code>UnstructuredGrid (0x7fa6a04adc00)
   N Cells:    16
   N Points:   50
   X Bounds:   0.000e+00, 1.000e+00
@@ -237,7 +237,7 @@ Cell types present : NORM_HEXA8
 <h2 id="fields-and-groups"><a class="header" href="#fields-and-groups">Fields and groups</a></h2>
 <p>Cell-centered fields and element groups are stored alongside the geometry in every
 format. Coordinates are written once, and each field/group refers to cells through
-the same global cell ordering, so nothing is duplicated per element block.</p>
+the same global cell ordering, so nothing is duplicated per element block:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -299,6 +299,9 @@ partial = mf.MedFile.read("data/case.med", {"fluid": {"T": -1}, "solid": {}})
 partial.write("data/case.med", mode="update")  # other entries stay untouched
 
 one_mesh = mf.MedFile.read_mesh("data/case.med", "fluid", {"T": 0})
+</code></pre>
+<pre><code>16
+[(0, 0, 0.0), (1, 1, 1.0)]
 </code></pre>
 
                     </main>

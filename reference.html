@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bd4413e3.js";
+            window.path_to_searchindex_js = "searchindex-0c118fb4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-3dcbf833.js"></script>
@@ -250,6 +250,43 @@ through <code>ref[selector] = value</code> writes them. Selectors are:</p>
 <li>an ids dict: <code>{"QUAD4": [0, 3]}</code></li>
 <li>any selection expression: <code>mf.sel.rect(...)</code>, <code>mf.Field("T") &gt; 1.0</code>, …</li>
 </ul>
+<h2 id="the-node-fields-mapping"><a class="header" href="#the-node-fields-mapping">The node-fields mapping</a></h2>
+<p>Node fields (<code>TRUST CHAMPPOINT</code>, MED <code>ON_NODES</code>) live on the mesh’s <strong>used
+nodes</strong>, i.e. the node ids referenced by elements, sorted ascending. They are
+kept out of the element blocks and exposed through <code>mesh.node_fields</code>, a
+dict-like mapping of per-node arrays:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Operation</th><th>Call</th><th>Notes</th></tr>
+</thead>
+<tbody>
+<tr><td>list names</td><td><code>mesh.node_fields.keys()</code> / <code>len()</code> / <code>name in mesh.node_fields</code></td><td>sorted</td></tr>
+<tr><td>read</td><td><code>mesh.node_fields["T"]</code></td><td>a <code>NodeFieldRef</code>; call <code>.numpy()</code> for the values</td></tr>
+<tr><td>write</td><td><code>mesh.node_fields["T"] = array</code></td><td>first axis must match the used-node count</td></tr>
+<tr><td>write expression</td><td><code>mesh.node_fields["T"] = mf.Field("U") * 2</code></td><td>evaluated on the node support</td></tr>
+<tr><td>delete</td><td><code>del mesh.node_fields["T"]</code></td><td>removing the last field drops the support</td></tr>
+<tr><td>rename</td><td><code>mesh.node_fields.rename("T", "T2")</code></td><td></td></tr>
+<tr><td>bulk export</td><td><code>mesh.node_fields.to_dict()</code></td><td><code>{name: array}</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>mesh.used_nodes()</code> returns the sorted node ids referenced by elements and
+<code>mesh.node_block_ids()</code> returns the support ids (or <code>None</code>); the two are always
+equal when node fields exist. <code>NodeFieldRef</code> mirrors <code>FieldRef</code> for the simpler
+single-support case: <code>.numpy()</code> returns the values, <code>.node_ids</code> the matching
+node ids, <code>.shape</code> the component shape, and reductions
+(<code>min</code>, <code>max</code>, <code>sum</code>, <code>mean</code>, <code>var</code>, <code>std</code>) operate over support nodes.
+Node-field expressions use the ordinary <code>mf.Field("T")</code> constructor and are
+evaluated on the node support by <code>mesh.node_fields[...] = ...</code> or
+<code>mesh.eval_node(...)</code>; <code>mesh.eval(...)</code> remains the API for fields stored on element
+blocks.
+Derived meshes (selection, extraction, transforms, reorientation) keep only the
+surviving used nodes. <code>to_pyvista</code> and <code>to_meshio</code> scatter the values onto the
+full coordinate table (unused coordinates become <code>NaN</code>); MED writes them as
+<code>ON_NODES</code> and fills unused coordinates with <code>NaN</code> without compacting the mesh.
+Adding a lower-dimensional block whose nodes are already supported keeps the
+fields; adding used nodes that have no values drops the support.</p>
 <h2 id="the-time-series-mapping"><a class="header" href="#the-time-series-mapping">The time-series mapping</a></h2>
 <p>Steps of a transient field are stored as ordinary fields named
 <code>"&lt;base&gt;_step_&lt;n&gt;_time_&lt;t&gt;"</code>. The <code>mesh.time_series</code> mapping groups them by
@@ -517,6 +554,14 @@ operator to any field is then a single fast sparse product:</p>
 </tbody>
 </table>
 </div>
+<p><code>MovingLeastSquares</code> and <code>InverseDistance</code> also accept <code>src_support="nodes"</code>
+and/or <code>tgt_support="nodes"</code> to interpolate node fields. A node target receives
+values in the same used-node order, so the symbolic transfer can be assigned to
+the target mapping with the usual field API:</p>
+<pre><code class="language-python">tgt.node_fields["temperature"] = tr(mf.Field("temperature"))
+</code></pre>
+<p>The target node support is created from its used nodes if it does not exist
+yet. Use <code>tr.eval("temperature")</code> when the eager per-type arrays are needed.</p>
 <p>Weighting kernels for <code>MovingLeastSquares</code> come from
 <code>mf.DistanceWeighting</code>: <code>Constant()</code>, <code>InverseDistance(exponent)</code>
 and <code>Gaussian()</code>.</p>
