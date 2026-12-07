@@ -480,7 +480,7 @@ def test_node_fields_are_scattered_for_pyvista():
     assert np.allclose(values[[1, 3, 4]], [2.0, 4.0, 5.0])
 
 
-def test_node_fields_are_not_cell_selectors():
+def test_node_fields_are_not_element_selectors():
     mesh = _unused_coords_mesh()
     mesh.node_fields["T"] = np.array([2.0, 4.0, 5.0])
 
@@ -553,7 +553,7 @@ def test_node_field_reference_and_expression_api():
     assert len(ref) == 3
     assert ref.mean() == pytest.approx(11.0 / 3.0)
 
-    # `mesh.eval` stays cell-only; node fields must use `eval_node`.
+    # `mesh.eval` stays element-only; node fields must use `eval_node`.
     with pytest.raises(ValueError, match="node field"):
         mesh.eval(mf.Field("T"))
     with pytest.raises(ValueError, match="node field"):
@@ -584,8 +584,15 @@ def test_node_field_reference_and_expression_api():
 
     other = _unused_coords_mesh()
     other.node_fields["T"] = np.array([20.0, 40.0, 50.0])
+    mesh.node_fields["copied"] = other.node_fields["T"]
+    assert np.allclose(mesh.node_fields["copied"].numpy(), [20.0, 40.0, 50.0])
+
+    different_support = mf.build_cmesh(
+        np.linspace(0.0, 1.0, 2), np.linspace(0.0, 1.0, 2)
+    )
+    different_support.node_fields["T"] = np.ones(different_support.num_nodes())
     with pytest.raises(ValueError, match="another mesh"):
-        mesh.node_fields["copied"] = other.node_fields["T"]
+        mesh.node_fields["bad"] = different_support.node_fields["T"]
 
     values = mesh.node_fields.values()
     assert all(isinstance(value, mf.NodeFieldRef) for value in values)

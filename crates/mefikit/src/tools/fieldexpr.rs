@@ -680,12 +680,18 @@ impl MeshEvalUpdatable for UMesh {
 
 /// Trait for evaluating field expressions on a mesh's node support.
 pub trait MeshNodeEvaluable {
+    /// Builds the temporary `VERTEX` mesh used to evaluate `expr` on the node support.
+    ///
+    /// Only the node fields referenced by the expression are copied. When the mesh has no node
+    /// support yet, the support ids are derived from [`UMeshBase::node_support_ids`].
+    fn node_expression_mesh(&self, expr: &FieldExpr) -> Result<UMesh, String>;
+
     /// Evaluates an expression on the node support, returning values in support order.
     ///
     /// The expression uses ordinary [`FieldExpr::Field`] references: it is evaluated on a
     /// temporary `VERTEX` mesh built from the support coordinates and node fields, with
     /// [`Dimension::D0`]. When the mesh has no node support yet, the support is derived from
-    /// [`UMeshBase::used_nodes`] for this evaluation only; storing the result creates the
+    /// [`UMeshBase::node_support_ids`] for this evaluation only; storing the result creates the
     /// persistent support.
     fn eval_node_field(&self, expr: FieldExpr) -> Result<nd::ArcArrayD<f64>, String>;
 }
@@ -709,23 +715,15 @@ where
     F: nd::Data<Elem = f64>,
     G: nd::Data<Elem = usize>,
 {
-    fn eval_node_field(&self, expr: FieldExpr) -> Result<nd::ArcArrayD<f64>, String> {
-        let ids: Vec<usize> = if let Some(ids) = self.node_block_ids() {
-            ids.to_vec()
-        } else {
-            let used = self.used_nodes();
-            if used.is_empty() {
-                (0..self.coords().nrows()).collect()
-            } else {
-                used
-            }
-        };
+    fn node_expression_mesh(&self, expr: &FieldExpr) -> Result<UMesh, String> {
+        let ids = self.node_support_ids();
         let n = ids.len();
         let coords = self
             .coords()
             .select(nd::Axis(0), ids.as_slice())
             .to_owned()
             .into_shared();
+
         let mut references = Vec::new();
         expr.field_references(&mut references);
         references.sort_unstable();
@@ -733,9 +731,13 @@ where
 
         let mut fields: BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
         for name in &references {
-            if let Some(field) = self.node_field(name) {
-                fields.insert((*name).to_string(), field.values.to_owned().into_shared());
-            }
+            let field = self.node_field(name).ok_or_else(|| {
+                format!(
+                    "expression references node field '{name}', which is not available on this \
+                     mesh"
+                )
+            })?;
+            fields.insert((*name).to_string(), field.values.to_owned().into_shared());
         }
 
         let mut temp = UMesh::new(coords);
@@ -746,16 +748,11 @@ where
             connectivity.into_shared(),
             Some(fields),
         );
+        Ok(temp)
+    }
 
-        for name in references {
-            if temp.field(name, Some(Dimension::D0)).is_none() {
-                return Err(format!(
-                    "expression references node field '{name}', which is not available on this \
-                     mesh"
-                ));
-            }
-        }
-
+    fn eval_node_field(&self, expr: FieldExpr) -> Result<nd::ArcArrayD<f64>, String> {
+        let temp = self.node_expression_mesh(&expr)?;
         let view = temp.view();
         let result = expr.evaluate(&view, Some(Dimension::D0));
         let values = result

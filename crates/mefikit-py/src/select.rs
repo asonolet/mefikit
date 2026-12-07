@@ -16,8 +16,8 @@ use super::element_ids::{PyElementIds, ids_to_pydict};
 use super::pyfield::PyField;
 use super::pyumesh::PyUMesh;
 use crate::pyfields::{
-    ReduceOp, measure_weighted, reduce_blocks, reduce_to_py, validate_expr_fields,
-    validate_selection_cell_fields,
+    ReduceOp, measure_weighted, reduce_blocks, reduce_to_py, validate_field_expr_at,
+    validate_selection_fields,
 };
 
 #[pyclass(str, from_py_object)]
@@ -219,7 +219,7 @@ fn is_wildcard(obj: &Bound<'_, PyAny>) -> bool {
 pub(crate) fn resolve_selector(mesh: &mf::UMesh, selector: Selector) -> PyResult<mf::ElementIds> {
     match selector {
         Selector::Expr(expr) => {
-            validate_selection_cell_fields(mesh, &expr)?;
+            validate_selection_fields(mesh, &expr, None)?;
             Ok(mesh.select_ids(expr, None))
         }
         Selector::Ids(ids) => Ok(ids),
@@ -251,7 +251,7 @@ impl PySelectionResult {
                 PyValueError::new_err("cannot reduce over a mesh without elements")
             })?;
             let expr_ref: FieldExpr = fexpr.clone().into();
-            validate_expr_fields(inner, &expr_ref, dim)?;
+            validate_field_expr_at(inner, &expr_ref, dim)?;
             let evaluated = inner.eval_field(Some(dim), fexpr.into());
             let mut blocks: Vec<nd::ArrayD<f64>> = Vec::new();
             for (et, arr) in evaluated.0.iter() {
@@ -285,7 +285,7 @@ impl PySelectionResult {
                 PyValueError::new_err("cannot integrate over a mesh without elements")
             })?;
             let expr_ref: FieldExpr = fexpr.clone().into();
-            validate_expr_fields(inner, &expr_ref, dim)?;
+            validate_field_expr_at(inner, &expr_ref, dim)?;
             let evaluated = inner.eval_field(Some(dim), fexpr.into());
             let measures = mf::measure(&inner.view(), Some(dim));
             let mut blocks: Vec<nd::ArrayD<f64>> = Vec::new();

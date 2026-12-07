@@ -143,6 +143,9 @@ impl TransferOperator {
                 "the target mesh changed since the operator was prepared".to_owned(),
             ));
         }
+        self.operator
+            .validate_target_support(&tgt.mesh.view())
+            .map_err(Error::InvalidArgument)?;
 
         let field = if node_source {
             let field = src.mesh.node_field(field_name).ok_or_else(|| {

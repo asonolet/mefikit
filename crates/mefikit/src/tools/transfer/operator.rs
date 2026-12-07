@@ -124,6 +124,20 @@ impl Support {
             Self::Node => Dimension::D0,
         }
     }
+
+    /// Checks that this support is meaningful for `mesh`.
+    pub fn validate_for_mesh(self, mesh: &UMeshView) -> Result<(), String> {
+        if let Self::Cell(dimension) = self
+            && let Some(topological) = mesh.topological_dimension()
+            && dimension != topological
+        {
+            return Err(format!(
+                "cell support dimension {dimension:?} does not match the mesh topological \
+                 dimension {topological:?}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A unified sparse transfer operator, shared by all four transfer methods.
@@ -210,6 +224,23 @@ impl TransferOperator {
             .iter()
             .map(|(_, rows)| rows.target_measure.len())
             .sum()
+    }
+
+    /// Checks that `target` still has the expected number of support nodes.
+    ///
+    /// Only the node count is compared; the support ids are not stored in the operator, so
+    /// callers must ensure the target support is the one the operator was prepared for.
+    pub fn validate_target_support(&self, target: &UMeshView) -> Result<(), String> {
+        if self.tgt_support == Support::Node {
+            let n_support = target.node_support_len();
+            if n_support != self.n_tgt() {
+                return Err(format!(
+                    "the target node support has {n_support} nodes, but this transfer expects {}",
+                    self.n_tgt()
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Source element blocks, in the order used to flatten the source field arrays.

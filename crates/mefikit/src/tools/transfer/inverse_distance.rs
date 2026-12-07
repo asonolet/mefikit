@@ -93,17 +93,7 @@ pub(crate) fn prepare_with_support(
 fn support_mesh(mesh: &UMeshView, support: Support) -> UMesh {
     match support {
         Support::Node => {
-            let ids: Vec<usize> = mesh
-                .node_block_ids()
-                .map(|ids| ids.to_vec())
-                .unwrap_or_else(|| {
-                    let used = mesh.used_nodes();
-                    if used.is_empty() {
-                        (0..mesh.coords().nrows()).collect()
-                    } else {
-                        used
-                    }
-                });
+            let ids = mesh.node_support_ids();
             let n = ids.len();
             let coords = mesh.coords().select(ndarray::Axis(0), &ids).to_owned();
             let mut m = UMesh::new(coords.into_shared());

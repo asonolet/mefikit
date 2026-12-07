@@ -101,7 +101,8 @@ node ids, `.shape` the component shape, and reductions
 (`min`, `max`, `sum`, `mean`, `var`, `std`) operate over support nodes.
 Node-field expressions use the ordinary `mf.Field("T")` constructor and are
 evaluated on the node support by `mesh.node_fields[...] = ...` or
-`mesh.eval_node(...)`; `mesh.eval(...)` keeps its cell-field meaning.
+`mesh.eval_node(...)`; `mesh.eval(...)` remains the API for fields stored on element
+blocks.
 Derived meshes (selection, extraction, transforms, reorientation) keep only the
 surviving used nodes. `to_pyvista` and `to_meshio` scatter the values onto the
 full coordinate table (unused coordinates become `NaN`); MED writes them as

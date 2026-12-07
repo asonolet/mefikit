@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use mefikit::prelude as mf;
 use mefikit::tools::Transfer;
+use mefikit::tools::fieldexpr::MeshNodeEvaluable;
 use mefikit::tools::meshless::DistanceWeighting;
 
 fn map_transfer_err(err: mf::MefikitIOError) -> PyErr {
@@ -44,10 +45,9 @@ fn field_nature(extensive: bool) -> mf::FieldNature {
 }
 
 fn parse_support(s: Option<&str>, mesh: &mf::UMesh) -> PyResult<mf::Support> {
-    let default = || mf::Support::Cell(mesh.topological_dimension().unwrap_or(mf::Dimension::D3));
-    match s {
-        None => Ok(default()),
-        Some("nodes") => Ok(mf::Support::Node),
+    let support = match s {
+        None => mf::Support::Cell(mesh.topological_dimension().unwrap_or(mf::Dimension::D3)),
+        Some("nodes") => mf::Support::Node,
         Some(other) => {
             let dimension = other.parse::<u8>().map_err(|_| {
                 PyValueError::new_err(format!(
@@ -59,60 +59,13 @@ fn parse_support(s: Option<&str>, mesh: &mf::UMesh) -> PyResult<mf::Support> {
                     "invalid support dimension {dimension}: expected 0..3"
                 ))
             })?;
-            if let Some(topological) = mesh.topological_dimension()
-                && dimension != topological
-            {
-                return Err(PyValueError::new_err(format!(
-                    "cell support dimension {} does not match the mesh topological dimension {}",
-                    u8::from(dimension),
-                    u8::from(topological)
-                )));
-            }
-            Ok(mf::Support::Cell(dimension))
+            mf::Support::Cell(dimension)
         }
-    }
-}
-
-/// Node ids of the node support, falling back to used nodes or, for a mesh
-/// with no elements (a point cloud), every coordinate row.
-fn node_support_ids(mesh: &mf::UMesh) -> Vec<usize> {
-    mesh.node_block_ids()
-        .map(|ids| ids.to_vec())
-        .unwrap_or_else(|| {
-            let used = mesh.used_nodes();
-            if used.is_empty() {
-                (0..mesh.coords().nrows()).collect()
-            } else {
-                used
-            }
-        })
-}
-
-/// Builds the temporary VERTEX mesh used to evaluate a node-field expression.
-fn node_expression_mesh(mesh: &mf::UMesh, expr: &mf::fieldexpr::FieldExpr) -> PyResult<mf::UMesh> {
-    let ids = node_support_ids(mesh);
-    let n = ids.len();
-    let coords = mesh.coords().select(ndarray::Axis(0), &ids).to_owned();
-
-    let mut references = Vec::new();
-    expr.field_references(&mut references);
-    references.sort_unstable();
-    references.dedup();
-
-    let mut fields = std::collections::BTreeMap::new();
-    for name in &references {
-        let field = mesh.node_field(name).ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "source mesh has no node field named '{name}' for this expression"
-            ))
-        })?;
-        fields.insert((*name).to_string(), field.values.to_owned().into_shared());
-    }
-
-    let mut vm = mf::UMesh::new(coords.into_shared());
-    let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
-    vm.add_regular_block(mf::ElementType::VERTEX, conn.into_shared(), Some(fields));
-    Ok(vm)
+    };
+    support
+        .validate_for_mesh(&mesh.view())
+        .map_err(PyValueError::new_err)?;
+    Ok(support)
 }
 
 /// Builds a transfer expression for `expr`, to be evaluated later on the target mesh.
@@ -127,7 +80,10 @@ fn transfer_expr<'py>(
     let pyf: PyField = expr.try_into()?;
     let guard = src_mesh.bind(py).borrow();
     let result = if op.src_support() == mf::Support::Node {
-        let vm = node_expression_mesh(&guard.inner, &pyf.inner)?;
+        let vm = guard
+            .inner
+            .node_expression_mesh(&pyf.inner)
+            .map_err(PyValueError::new_err)?;
         Arc::clone(op).expr(&vm, pyf.inner, field_nature(extensive), def_val)
     } else {
         Arc::clone(op).expr(&guard.inner, pyf.inner, field_nature(extensive), def_val)
@@ -147,7 +103,10 @@ fn transfer_eval<'py>(
     let pyf: PyField = expr.try_into()?;
     let guard = src_mesh.bind(py).borrow();
     let field = if op.src_support() == mf::Support::Node {
-        let vm = node_expression_mesh(&guard.inner, &pyf.inner)?;
+        let vm = guard
+            .inner
+            .node_expression_mesh(&pyf.inner)
+            .map_err(PyValueError::new_err)?;
         op.eval(&vm, pyf.inner, field_nature(extensive), def_val)
     } else {
         op.eval(&guard.inner, pyf.inner, field_nature(extensive), def_val)
@@ -189,18 +148,8 @@ fn transfer_apply_update(
         })?
     };
 
-    if op.tgt_support() == mf::Support::Node {
-        let n_support = tgt_mesh
-            .inner
-            .node_block_ids()
-            .map_or_else(|| tgt_mesh.inner.used_nodes().len(), |ids| ids.len());
-        if n_support != op.n_tgt() {
-            return Err(PyValueError::new_err(format!(
-                "the target node support has {n_support} nodes, but this transfer expects {}",
-                op.n_tgt()
-            )));
-        }
-    }
+    op.validate_target_support(&tgt_mesh.inner.view())
+        .map_err(PyValueError::new_err)?;
     op.apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
     Ok(())
 }

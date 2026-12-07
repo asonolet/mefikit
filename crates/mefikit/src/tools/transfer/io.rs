@@ -629,7 +629,7 @@ impl TransferOperator {
         }
 
         if self.src_support() == Support::Node {
-            let expected_source = vec![(ElementType::VERTEX, node_support_len(mesh_src))];
+            let expected_source = vec![(ElementType::VERTEX, mesh_src.node_support_ids().len())];
             if expected_source != self.source_blocks() {
                 return Err(invalid(format!(
                     "source node support has {:?} rows, but the operator expects {:?}",
@@ -668,7 +668,8 @@ impl TransferOperator {
             }
             let actual_target: Vec<(ElementType, usize)> = self.target_blocks().collect();
             if self.tgt_support() == Support::Node {
-                let expected_target = vec![(ElementType::VERTEX, node_support_len(mesh_tgt))];
+                let expected_target =
+                    vec![(ElementType::VERTEX, mesh_tgt.node_support_ids().len())];
                 if expected_target != actual_target {
                     return Err(invalid(format!(
                         "target node support has {:?} rows, but the operator expects {:?}",
@@ -1034,23 +1035,6 @@ fn checked_target_blocks(
         )));
     }
     Ok(result)
-}
-
-/// Number of rows a node-supported operator has for `mesh`.
-///
-/// This mirrors the support-mesh construction: an existing node support wins;
-/// otherwise the used nodes are used, falling back to every coordinate row for
-/// a bare point cloud.
-fn node_support_len(mesh: &UMeshView) -> usize {
-    if let Some(ids) = mesh.node_block_ids() {
-        return ids.len();
-    }
-    let used = mesh.used_nodes();
-    if used.is_empty() {
-        mesh.coords().nrows()
-    } else {
-        used.len()
-    }
 }
 
 fn validate_indptr(indptr: &[usize], n_tgt: usize) -> Result<(), MefikitIOError> {

@@ -128,21 +128,16 @@ def install_conversions():
             cells["polygon"] = polygon_cells
 
         point_data = {}
-        ids_arr = self.node_block_ids()
-        if ids_arr is not None:
+        if self.node_block_ids() is not None:
             n_nodes = self.coords().shape[0]
-            ids = np.asarray(ids_arr)
             for name in self.node_fields:
-                values = np.asarray(self.node_fields[name].numpy(), dtype=float)
-                values = values.reshape(values.shape[0], -1)
-                if ids.size and (ids.min() < 0 or ids.max() >= n_nodes):
-                    raise ValueError(
-                        f"Node field '{name}' references a node outside the mesh"
-                    )
-                arr = np.full((n_nodes, values.shape[1]), np.nan, dtype=float)
-                arr[ids] = values
-                if values.shape[1] == 1:
-                    arr = arr.reshape(n_nodes)
+                arr = np.asarray(
+                    self.node_fields[name].to_full_coords_support(n_nodes, np.nan)
+                )
+                if arr.ndim > 1:
+                    arr = arr.reshape(n_nodes, -1)
+                    if arr.shape[1] == 1:
+                        arr = arr.reshape(n_nodes)
                 point_data[name] = arr
 
         return meshio.Mesh(
@@ -431,23 +426,16 @@ def install_conversions():
                 node_field_names = list(self.node_fields.keys())
             else:
                 node_field_names = [n for n in self.node_fields if n in with_fields]
-            ids_arr = self.node_block_ids()
-            if ids_arr is not None and node_field_names:
+            if self.node_block_ids() is not None and node_field_names:
                 n_nodes = coords.shape[0]
-                ids = np.asarray(ids_arr)
                 for name in node_field_names:
-                    values = np.asarray(self.node_fields[name].numpy(), dtype=float)
-                    values = values.reshape(values.shape[0], -1)
-                    if ids.size and (ids.min() < 0 or ids.max() >= n_nodes):
-                        raise ValueError(
-                            f"Node field '{name}' references a node outside the mesh"
-                        )
-                    point_values = np.full(
-                        (n_nodes, values.shape[1]), np.nan, dtype=float
+                    point_values = np.asarray(
+                        self.node_fields[name].to_full_coords_support(n_nodes, np.nan)
                     )
-                    point_values[ids] = values
-                    if values.shape[1] == 1:
-                        point_values = point_values.reshape(n_nodes)
+                    if point_values.ndim > 1:
+                        point_values = point_values.reshape(n_nodes, -1)
+                        if point_values.shape[1] == 1:
+                            point_values = point_values.reshape(n_nodes)
                     res.point_data[name] = point_values
         return res
 
@@ -641,25 +629,12 @@ def install_conversions():
                     values = field.getArray().toNumPyArray()
                     n_nodes = field.getNumberOfTuples()
                     n_comp = field.getNumberOfComponents()
-                    values = values.reshape(n_nodes, n_comp)
-                    # mefikit node fields live on used nodes, while MED arrays
-                    # cover every coordinate row.
-                    used = np.asarray(res.used_nodes(), dtype=np.intp)
-                    if used.size and int(used[-1]) >= n_nodes:
-                        raise ValueError(
-                            f"Node field '{field.getName()}' has {n_nodes} values "
-                            f"but the mesh references node {int(used[-1])}"
-                        )
-                    if n_nodes != used.size:
-                        if n_nodes != res.num_nodes():
-                            raise ValueError(
-                                f"Node field '{field.getName()}' has {n_nodes} "
-                                f"values for {res.num_nodes()} mesh nodes"
-                            )
-                        values = values[used]
-                    res.node_fields[field.getName()] = (
-                        values if n_comp > 1 else values.reshape(-1)
+                    values = (
+                        values.reshape(n_nodes, n_comp)
+                        if n_comp > 1
+                        else values.reshape(n_nodes)
                     )
+                    res.set_node_field_from_coords(field.getName(), values)
                 else:
                     raise ValueError(
                         "Only ON_CELLS or ON_NODES fields are supported "

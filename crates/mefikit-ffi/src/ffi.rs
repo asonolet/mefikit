@@ -1,8 +1,9 @@
 //! The cxx bridge: the complete C++ API surface.
 //!
 //! The bridge declares meshes (`UMesh`), transfer operators, and MED file
-//! containers/selections. Method bodies live in `crate::mesh`,
-//! `crate::med` and `crate::transfer`.
+//! containers/selections. Method bodies live in `crate::mesh`, `crate::med`
+//! and `crate::transfer`. This layer is a thin adapter; domain validation,
+//! invariants, fallback rules, and algorithms belong in the `mefikit` crate.
 
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};

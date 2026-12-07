@@ -2,7 +2,9 @@
 
 Thin C++ bindings for mefikit, generated with [`cxx`](https://cxx.rs). The
 bindings only convert types and delegate to the Rust implementation; they do
-not add mesh algorithms or reorder connectivity. TRUST keeps its own
+not add mesh algorithms or reorder connectivity. Domain validation, invariants,
+fallback rules, and algorithms live in the `mefikit` crate and are reused by
+every binding. TRUST keeps its own
 TRUST↔`UMesh` conversion (permutations, polyhedra encoding, boundary/dual
 meshes, sub-domains, joints and parallel file naming); these bindings expose the
 generic mesh, MED and transfer data.

@@ -79,6 +79,22 @@ impl PyNodeFieldRef {
         })
     }
 
+    /// Scatters support-order values onto the full coordinate table.
+    #[pyo3(signature = (n_nodes, default=f64::NAN))]
+    pub fn to_full_coords_support<'py>(
+        &self,
+        py: Python<'py>,
+        n_nodes: usize,
+        default: f64,
+    ) -> PyResult<Bound<'py, np::PyArrayDyn<f64>>> {
+        self.with_field(py, |field| {
+            let values = field
+                .to_full_coords_support(n_nodes, default)
+                .map_err(PyValueError::new_err)?;
+            Ok(np::PyArrayDyn::from_owned_array(py, values))
+        })
+    }
+
     pub fn min(&self) -> PyResult<Py<PyAny>> {
         self.reduce_pub(ReduceOp::Min, 0)
     }
@@ -146,11 +162,13 @@ impl PyNodeFieldsMapping {
             let values = guard
                 .inner
                 .node_field(source)
-                .map(|field| field.values.to_owned())
-                .ok_or_else(|| PyKeyError::new_err(source.to_string()))?;
+                .map(|field| field.values.to_owned().into_shared())
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!("no node field named '{source}' available"))
+                })?;
             guard
                 .inner
-                .set_node_field(name, values.into_shared())
+                .set_node_field(name, values)
                 .map_err(PyValueError::new_err)
         })
     }
@@ -159,12 +177,9 @@ impl PyNodeFieldsMapping {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let mut guard = mesh.borrow_mut();
-            let n = guard
-                .inner
-                .node_block_ids()
-                .map(|ids| ids.len())
-                .unwrap_or_else(|| guard.inner.used_nodes().len());
-            let values = nd::Array1::from_elem(n, value).into_dyn().into_shared();
+            let values = nd::Array1::from_elem(guard.inner.node_support_len(), value)
+                .into_dyn()
+                .into_shared();
             guard
                 .inner
                 .set_node_field(name, values)
@@ -260,12 +275,17 @@ impl PyNodeFieldsMapping {
             });
         }
         if let Ok(source) = value.extract::<PyRef<'_, PyNodeFieldRef>>() {
-            if source.mesh.bind(py).as_ptr() != self.mesh.bind(py).as_ptr() {
-                return Err(PyValueError::new_err(
-                    "cannot copy a node field from another mesh",
-                ));
+            if source.mesh.bind(py).as_ptr() == self.mesh.bind(py).as_ptr() {
+                return self.copy_field(name, &source.name);
             }
-            return self.copy_field(name, &source.name);
+            let source_mesh = source.mesh.bind(py);
+            let source_guard = source_mesh.borrow();
+            let target_mesh = self.mesh.bind(py);
+            let mut target_guard = target_mesh.borrow_mut();
+            return target_guard
+                .inner
+                .copy_node_field_from(name, &source_guard.inner, &source.name)
+                .map_err(PyValueError::new_err);
         }
         if let Ok(source) = value.extract::<String>() {
             return self.copy_field(name, &source);
@@ -314,23 +334,10 @@ impl PyNodeFieldsMapping {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let mut guard = mesh.borrow_mut();
-            let inner = &mut guard.inner;
-            if inner.node_field(old_name).is_none() {
-                return Err(PyKeyError::new_err(old_name.to_string()));
-            }
-            if inner.node_field(new_name).is_some() {
-                return Err(PyValueError::new_err(format!(
-                    "node field '{new_name}' already exists"
-                )));
-            }
-            if new_name.is_empty() {
-                return Err(PyValueError::new_err("a node field name may not be empty."));
-            }
-            let values = inner.remove_node_field(old_name).unwrap();
-            inner
-                .set_node_field(new_name, values)
-                .map_err(PyValueError::new_err)?;
-            Ok(())
+            guard
+                .inner
+                .rename_node_field(old_name, new_name)
+                .map_err(PyValueError::new_err)
         })
     }
 }

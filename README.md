@@ -291,6 +291,21 @@ implemented as extension traits or free functions over the mesh types. The
 `mesh-core-layering` pre-commit hook rejects `crate::tools` references in mesh
 production code.
 
+#### Bindings
+
+`crates/mefikit-py` and `crates/mefikit-ffi` are thin adapters over the
+`mefikit` crate. Except for the conversion needed to expose an idiomatic API
+(Python/C++ argument parsing, dtype and shape conversion, Python object
+identity, and error mapping), bindings must not contain non-trivial logic.
+Validation, invariants, fallback rules, algorithms, and domain semantics belong
+in the `mefikit` crate and must be reused by every binding.
+
+Binding-specific API policy is the exception: a binding may enforce rules that
+exist only because of its own API shape, but those rules must stay in the
+binding and must not leak into core types. Core expression types must remain
+context-agnostic; they must not inspect binding-specific or target-specific
+state.
+
 Please use [Conventional Commits](https://www.conventionalcommits.org/) for your
 commit messages (`feat:`, `fix:`, `docs:`, `perf:`, `refactor:`, `test:`, ...).
 The `conventional-pre-commit` hook enforces it, and the automated release

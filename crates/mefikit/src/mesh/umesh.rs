@@ -331,6 +331,32 @@ where
         }
     }
 
+    /// Node ids used by node-field evaluation and transfers.
+    ///
+    /// When a node support exists its ids are returned. Otherwise the used nodes are returned,
+    /// falling back to every coordinate row for an element-free point cloud.
+    pub fn node_support_ids(&self) -> Vec<usize> {
+        self.node_block_ids()
+            .map(|ids| ids.to_vec())
+            .unwrap_or_else(|| {
+                let used = self.used_nodes();
+                if used.is_empty() {
+                    (0..self.coords().nrows()).collect()
+                } else {
+                    used
+                }
+            })
+    }
+
+    /// Number of rows in the node-field storage support.
+    ///
+    /// Unlike [`Self::node_support_ids`], this does not fall back to all coordinates for an
+    /// element-free point cloud: storing node fields requires actual element support.
+    pub fn node_support_len(&self) -> usize {
+        self.node_block_ids()
+            .map_or_else(|| self.used_nodes().len(), |ids| ids.len())
+    }
+
     /// Returns the names of the fields carried by the node-support block.
     pub fn node_field_names(&self) -> Vec<String> {
         self.node_block
@@ -834,6 +860,81 @@ impl UMesh {
             self.node_block = None;
         }
         removed
+    }
+
+    /// Sets a node field from values indexed by the full coordinate table.
+    ///
+    /// The values are restricted to the mesh's used nodes before being stored.
+    pub fn set_node_field_from_coords(
+        &mut self,
+        name: &str,
+        values: nd::ArrayViewD<'_, f64>,
+    ) -> Result<(), String> {
+        if values.ndim() == 0 || values.shape()[0] != self.coords().nrows() {
+            return Err(format!(
+                "Node field '{name}' has shape {:?} but the mesh has {} coordinates.",
+                values.shape(),
+                self.coords().nrows()
+            ));
+        }
+        let used = self.used_nodes();
+        let values = values
+            .select(nd::Axis(0), used.as_slice())
+            .to_owned()
+            .into_dyn()
+            .into_shared();
+        self.set_node_field(name, values)
+    }
+
+    /// Renames a node field in place.
+    pub fn rename_node_field(&mut self, old_name: &str, new_name: &str) -> Result<(), String> {
+        if new_name.is_empty() {
+            return Err("a node field name may not be empty.".to_string());
+        }
+        if old_name == new_name {
+            return Err(format!("node field '{new_name}' already exists"));
+        }
+        let block = self
+            .node_block
+            .as_mut()
+            .ok_or_else(|| format!("no node field named '{old_name}' available"))?;
+        if !block.fields.contains_key(old_name) {
+            return Err(format!("no node field named '{old_name}' available"));
+        }
+        if block.fields.contains_key(new_name) {
+            return Err(format!("node field '{new_name}' already exists"));
+        }
+        let values = block.fields.remove(old_name).expect("field checked above");
+        block.fields.insert(new_name.to_string(), values);
+        Ok(())
+    }
+
+    /// Copies node field `source_name` from another mesh when the support ids match.
+    pub fn copy_node_field_from(
+        &mut self,
+        name: &str,
+        source: &UMesh,
+        source_name: &str,
+    ) -> Result<(), String> {
+        let values = source
+            .node_field(source_name)
+            .map(|field| field.values.to_owned().into_shared())
+            .ok_or_else(|| format!("no node field named '{source_name}' available"))?;
+        let source_ids = source
+            .node_block_ids()
+            .map(|ids| ids.to_vec())
+            .unwrap_or_default();
+        let target_ids = self
+            .node_block_ids()
+            .map(|ids| ids.to_vec())
+            .unwrap_or_else(|| self.used_nodes());
+        if source_ids != target_ids {
+            return Err(
+                "cannot copy a node field from another mesh with a different node support"
+                    .to_string(),
+            );
+        }
+        self.set_node_field(name, values)
     }
 
     /// Returns whether every node in `nodes` is present in the node support.
