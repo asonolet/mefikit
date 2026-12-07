@@ -11,7 +11,7 @@ use super::conservative_p0;
 use super::constant_piecewise;
 use super::inverse_distance;
 use super::moving_least_squares;
-use super::operator::{TransferMethod, TransferOperator};
+use super::operator::{Support, TransferMethod, TransferOperator};
 use crate::mesh::UMeshView;
 
 impl TransferOperator {
@@ -40,6 +40,72 @@ impl TransferOperator {
             }
             TransferMethod::MovingLeastSquares { k, weighting } => {
                 moving_least_squares::prepare(mesh_src, mesh_tgt, k, weighting)
+            }
+        }
+    }
+
+    /// Builds a transfer operator with explicit source/target support.
+    ///
+    /// A [`Support::Cell`] dimension must match the corresponding mesh topological dimension.
+    /// [`Support::Node`] is only available for the meshless methods
+    /// ([`TransferMethod::InverseDistance`] and [`TransferMethod::MovingLeastSquares`]).
+    pub fn new_with_support(
+        mesh_src: &UMeshView,
+        mesh_tgt: &UMeshView,
+        method: TransferMethod,
+        src_support: Support,
+        tgt_support: Support,
+    ) -> Self {
+        if let Support::Cell(dimension) = src_support
+            && let Some(topological) = mesh_src.topological_dimension()
+        {
+            assert_eq!(
+                dimension, topological,
+                "source cell support dimension must match the mesh topological dimension"
+            );
+        }
+        if let Support::Cell(dimension) = tgt_support
+            && let Some(topological) = mesh_tgt.topological_dimension()
+        {
+            assert_eq!(
+                dimension, topological,
+                "target cell support dimension must match the mesh topological dimension"
+            );
+        }
+        match method {
+            TransferMethod::ConstantPiecewise { point_location } => {
+                assert!(
+                    !matches!(src_support, Support::Node) && !matches!(tgt_support, Support::Node),
+                    "ConstantPiecewise does not support node support"
+                );
+                constant_piecewise::prepare(mesh_src, mesh_tgt, &point_location)
+            }
+            TransferMethod::ConservativeP0 => {
+                assert!(
+                    !matches!(src_support, Support::Node) && !matches!(tgt_support, Support::Node),
+                    "ConservativeP0 does not support node support"
+                );
+                conservative_p0::prepare(mesh_src, mesh_tgt)
+            }
+            TransferMethod::InverseDistance { k, exponent } => {
+                inverse_distance::prepare_with_support(
+                    mesh_src,
+                    mesh_tgt,
+                    k,
+                    exponent,
+                    src_support,
+                    tgt_support,
+                )
+            }
+            TransferMethod::MovingLeastSquares { k, weighting } => {
+                moving_least_squares::prepare_with_support(
+                    mesh_src,
+                    mesh_tgt,
+                    k,
+                    weighting,
+                    src_support,
+                    tgt_support,
+                )
             }
         }
     }

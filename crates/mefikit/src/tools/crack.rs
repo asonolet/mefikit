@@ -114,7 +114,8 @@ pub fn crack(mut mesh: UMesh, cut: &UMeshView) -> UMesh {
         near_c2c.remove_edge(edge[0], edge[1]);
     }
 
-    let mut new_node_id = mesh.coords().nrows();
+    let original_num_nodes = mesh.coords().nrows();
+    let mut new_node_id = original_num_nodes;
     // I am gessing a capacity here as I cannot know it in advance
     // let mut n2o_nodes: FxHashMap<usize, usize> =
     //     FxHashMap::with_capacity_and_hasher(2 * nodes.len(), FxBuildHasher);
@@ -146,6 +147,9 @@ pub fn crack(mut mesh: UMesh, cut: &UMeshView) -> UMesh {
             let _ = mesh.append_coord(new_coord.view());
             new_node_id += 1;
         }
+    }
+    if new_node_id > original_num_nodes {
+        mesh.remove_node_block();
     }
     mesh.replace(&index, near_mesh.view())
 }

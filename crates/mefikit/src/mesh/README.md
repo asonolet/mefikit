@@ -15,9 +15,14 @@ numerical operations built elsewhere in the library.
 ```rust
 pub struct UMesh {
     coords: ArcArray2<f64>,
-    element_blocks: BTreeMap<ElementType, ElementBlock>
+    element_blocks: BTreeMap<ElementType, ElementBlock>,
+    node_block: Option<ElementBlock>,
 }
 ```
+
+`node_block` is an optional `VERTEX` support carrying node fields. It is kept
+outside `element_blocks`, so it does not participate in geometric element
+iteration or topological dimension.
 
 Each `UMesh` contains a list of `ElementBlock`s and a connectivity array. An
 `ElementBlock` groups together mesh elements of the same type and dimension

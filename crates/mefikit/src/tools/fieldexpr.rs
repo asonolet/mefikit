@@ -6,7 +6,7 @@
 use ndarray::{self as nd};
 use smallvec::SmallVec;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ops::{Add, Div, Mul, Sub},
     sync::Arc,
 };
@@ -14,7 +14,9 @@ use std::{
 use super::centroids::{centroids, x_center, y_center, z_center};
 use super::measure::measure;
 use super::normals::{normals, nx as normal_x, ny as normal_y, nz as normal_z};
-use crate::mesh::{Dimension, FieldArcD, FieldCowD, FieldOwnedD, UMesh, UMeshBase, UMeshView};
+use crate::mesh::{
+    Dimension, ElementType, FieldArcD, FieldCowD, FieldOwnedD, UMesh, UMeshBase, UMeshView,
+};
 use crate::tools::gradient::{Gradient, GradientOperator};
 use crate::tools::transfer::{FieldNature, Transfer, TransferOperator};
 
@@ -36,12 +38,10 @@ impl TransferOperator {
         nature: FieldNature,
         default: f64,
     ) -> FieldExpr {
-        let tgt_dim = self.tgt_dim();
         let source_values = eval_source(source_mesh, source);
         FieldExpr::Transfer {
             source_values,
             op: self,
-            tgt_dim,
             default,
             nature,
         }
@@ -146,10 +146,8 @@ pub enum FieldExpr {
     Transfer {
         /// Source field values, pre-evaluated on the source mesh.
         source_values: FieldOwnedD,
-        /// The transfer operator.
+        /// The transfer operator, which carries the target support and its dimension.
         op: Arc<TransferOperator>,
-        /// Topological dimension of the target cells.
-        tgt_dim: Dimension,
         /// Default value for uncovered target cells.
         default: f64,
         /// Nature of the source field, forwarded to the transfer operator.
@@ -387,6 +385,21 @@ impl FieldExpr {
     pub fn index(self, index: &[usize]) -> Self {
         Self::Index(Arc::new(self), index.into())
     }
+
+    /// Appends the names of the fields referenced by this expression.
+    ///
+    /// Pre-evaluated nodes such as transfers and gradients do not contribute references.
+    pub fn field_references<'a>(&'a self, out: &mut Vec<&'a str>) {
+        match self {
+            Self::Field(name) => out.push(name),
+            Self::BinaryExpr { left, right, .. } => {
+                left.field_references(out);
+                right.field_references(out);
+            }
+            Self::UnaryExpr { expr, .. } | Self::Index(expr, _) => expr.field_references(out),
+            _ => {}
+        }
+    }
 }
 
 /// Trait for evaluating field expressions on a mesh.
@@ -431,8 +444,8 @@ fn collect_dim_hints(
         | FieldExpr::X
         | FieldExpr::Y
         | FieldExpr::Z => {}
-        FieldExpr::Transfer { tgt_dim, .. } => {
-            field_dims.insert(*tgt_dim);
+        FieldExpr::Transfer { op, .. } => {
+            field_dims.insert(op.tgt_dim());
         }
         FieldExpr::Gradient { tgt_dim, .. } => {
             field_dims.insert(*tgt_dim);
@@ -611,7 +624,6 @@ impl Evaluable for FieldExpr {
             FieldExpr::Transfer {
                 source_values,
                 op,
-                tgt_dim: _,
                 default,
                 nature,
             } => op.apply(&source_values.view(), *nature, *default).into(),
@@ -663,6 +675,106 @@ impl MeshEvalUpdatable for UMesh {
     ) -> Option<FieldArcD> {
         let field = self.eval_field(dim, expr);
         self.update_field(name, field.into_shared())
+    }
+}
+
+/// Trait for evaluating field expressions on a mesh's node support.
+pub trait MeshNodeEvaluable {
+    /// Builds the temporary `VERTEX` mesh used to evaluate `expr` on the node support.
+    ///
+    /// Only the node fields referenced by the expression are copied. When the mesh has no node
+    /// support yet, the support ids are derived from [`UMeshBase::node_support_ids`].
+    fn node_expression_mesh(&self, expr: &FieldExpr) -> Result<UMesh, String>;
+
+    /// Evaluates an expression on the node support, returning values in support order.
+    ///
+    /// The expression uses ordinary [`FieldExpr::Field`] references: it is evaluated on a
+    /// temporary `VERTEX` mesh built from the support coordinates and node fields, with
+    /// [`Dimension::D0`]. When the mesh has no node support yet, the support is derived from
+    /// [`UMeshBase::node_support_ids`] for this evaluation only; storing the result creates the
+    /// persistent support.
+    fn eval_node_field(&self, expr: FieldExpr) -> Result<nd::ArcArrayD<f64>, String>;
+}
+
+/// Trait for evaluating and storing node-field expressions.
+pub trait MeshNodeEvalUpdatable: MeshNodeEvaluable {
+    /// Evaluates an expression on the node support and stores it as a node field.
+    ///
+    /// Returns the previous value when the field already existed.
+    fn eval_update_node_field(
+        &mut self,
+        name: &str,
+        expr: FieldExpr,
+    ) -> Result<Option<nd::ArcArrayD<f64>>, String>;
+}
+
+impl<N, C, F, G> MeshNodeEvaluable for UMeshBase<N, C, F, G>
+where
+    N: nd::Data<Elem = f64>,
+    C: nd::Data<Elem = usize>,
+    F: nd::Data<Elem = f64>,
+    G: nd::Data<Elem = usize>,
+{
+    fn node_expression_mesh(&self, expr: &FieldExpr) -> Result<UMesh, String> {
+        let ids = self.node_support_ids();
+        let n = ids.len();
+        let coords = self
+            .coords()
+            .select(nd::Axis(0), ids.as_slice())
+            .to_owned()
+            .into_shared();
+
+        let mut references = Vec::new();
+        expr.field_references(&mut references);
+        references.sort_unstable();
+        references.dedup();
+
+        let mut fields: BTreeMap<String, nd::ArcArray<f64, nd::IxDyn>> = BTreeMap::new();
+        for name in &references {
+            let field = self.node_field(name).ok_or_else(|| {
+                format!(
+                    "expression references node field '{name}', which is not available on this \
+                     mesh"
+                )
+            })?;
+            fields.insert((*name).to_string(), field.values.to_owned().into_shared());
+        }
+
+        let mut temp = UMesh::new(coords);
+        let connectivity =
+            nd::Array2::from_shape_vec((n, 1), (0..n).collect()).map_err(|e| e.to_string())?;
+        temp.add_regular_block(
+            ElementType::VERTEX,
+            connectivity.into_shared(),
+            Some(fields),
+        );
+        Ok(temp)
+    }
+
+    fn eval_node_field(&self, expr: FieldExpr) -> Result<nd::ArcArrayD<f64>, String> {
+        let temp = self.node_expression_mesh(&expr)?;
+        let view = temp.view();
+        let result = expr.evaluate(&view, Some(Dimension::D0));
+        let values = result
+            .0
+            .get(&ElementType::VERTEX)
+            .ok_or_else(|| "node-field expression produced no VERTEX values".to_string())?;
+        Ok(values.to_owned().into_shared())
+    }
+}
+
+impl MeshNodeEvalUpdatable for UMesh {
+    fn eval_update_node_field(
+        &mut self,
+        name: &str,
+        expr: FieldExpr,
+    ) -> Result<Option<nd::ArcArrayD<f64>>, String> {
+        let values = self.eval_node_field(expr)?;
+        let previous = self
+            .node_field(name)
+            .map(|field| field.values.to_owned().into_shared());
+        self.set_node_field(name, values)?;
+        Ok(previous)
     }
 }
 
@@ -875,6 +987,14 @@ mod test {
     }
 
     #[test]
+    fn collects_field_references() {
+        let expr = field("a") + field("b").index(&[0]) * arr(nd::arr0(2.0));
+        let mut references = Vec::new();
+        expr.field_references(&mut references);
+        assert_eq!(references, ["a", "b"]);
+    }
+
+    #[test]
     fn test_eval_field() {
         let mut mesh = me::make_imesh_2d(5);
         mesh.measure_update("area", None);
@@ -891,6 +1011,33 @@ mod test {
         let _result = mesh.eval_update_field("doubled", None, expr);
         // eval_update_field returns None when the field is new (not replaced)
         assert!(mesh.field("doubled", None).is_some());
+    }
+
+    #[test]
+    fn test_eval_node_field() {
+        let mut mesh = me::make_mesh_2d_quad();
+        mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared())
+            .unwrap();
+
+        let expr = field("T") * arr(nd::arr0(2.0));
+        let values = mesh.eval_node_field(expr).unwrap();
+        assert_eq!(values, nd::array![2.0, 4.0, 6.0, 8.0].into_dyn().view());
+
+        let expr = field("T") + FieldExpr::X;
+        assert_eq!(
+            mesh.view().eval_node_field(expr).unwrap(),
+            nd::array![1.0, 3.0, 3.0, 5.0].into_dyn().view()
+        );
+
+        assert!(mesh.eval_node_field(field("missing")).is_err());
+
+        mesh.eval_update_node_field("squared", FieldExpr::X * FieldExpr::X)
+            .unwrap();
+        assert_eq!(
+            mesh.node_field("squared").unwrap().values,
+            nd::array![0.0, 1.0, 0.0, 1.0].into_dyn().view()
+        );
+        mesh.validate_structure().unwrap();
     }
 
     #[test]

@@ -5,10 +5,23 @@ use mefikit::tools::Transfer as _;
 
 use crate::error::boundary;
 use crate::ffi::bridge::{
-    Dimension, ElementType, FieldNature, SourceBlockInfo, TargetBlockInfo, TransferMethod,
+    Dimension, ElementType, FieldNature, SourceBlockInfo, Support, SupportKind, TargetBlockInfo,
+    TransferMethod,
 };
 use crate::ffi::{Error, MeshShape, TransferOperator, UMesh};
 use crate::mesh::FieldComponents;
+
+impl Support {
+    fn to_core(self) -> Result<mf::Support, Error> {
+        match self.kind {
+            SupportKind::Cell => Ok(mf::Support::Cell(self.dimension.to_core()?)),
+            SupportKind::Node => Ok(mf::Support::Node),
+            _ => Err(Error::InvalidArgument(
+                "SupportKind discriminant is unknown".to_owned(),
+            )),
+        }
+    }
+}
 
 impl TransferOperator {
     /// Precomputes the transfer described by `method`.
@@ -33,6 +46,42 @@ impl TransferOperator {
         }))
     }
 
+    /// Precomputes a transfer with explicit source/target support.
+    pub fn prepare_with_support(
+        src: &UMesh,
+        tgt: &UMesh,
+        method: &TransferMethod,
+        src_support: Support,
+        tgt_support: Support,
+    ) -> Result<Box<Self>, Error> {
+        let method = method.to_core()?;
+        let src_support = src_support.to_core()?;
+        let tgt_support = tgt_support.to_core()?;
+        check_support_dimensions(src, tgt, src_support, tgt_support)?;
+        check_space_dimensions(src, tgt)?;
+
+        let operator = boundary(|| {
+            Ok(mf::TransferOperator::new_with_support(
+                &src.mesh.view(),
+                &tgt.mesh.view(),
+                method,
+                src_support,
+                tgt_support,
+            ))
+        })?;
+        operator
+            .validate(&src.mesh.view(), Some(&tgt.mesh.view()))
+            .map_err(|error| Error::InvalidArgument(error.to_string()))?;
+
+        Ok(Box::new(Self {
+            src_dim: operator.src_dim(),
+            n_src: operator.n_src(),
+            src_shape: MeshShape::of(src),
+            tgt_shape: MeshShape::of(tgt),
+            operator,
+        }))
+    }
+
     /// Applies the prepared operator to one source field.
     ///
     /// This is the raw bridge entry point and requires `src` and `tgt` to be
@@ -53,25 +102,36 @@ impl TransferOperator {
             ));
         }
 
-        let src_dim = src
-            .mesh
-            .topological_dimension()
-            .ok_or_else(|| Error::InvalidArgument("the source mesh has no elements".to_owned()))?;
-        if src_dim != self.src_dim {
-            return Err(Error::InvalidArgument(format!(
-                "this operator was prepared from a source at dimension {:?}, but the source \
-                 mesh given here is {src_dim:?}",
-                self.src_dim
-            )));
-        }
-        if src.mesh.num_elements_of_dim(src_dim) != self.n_src {
-            return Err(Error::InvalidArgument(format!(
-                "this operator was prepared for {} source cells at dimension {:?}, but the \
-                 source mesh given here has {}",
-                self.n_src,
-                self.src_dim,
-                src.mesh.num_elements_of_dim(src_dim)
-            )));
+        let node_source = self.operator.src_support() == mf::Support::Node;
+        if node_source {
+            let n_used = src.mesh.used_nodes().len();
+            if n_used != self.n_src {
+                return Err(Error::InvalidArgument(format!(
+                    "this operator was prepared for {} source nodes, but the source mesh given \
+                     here uses {n_used} nodes",
+                    self.n_src
+                )));
+            }
+        } else {
+            let src_dim = src.mesh.topological_dimension().ok_or_else(|| {
+                Error::InvalidArgument("the source mesh has no elements".to_owned())
+            })?;
+            if src_dim != self.src_dim {
+                return Err(Error::InvalidArgument(format!(
+                    "this operator was prepared from a source at dimension {:?}, but the source \
+                     mesh given here is {src_dim:?}",
+                    self.src_dim
+                )));
+            }
+            if src.mesh.num_elements_of_dim(src_dim) != self.n_src {
+                return Err(Error::InvalidArgument(format!(
+                    "this operator was prepared for {} source cells at dimension {:?}, but the \
+                     source mesh given here has {}",
+                    self.n_src,
+                    self.src_dim,
+                    src.mesh.num_elements_of_dim(src_dim)
+                )));
+            }
         }
         if !self.src_shape.matches(src) {
             return Err(Error::InvalidArgument(
@@ -83,15 +143,30 @@ impl TransferOperator {
                 "the target mesh changed since the operator was prepared".to_owned(),
             ));
         }
+        self.operator
+            .validate_target_support(&tgt.mesh.view())
+            .map_err(Error::InvalidArgument)?;
 
-        let field = src
-            .mesh
-            .field(field_name, Some(self.src_dim))
-            .ok_or_else(|| {
+        let field = if node_source {
+            let field = src.mesh.node_field(field_name).ok_or_else(|| {
                 Error::InvalidArgument(format!(
-                    "source mesh has no field named '{field_name}' at its topological dimension"
+                    "source mesh has no node field named '{field_name}'"
                 ))
             })?;
+            mf::FieldViewD::new(std::collections::BTreeMap::from([(
+                mf::ElementType::VERTEX,
+                field.values,
+            )]))
+        } else {
+            src.mesh
+                .field(field_name, Some(self.src_dim))
+                .ok_or_else(|| {
+                    Error::InvalidArgument(format!(
+                        "source mesh has no field named '{field_name}' at its topological \
+                         dimension"
+                    ))
+                })?
+        };
         check_field_components(&field, field_name, self.src_dim)?;
 
         boundary(|| {
@@ -207,7 +282,7 @@ pub fn transfer_field(
     operator.apply_update_unchecked(src, field_name, tgt, tgt_field_name, default_value, nature)
 }
 
-fn check_common(src: &UMesh, tgt: &UMesh) -> Result<(mf::Dimension, mf::Dimension, usize), Error> {
+fn check_space_dimensions(src: &UMesh, tgt: &UMesh) -> Result<usize, Error> {
     let src_space = src.mesh.space_dimension();
     let tgt_space = tgt.mesh.space_dimension();
     if src_space != tgt_space {
@@ -221,6 +296,38 @@ fn check_common(src: &UMesh, tgt: &UMesh) -> Result<(mf::Dimension, mf::Dimensio
             "transfers are only supported in 2D and 3D space, got {src_space}D"
         )));
     }
+    Ok(src_space)
+}
+
+fn check_support_dimensions(
+    src: &UMesh,
+    tgt: &UMesh,
+    src_support: mf::Support,
+    tgt_support: mf::Support,
+) -> Result<(), Error> {
+    if let mf::Support::Cell(dimension) = src_support
+        && let Some(topological) = src.mesh.topological_dimension()
+        && dimension != topological
+    {
+        return Err(Error::InvalidArgument(format!(
+            "source cell support dimension {dimension:?} does not match the mesh topological \
+             dimension {topological:?}"
+        )));
+    }
+    if let mf::Support::Cell(dimension) = tgt_support
+        && let Some(topological) = tgt.mesh.topological_dimension()
+        && dimension != topological
+    {
+        return Err(Error::InvalidArgument(format!(
+            "target cell support dimension {dimension:?} does not match the mesh topological \
+             dimension {topological:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn check_common(src: &UMesh, tgt: &UMesh) -> Result<(mf::Dimension, mf::Dimension, usize), Error> {
+    let src_space = check_space_dimensions(src, tgt)?;
     let src_dim = src
         .mesh
         .topological_dimension()

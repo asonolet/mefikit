@@ -9,9 +9,9 @@
 //! owns the fitting itself and the method's validation.
 
 use super::operator::{
-    TransferMethod, TransferOperator, point_interpolation, source_blocks, validated_dims,
+    Support, TransferMethod, TransferOperator, point_interpolation, source_blocks, validated_dims,
 };
-use crate::mesh::UMeshView;
+use crate::mesh::{ElementType, UMesh, UMeshView};
 use crate::tools::meshless::{
     DistanceWeighting, NeighbourScheme, solve_neighbours, source_centroids,
 };
@@ -52,8 +52,8 @@ pub(crate) fn prepare(
 
     TransferOperator::build(
         TransferMethod::MovingLeastSquares { k, weighting },
-        src_dim,
-        tgt_dim,
+        Support::Cell(src_dim),
+        Support::Cell(tgt_dim),
         src_blocks,
         point_interpolation(mesh_tgt, src_space, |coords| {
             solve_neighbours(
@@ -64,6 +64,41 @@ pub(crate) fn prepare(
             )
         }),
     )
+}
+
+pub(crate) fn prepare_with_support(
+    mesh_src: &UMeshView,
+    mesh_tgt: &UMeshView,
+    k: usize,
+    weighting: DistanceWeighting,
+    src_support: Support,
+    tgt_support: Support,
+) -> TransferOperator {
+    if matches!(src_support, Support::Cell(_)) && matches!(tgt_support, Support::Cell(_)) {
+        return prepare(mesh_src, mesh_tgt, k, weighting);
+    }
+    let src_mesh = support_mesh(mesh_src, src_support);
+    let tgt_mesh = support_mesh(mesh_tgt, tgt_support);
+    let src_view = src_mesh.view();
+    let tgt_view = tgt_mesh.view();
+    let mut op = prepare(&src_view, &tgt_view, k, weighting);
+    op.set_support(src_support, tgt_support);
+    op
+}
+
+fn support_mesh(mesh: &UMeshView, support: Support) -> UMesh {
+    match support {
+        Support::Node => {
+            let ids = mesh.node_support_ids();
+            let n = ids.len();
+            let coords = mesh.coords().select(ndarray::Axis(0), &ids).to_owned();
+            let mut m = UMesh::new(coords.into_shared());
+            let conn = ndarray::Array2::from_shape_vec((n, 1), (0..n).collect()).unwrap();
+            m.add_regular_block(ElementType::VERTEX, conn.into_shared(), None);
+            m
+        }
+        Support::Cell(_) => mesh.to_shared(),
+    }
 }
 
 #[cfg(test)]

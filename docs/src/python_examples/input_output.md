@@ -44,7 +44,7 @@ print(volumes.to_mc())
 print(volumes.to_pyvista())
 ```
 
-    UnstructuredGrid (0x78585195b280)
+    UnstructuredGrid (0x7fa6a04adc00)
       N Cells:    16
       N Points:   50
       X Bounds:   0.000e+00, 1.000e+00
@@ -100,7 +100,7 @@ The legacy vtk reader/writer only handles the old binary VTK 2.0 format; the HDF
 
 Cell-centered fields and element groups are stored alongside the geometry in every
 format. Coordinates are written once, and each field/group refers to cells through
-the same global cell ordering, so nothing is duplicated per element block.
+the same global cell ordering, so nothing is duplicated per element block:
 
 | Format   | Fields                                   | Groups                          |
 | -------- | ---------------------------------------- | ------------------------------- |
@@ -124,6 +124,7 @@ Some restrictions apply to the HDF5 formats:
   fields/groups cannot be represented and are skipped.
 
 
+
 ```python
 import pathlib
 
@@ -142,6 +143,9 @@ for ext in ("vtk", "yaml", "json", "vtkhdf", "cgns", "med"):
 A `.med` file can hold several named meshes with their own fields and time
 steps. Use `mf.MedFile` for those files; `UMesh.read`/`write` only handle
 single-mesh files.
+
+
+
 
 ```python
 volumes.fields["pressure"] = np.linspace(0.0, 1.0, volumes.num_elements())
@@ -164,3 +168,6 @@ partial.write("data/case.med", mode="update")  # other entries stay untouched
 
 one_mesh = mf.MedFile.read_mesh("data/case.med", "fluid", {"T": 0})
 ```
+
+    16
+    [(0, 0, 0.0), (1, 1, 1.0)]

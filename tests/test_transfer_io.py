@@ -55,6 +55,100 @@ def test_roundtrip_all_methods(tmp_path, make):
         )
 
 
+def _nodal_source():
+    src = mf.UMesh(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]))
+    src.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uint))
+    src.node_fields["T"] = np.array([1.0, 2.0, 3.0, 4.0])
+    return src
+
+
+def _point_target():
+    tgt = mf.UMesh(np.array([[0.25, 0.25], [0.75, 0.75]]))
+    tgt.add_regular_block("VERTEX", np.array([[0], [1]], dtype=np.uint))
+    return tgt
+
+
+def test_node_transfer_roundtrip(tmp_path):
+    src = _nodal_source()
+    tgt = _point_target()
+    trsf = mf.MovingLeastSquares(
+        src, tgt, k=4, src_support="nodes", tgt_support="nodes"
+    )
+    path = str(tmp_path / "node.npz")
+    trsf.save(path)
+    loaded = mf.transfer.load(path, src, tgt)
+
+    before = np.asarray(trsf.eval("T")["VERTEX"]).ravel()
+    after = np.asarray(loaded.eval("T")["VERTEX"]).ravel()
+    np.testing.assert_allclose(before, after)
+
+    loaded.apply_update(src, "T", tgt)
+    np.testing.assert_allclose(np.asarray(tgt.node_fields["T"].numpy()).ravel(), before)
+
+
+def test_target_node_transfer_roundtrip(tmp_path):
+    src = mixed_source()
+    tgt = _point_target()
+    trsf = mf.MovingLeastSquares(src, tgt, k=4, tgt_support="nodes")
+    path = str(tmp_path / "target-node.npz")
+    trsf.save(path)
+    loaded = mf.transfer.load(path, src, tgt)
+
+    loaded.apply_update(src, "T", tgt)
+    assert "T" in tgt.node_fields
+    np.testing.assert_allclose(
+        np.asarray(tgt.node_fields["T"].numpy()).ravel(),
+        np.asarray(trsf.eval("T")["VERTEX"]).ravel(),
+    )
+
+
+def test_node_transfer_symbolic_creates_target_support():
+    src = _nodal_source()
+    tgt = _point_target()
+    trsf = mf.MovingLeastSquares(
+        src, tgt, k=4, src_support="nodes", tgt_support="nodes"
+    )
+    expected = np.asarray(trsf.eval("T")["VERTEX"]).ravel()
+
+    # The target starts with no node fields: symbolic assignment creates the
+    # support from its used nodes.
+    tgt.node_fields["T"] = trsf(mf.Field("T"))
+    assert tgt.node_block_ids() is not None
+    np.testing.assert_allclose(tgt.node_fields["T"].numpy().ravel(), expected)
+
+    eager_tgt = _point_target()
+    np.testing.assert_allclose(eager_tgt.eval_node(trsf(mf.Field("T"))), expected)
+
+
+def test_target_node_transfer_symbolic_from_cell_source():
+    src = mixed_source()
+    tgt = _point_target()
+    trsf = mf.MovingLeastSquares(src, tgt, k=4, tgt_support="nodes")
+    expected = np.asarray(trsf.eval("T")["VERTEX"]).ravel()
+
+    tgt.node_fields["T"] = trsf(mf.Field("T"))
+    np.testing.assert_allclose(tgt.node_fields["T"].numpy().ravel(), expected)
+
+
+def test_node_transfer_between_tri3_and_quad4_meshes():
+    src = mf.build_cmesh(
+        np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3)
+    ).simplexize()
+    src.node_fields["T"] = src.coords()[:, 0] + src.coords()[:, 1]
+    tgt = mf.build_cmesh(np.linspace(0.0, 1.0, 4), np.linspace(0.0, 1.0, 4))
+
+    trsf = mf.MovingLeastSquares(
+        src, tgt, k=4, src_support="nodes", tgt_support="nodes"
+    )
+    tgt.node_fields["T"] = trsf(mf.Field("T"))
+
+    assert tgt.block_types() == ["QUAD4"]
+    assert np.array_equal(tgt.node_fields["T"].node_ids, np.arange(16))
+    np.testing.assert_allclose(
+        tgt.node_fields["T"].numpy(), tgt.coords()[:, 0] + tgt.coords()[:, 1]
+    )
+
+
 def test_downcast_roundtrip(tmp_path):
     src = mf.build_cmesh(
         np.array([0.0, 1.0]), np.array([0.0, 1.0]), np.array([0.0, 1.0])
@@ -91,6 +185,11 @@ def test_saved_matrix_is_scipy_compatible(tmp_path):
 
     with np.load(path) as archive:
         meta = json.loads(archive["mefikit_meta"].tobytes())
+    assert meta["version"] == 2
+    assert "src_dim" not in meta
+    assert "tgt_dim" not in meta
+    assert meta["src_support"] == {"kind": "cell", "dimension": 2}
+    assert meta["tgt_support"] == {"kind": "cell", "dimension": 2}
     # Blocks are written name-sorted, not in ElementType declaration order.
     assert [block["element_type"] for block in meta["source_blocks"]] == [
         "QUAD4",

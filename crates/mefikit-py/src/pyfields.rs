@@ -293,42 +293,46 @@ fn broadcast_fill(comp: &nd::ArcArrayD<f64>, n_elem: usize) -> PyResult<nd::ArcA
     Ok(broadcast.to_owned().into_shared())
 }
 
-fn expr_field_references<'a>(expr: &'a FieldExpr, out: &mut Vec<&'a str>) {
+/// Python exposes separate element-block and node-support field namespaces, so a node-target
+/// transfer is not valid through the element-block API even though `FieldExpr` itself is
+/// target-agnostic.
+fn expr_targets_nodes(expr: &FieldExpr) -> bool {
     match expr {
-        FieldExpr::Field(name) => out.push(name),
+        FieldExpr::Transfer { op, .. } => op.tgt_support() == mf::Support::Node,
         FieldExpr::BinaryExpr { left, right, .. } => {
-            expr_field_references(left, out);
-            expr_field_references(right, out);
+            expr_targets_nodes(left) || expr_targets_nodes(right)
         }
-        FieldExpr::UnaryExpr { expr, .. } => expr_field_references(expr, out),
-        FieldExpr::Index(inner, _) => expr_field_references(inner, out),
-        FieldExpr::Transfer { .. } => {}
-        _ => {}
+        FieldExpr::UnaryExpr { expr, .. } | FieldExpr::Index(expr, _) => expr_targets_nodes(expr),
+        _ => false,
     }
 }
 
-pub(crate) fn validate_expr_fields(
-    m: &mf::UMesh,
-    expr: &FieldExpr,
-    dim: Dimension,
-) -> PyResult<()> {
-    let mut refs = Vec::new();
-    expr_field_references(expr, &mut refs);
-    for name in refs {
-        if m.field(name, Some(dim)).is_none() {
-            return Err(PyValueError::new_err(format!(
-                "expression references field '{name}' which is not available on dimension {} elements",
-                u8::from(dim)
-            )));
+fn selection_targets_nodes(sel: &mf::Selection) -> bool {
+    match sel {
+        mf::Selection::FieldSelection(field) => {
+            let (left, right) = match field {
+                mf::FieldSelection::Gt(a, b)
+                | mf::FieldSelection::Geq(a, b)
+                | mf::FieldSelection::Lt(a, b)
+                | mf::FieldSelection::Leq(a, b)
+                | mf::FieldSelection::Eq(a, b)
+                | mf::FieldSelection::Neq(a, b) => (a, b),
+                _ => return false,
+            };
+            expr_targets_nodes(left) || expr_targets_nodes(right)
         }
+        mf::Selection::BinarayExpr(binary) => {
+            selection_targets_nodes(&binary.left) || selection_targets_nodes(&binary.right)
+        }
+        mf::Selection::NotExpr(not) => selection_targets_nodes(&not.0),
+        _ => false,
     }
-    Ok(())
 }
 
 fn selection_field_references<'a>(sel: &'a mf::Selection, out: &mut Vec<&'a str>) {
     match sel {
-        mf::Selection::FieldSelection(fs) => {
-            let (a, b) = match fs {
+        mf::Selection::FieldSelection(field) => {
+            let (left, right) = match field {
                 mf::FieldSelection::Gt(a, b)
                 | mf::FieldSelection::Geq(a, b)
                 | mf::FieldSelection::Lt(a, b)
@@ -337,30 +341,96 @@ fn selection_field_references<'a>(sel: &'a mf::Selection, out: &mut Vec<&'a str>
                 | mf::FieldSelection::Neq(a, b) => (a, b),
                 _ => return,
             };
-            expr_field_references(a, out);
-            expr_field_references(b, out);
+            left.field_references(out);
+            right.field_references(out);
         }
-        mf::Selection::BinarayExpr(e) => {
-            selection_field_references(&e.left, out);
-            selection_field_references(&e.right, out);
+        mf::Selection::BinarayExpr(binary) => {
+            selection_field_references(&binary.left, out);
+            selection_field_references(&binary.right, out);
         }
-        mf::Selection::NotExpr(e) => selection_field_references(&e.0, out),
+        mf::Selection::NotExpr(not) => selection_field_references(&not.0, out),
         _ => {}
     }
 }
 
-fn validate_selection_fields(m: &mf::UMesh, sel: &mf::Selection, dim: Dimension) -> PyResult<()> {
-    let mut refs = Vec::new();
-    selection_field_references(sel, &mut refs);
-    for name in refs {
-        if m.field(name, Some(dim)).is_none() {
-            return Err(PyValueError::new_err(format!(
-                "selection references field '{name}' which is not available on dimension {} elements",
-                u8::from(dim)
-            )));
+fn field_available(mesh: &mf::UMesh, name: &str, dim: Option<Dimension>) -> bool {
+    match dim {
+        Some(dim) => mesh.field(name, Some(dim)).is_some(),
+        None => mesh
+            .blocks()
+            .any(|(_, block)| block.fields.contains_key(name)),
+    }
+}
+
+fn missing_field_error(mesh: &mf::UMesh, name: &str) -> PyErr {
+    if mesh.node_field(name).is_some() {
+        PyValueError::new_err(format!(
+            "field '{name}' is a node field; use eval_node or node_fields"
+        ))
+    } else {
+        PyValueError::new_err(format!("field '{name}' is not available on element blocks"))
+    }
+}
+
+fn validate_field_references(
+    mesh: &mf::UMesh,
+    references: &[&str],
+    dim: Option<Dimension>,
+) -> PyResult<()> {
+    for name in references {
+        if !field_available(mesh, name, dim) {
+            return Err(missing_field_error(mesh, name));
         }
     }
     Ok(())
+}
+
+pub(crate) fn validate_field_expr(
+    mesh: &mf::UMesh,
+    expr: &FieldExpr,
+    dim: Option<Dimension>,
+) -> PyResult<()> {
+    if expr_targets_nodes(expr) {
+        return Err(PyValueError::new_err(
+            "this transfer targets node fields; assign it with node_fields[...] = ... or use \
+             eval_node",
+        ));
+    }
+    let mut references = Vec::new();
+    expr.field_references(&mut references);
+    validate_field_references(mesh, &references, dim)
+}
+
+pub(crate) fn validate_field_expr_at(
+    m: &mf::UMesh,
+    expr: &FieldExpr,
+    dim: Dimension,
+) -> PyResult<()> {
+    validate_field_expr(m, expr, Some(dim))
+}
+
+pub(crate) fn validate_selection_fields(
+    mesh: &mf::UMesh,
+    sel: &mf::Selection,
+    dim: Option<Dimension>,
+) -> PyResult<()> {
+    if selection_targets_nodes(sel) {
+        return Err(PyValueError::new_err(
+            "selection references a transfer that targets node fields; selectors only see fields \
+             stored on element blocks",
+        ));
+    }
+    let mut references = Vec::new();
+    selection_field_references(sel, &mut references);
+    validate_field_references(mesh, &references, dim)
+}
+
+fn validate_selection_fields_at(
+    m: &mf::UMesh,
+    sel: &mf::Selection,
+    dim: Dimension,
+) -> PyResult<()> {
+    validate_selection_fields(m, sel, Some(dim))
 }
 
 fn split_element_array(
@@ -534,16 +604,7 @@ pub(crate) fn assign_field_at(
 ) -> PyResult<()> {
     match value {
         FieldValue::Expr(expr) => {
-            let mut refs = Vec::new();
-            expr_field_references(&expr, &mut refs);
-            for name in refs {
-                let exists = m.blocks().any(|(_, b)| b.fields.contains_key(name));
-                if !exists {
-                    return Err(PyValueError::new_err(format!(
-                        "expression references unknown field '{name}'"
-                    )));
-                }
-            }
+            validate_field_expr(m, &expr, forced_dim)?;
             m.eval_update_field(name, forced_dim, *expr);
             Ok(())
         }
@@ -854,7 +915,7 @@ impl PyFieldRef {
 
             let eids = match selector {
                 Selector::Expr(expr) => {
-                    validate_selection_fields(inner, &expr, dim)?;
+                    validate_selection_fields_at(inner, &expr, dim)?;
                     inner.select_ids(expr, Some(dim))
                 }
                 Selector::Ids(ids) => ids,
@@ -876,7 +937,7 @@ impl PyFieldRef {
 
             let source = match value {
                 FieldValue::Expr(expr) => {
-                    validate_expr_fields(inner, &expr, dim)?;
+                    validate_field_expr_at(inner, &expr, dim)?;
                     let evaluated = inner.eval_field(Some(dim), *expr);
                     let mut rows = BTreeMap::new();
                     for (et, idxs) in targets.iter() {

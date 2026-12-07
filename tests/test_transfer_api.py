@@ -207,3 +207,97 @@ def test_apply_update_accepts_extensive(name):
     trsf.apply_update(src, "T", tgt, "T", def_val=0.0, extensive=True)
     vals = tgt.fields["T"].numpy().ravel()
     assert np.all(np.isfinite(vals))
+
+
+# --- node support ---
+
+
+def _nodal_source():
+    """A square with two unused coordinate rows and a node field on used nodes."""
+    src = mf.UMesh(
+        np.array(
+            [
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 1.0],
+                [10.0, 10.0],
+                [20.0, 20.0],
+            ]
+        )
+    )
+    src.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uint))
+    src.node_fields["T"] = np.array([10.0, 20.0, 30.0, 40.0])
+    return src
+
+
+def _point_mesh(coords):
+    pts = mf.UMesh(np.asarray(coords, dtype=float))
+    pts.add_regular_block(
+        "VERTEX", np.arange(len(coords), dtype=np.uint).reshape(-1, 1)
+    )
+    return pts
+
+
+def test_node_to_node_transfer():
+    src = _nodal_source()
+    tgt = _point_mesh([[0.25, 0.25], [0.75, 0.75]])
+    trsf = mf.MovingLeastSquares(
+        src, tgt, k=4, src_support="nodes", tgt_support="nodes"
+    )
+
+    out = np.asarray(trsf.eval("T")["VERTEX"]).ravel()
+    assert out.shape == (2,)
+    assert np.allclose(out, [20.0, 30.0])
+
+    trsf.apply_update(src, "T", tgt)
+    assert np.allclose(np.asarray(tgt.node_fields["T"].numpy()).ravel(), out)
+
+
+def test_cell_to_node_apply_update():
+    src = _nodal_source()
+    del src.node_fields["T"]
+    src.set_field("U", {"QUAD4": np.array([5.0])})
+    tgt = _point_mesh([[0.25, 0.25], [0.75, 0.75]])
+
+    trsf = mf.MovingLeastSquares(src, tgt, k=4, tgt_support="nodes")
+    trsf.apply_update(src, "U", tgt)
+    assert np.allclose(np.asarray(tgt.node_fields["U"].numpy()).ravel(), [5.0, 5.0])
+
+
+def test_node_to_cell_apply_update():
+    src = _nodal_source()
+    tgt = mf.UMesh(np.array([[0.25, 0.25], [0.75, 0.75]]))
+    tgt.add_regular_block("VERTEX", np.array([[0], [1]], dtype=np.uint))
+
+    trsf = mf.MovingLeastSquares(src, tgt, k=4, src_support="nodes")
+    trsf.apply_update(src, "T", tgt)
+    assert np.allclose(tgt.fields["T"].numpy().ravel(), [20.0, 30.0])
+
+
+def test_node_target_transfer_rejects_cell_field_assignment():
+    src = _nodal_source()
+    tgt = _point_mesh([[0.25, 0.25], [0.75, 0.75]])
+    trsf = mf.MovingLeastSquares(
+        src, tgt, k=4, src_support="nodes", tgt_support="nodes"
+    )
+    expr = trsf(mf.Field("T"))
+
+    with pytest.raises(ValueError, match="targets node fields"):
+        tgt.eval_update("bad", expr)
+    with pytest.raises(ValueError, match="targets node fields"):
+        tgt.fields["bad"] = expr
+
+
+def test_invalid_support_string_raises():
+    src = mf.build_cmesh(np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3))
+    tgt = mf.build_cmesh(np.linspace(0.0, 1.0, 2), np.linspace(0.0, 1.0, 2))
+    with pytest.raises(ValueError, match="invalid support"):
+        mf.MovingLeastSquares(src, tgt, src_support="not-a-support")
+
+
+def test_support_dimension_mismatch_raises():
+    src = mf.build_cmesh(np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3))
+    tgt = mf.build_cmesh(np.linspace(0.0, 1.0, 2), np.linspace(0.0, 1.0, 2))
+    with pytest.raises(ValueError, match="does not match"):
+        mf.MovingLeastSquares(src, tgt, src_support="1")

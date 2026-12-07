@@ -30,7 +30,7 @@ use ndarray as nd;
 use rayon::prelude::*;
 
 use super::conservative_p0::source_offsets;
-use super::operator::{RowSparse, TransferMethod, TransferOperator};
+use super::operator::{RowSparse, Support, TransferMethod, TransferOperator};
 use crate::element_traits::ElementGeo;
 use crate::geometry::{
     HalfSpace, PlaneFrame, Polygon, Segment, clip_polygon, clip_segment, into_ccw2, point_inside,
@@ -69,8 +69,8 @@ pub(crate) fn prepare(
 
     TransferOperator::build(
         TransferMethod::ConservativeP0,
-        src_dim,
-        tgt_dim,
+        Support::Cell(src_dim),
+        Support::Cell(tgt_dim),
         src_blocks,
         data,
     )

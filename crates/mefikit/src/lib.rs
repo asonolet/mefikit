@@ -260,7 +260,7 @@ pub mod prelude {
     pub use crate::mesh::{
         Connectivity, Dimension, Element, ElementId, ElementIds, ElementLike, ElementMut,
         ElementType, FieldArc, FieldArcD, FieldCow, FieldCowD, FieldOwned, FieldOwnedD, FieldView,
-        FieldViewD, Regularity, UMesh, UMeshBase, UMeshView,
+        FieldViewD, NodeFieldView, Regularity, UMesh, UMeshBase, UMeshView,
     };
     pub use crate::tools::*;
 }

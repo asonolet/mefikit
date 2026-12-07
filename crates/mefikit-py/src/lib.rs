@@ -1,3 +1,10 @@
+//! Python bindings for the `mefikit` crate.
+//!
+//! This layer is a thin adapter: it converts Python arguments and maps Rust errors. Domain
+//! validation, invariants, fallback rules, and algorithms belong in `mefikit`. Binding-specific
+//! API policy may live here, but core expression types such as `FieldExpr` must remain context-
+//! and target-agnostic.
+
 use pyo3::prelude::*;
 
 mod element;
@@ -7,6 +14,7 @@ mod pyfields;
 mod pygradient;
 mod pygroups;
 mod pymedfile;
+mod pynodefields;
 mod pytimeseries;
 mod pytransfer;
 mod pytransform;
@@ -70,6 +78,9 @@ mod mefipy {
 
     #[pymodule_export]
     use super::pyfields::{PyFieldRef, PyFieldsMapping};
+
+    #[pymodule_export]
+    use super::pynodefields::{PyNodeFieldRef, PyNodeFieldsMapping};
 
     #[pymodule_export]
     use super::pytimeseries::{PyTimeSeries, PyTimeSeriesMapping};

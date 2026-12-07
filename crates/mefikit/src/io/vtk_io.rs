@@ -34,6 +34,17 @@ fn to_vtk_cell(et: ElementType) -> Result<CellType, MefikitIOError> {
     })
 }
 
+/// Reads a VTK point-data array as `f64`, accepting the common `float32` layout too.
+fn point_data_as_f64(da: &DataArray) -> Option<Vec<f64>> {
+    if let Some(values) = da.data.clone().into_vec::<f64>() {
+        return Some(values);
+    }
+    da.data
+        .clone()
+        .into_vec::<f32>()
+        .map(|values| values.into_iter().map(f64::from).collect())
+}
+
 pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
     let coords: Vec<f64> = match mesh.coords().shape()[1] {
         1 => mesh
@@ -83,6 +94,37 @@ pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
         .map(|x| to_vtk_cell(x.element_type()))
         .collect::<Result<Vec<CellType>, MefikitIOError>>()?;
 
+    // Point data for node fields: scatter from support (used nodes) to coord order.
+    let mut point_attrs: Vec<Attribute> = Vec::new();
+    if let Some(ids) = mesh.node_block_ids() {
+        let n_nodes = mesh.coords().nrows();
+        for name in mesh.node_field_names() {
+            if let Some(field) = mesh.node_field(&name) {
+                let values = field.values;
+                let n_comp = values.shape()[1..].iter().product::<usize>().max(1);
+                let mut flat = vec![f64::NAN; n_nodes * n_comp];
+                for (i, &node) in ids.iter().enumerate() {
+                    if node < n_nodes {
+                        for (c, &value) in values.index_axis(Axis(0), i).iter().enumerate() {
+                            flat[node * n_comp + c] = value;
+                        }
+                    }
+                }
+                let buf = IOBuffer::new(flat);
+                let da = DataArray {
+                    name: name.clone(),
+                    elem: vtkio::model::ElementType::Generic(n_comp as u32),
+                    data: buf,
+                };
+                point_attrs.push(Attribute::DataArray(da));
+            }
+        }
+    }
+    let attributes = Attributes {
+        point: point_attrs,
+        cell: Vec::new(),
+    };
+
     let vtk = Vtk {
         version: Version::XML { major: 1, minor: 0 },
         byte_order: ByteOrder::BigEndian,
@@ -97,7 +139,7 @@ pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
                 },
                 types,
             },
-            data: Attributes::new(),
+            data: attributes,
         }),
     };
     vtk.export(path)
@@ -151,6 +193,36 @@ pub fn read(path: &Path) -> Result<UMesh, MefikitIOError> {
         );
     }
 
+    // Point data → node fields (only when support covers every node).
+    let n_nodes = mesh.coords().nrows();
+    for attr in &piece.data.point {
+        if let Attribute::DataArray(da) = attr
+            && let Some(flat) = point_data_as_f64(da)
+        {
+            let n_comp = da.elem.num_comp() as usize;
+            if n_comp == 0 || flat.len() != n_nodes * n_comp {
+                continue;
+            }
+            let used = mesh.used_nodes();
+            let arr = if n_comp == 1 {
+                let selected: Vec<f64> = used.iter().map(|&i| flat[i]).collect();
+                ndarray::Array1::from_vec(selected).into_dyn().into_shared()
+            } else {
+                let mut selected = Vec::with_capacity(used.len() * n_comp);
+                for &i in &used {
+                    for c in 0..n_comp {
+                        selected.push(flat[i * n_comp + c]);
+                    }
+                }
+                Array2::from_shape_vec((used.len(), n_comp), selected)
+                    .map_err(|e| MefikitIOError::Parse(e.to_string()))?
+                    .into_dyn()
+                    .into_shared()
+            };
+            let _ = mesh.set_node_field(&da.name, arr);
+        }
+    }
+
     Ok(mesh)
 }
 
@@ -180,5 +252,40 @@ mod tests {
         for (e1, e2) in mesh.elements().zip(mesh2.elements()) {
             assert_eq!(e1.connectivity, e2.connectivity);
         }
+    }
+
+    #[test]
+    fn test_node_field_roundtrip_flattens_trailing_shape() {
+        use ndarray as nd;
+
+        let path = PathBuf::from("test_node_fields.vtk");
+        let mut mesh = me::make_mesh_2d_quad();
+        mesh.set_node_field(
+            "tensor",
+            nd::array![
+                [[1.0, 2.0], [3.0, 4.0]],
+                [[5.0, 6.0], [7.0, 8.0]],
+                [[9.0, 10.0], [11.0, 12.0]],
+                [[13.0, 14.0], [15.0, 16.0]]
+            ]
+            .into_dyn()
+            .into_shared(),
+        )
+        .unwrap();
+        assert!(write(&path, mesh.view()).is_ok());
+
+        let loaded = read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            loaded.node_field("tensor").unwrap().values,
+            nd::array![
+                [1.0, 2.0, 3.0, 4.0],
+                [5.0, 6.0, 7.0, 8.0],
+                [9.0, 10.0, 11.0, 12.0],
+                [13.0, 14.0, 15.0, 16.0]
+            ]
+            .into_dyn()
+            .view()
+        );
     }
 }

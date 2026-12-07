@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use mefikit::prelude as mf;
 use mefikit::tools::Transfer;
+use mefikit::tools::fieldexpr::MeshNodeEvaluable;
 use mefikit::tools::meshless::DistanceWeighting;
 
 fn map_transfer_err(err: mf::MefikitIOError) -> PyErr {
@@ -43,6 +44,30 @@ fn field_nature(extensive: bool) -> mf::FieldNature {
     }
 }
 
+fn parse_support(s: Option<&str>, mesh: &mf::UMesh) -> PyResult<mf::Support> {
+    let support = match s {
+        None => mf::Support::Cell(mesh.topological_dimension().unwrap_or(mf::Dimension::D3)),
+        Some("nodes") => mf::Support::Node,
+        Some(other) => {
+            let dimension = other.parse::<u8>().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "invalid support {other:?}: expected 'nodes' or a dimension 0..3"
+                ))
+            })?;
+            let dimension = mf::Dimension::try_from(dimension).map_err(|_| {
+                PyValueError::new_err(format!(
+                    "invalid support dimension {dimension}: expected 0..3"
+                ))
+            })?;
+            mf::Support::Cell(dimension)
+        }
+    };
+    support
+        .validate_for_mesh(&mesh.view())
+        .map_err(PyValueError::new_err)?;
+    Ok(support)
+}
+
 /// Builds a transfer expression for `expr`, to be evaluated later on the target mesh.
 fn transfer_expr<'py>(
     py: Python<'py>,
@@ -54,9 +79,16 @@ fn transfer_expr<'py>(
 ) -> PyResult<PyField> {
     let pyf: PyField = expr.try_into()?;
     let guard = src_mesh.bind(py).borrow();
-    Ok(Arc::clone(op)
-        .expr(&guard.inner, pyf.inner, field_nature(extensive), def_val)
-        .into())
+    let result = if op.src_support() == mf::Support::Node {
+        let vm = guard
+            .inner
+            .node_expression_mesh(&pyf.inner)
+            .map_err(PyValueError::new_err)?;
+        Arc::clone(op).expr(&vm, pyf.inner, field_nature(extensive), def_val)
+    } else {
+        Arc::clone(op).expr(&guard.inner, pyf.inner, field_nature(extensive), def_val)
+    };
+    Ok(result.into())
 }
 
 /// Evaluates `expr` on the source mesh and transfers it onto the target cells eagerly.
@@ -70,12 +102,56 @@ fn transfer_eval<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let pyf: PyField = expr.try_into()?;
     let guard = src_mesh.bind(py).borrow();
-    let field = op.eval(&guard.inner, pyf.inner, field_nature(extensive), def_val);
+    let field = if op.src_support() == mf::Support::Node {
+        let vm = guard
+            .inner
+            .node_expression_mesh(&pyf.inner)
+            .map_err(PyValueError::new_err)?;
+        op.eval(&vm, pyf.inner, field_nature(extensive), def_val)
+    } else {
+        op.eval(&guard.inner, pyf.inner, field_nature(extensive), def_val)
+    };
     let dict = PyDict::new(py);
     for (et, arr) in field.0.iter() {
         dict.set_item(etype_to_str(*et), np::PyArray::from_array(py, arr))?;
     }
     Ok(dict)
+}
+
+/// Applies a named source field to a target mesh, writing node fields when the
+/// operator targets node support.
+fn transfer_apply_update(
+    src_mesh: &PyUMesh,
+    field_name: &str,
+    tgt_mesh: &mut PyUMesh,
+    tgt_field_name: Option<&str>,
+    op: &Arc<mf::TransferOperator>,
+    def_val: f64,
+    extensive: bool,
+) -> PyResult<()> {
+    let name = tgt_field_name.unwrap_or(field_name);
+    let src_view = into_view(src_mesh);
+    let nature = field_nature(extensive);
+    let field = if op.src_support() == mf::Support::Node {
+        let nf = src_view.node_field(field_name).ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "source mesh has no node field named {field_name:?}"
+            ))
+        })?;
+        mf::FieldViewD::new(std::collections::BTreeMap::from([(
+            mf::ElementType::VERTEX,
+            nf.values,
+        )]))
+    } else {
+        src_view.field(field_name, None).ok_or_else(|| {
+            PyValueError::new_err(format!("source mesh has no field named {field_name:?}"))
+        })?
+    };
+
+    op.validate_target_support(&tgt_mesh.inner.view())
+        .map_err(PyValueError::new_err)?;
+    op.apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -159,13 +235,16 @@ impl PyConstantPiecewise {
         tgt_field_name: Option<&str>,
         def_val: f64,
         extensive: bool,
-    ) {
-        let name = tgt_field_name.unwrap_or(field_name);
-        let src_view = into_view(src_mesh);
-        let field = src_view.field(field_name, None).unwrap();
-        let nature = field_nature(extensive);
-        self.op
-            .apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    ) -> PyResult<()> {
+        transfer_apply_update(
+            src_mesh,
+            field_name,
+            tgt_mesh,
+            tgt_field_name,
+            &self.op,
+            def_val,
+            extensive,
+        )
     }
 
     #[pyo3(signature = (expr, extensive=false))]
@@ -210,27 +289,33 @@ impl Display for PyMovingLeastSquares {
 #[pymethods]
 impl PyMovingLeastSquares {
     #[new]
-    #[pyo3(signature = (src_mesh, tgt_mesh, k=10, weighting=PyDistanceWeighting::Constant(), def_val=0.0))]
+    #[pyo3(signature = (src_mesh, tgt_mesh, k=10, weighting=PyDistanceWeighting::Constant(), def_val=0.0, src_support=None, tgt_support=None))]
     fn new(
         src_mesh: &Bound<'_, PyUMesh>,
         tgt_mesh: &Bound<'_, PyUMesh>,
         k: usize,
         weighting: PyDistanceWeighting,
         def_val: f64,
-    ) -> Self {
-        let transfer = mf::TransferOperator::new(
+        src_support: Option<&str>,
+        tgt_support: Option<&str>,
+    ) -> PyResult<Self> {
+        let src_s = parse_support(src_support, &src_mesh.borrow().inner)?;
+        let tgt_s = parse_support(tgt_support, &tgt_mesh.borrow().inner)?;
+        let transfer = mf::TransferOperator::new_with_support(
             &into_view(&src_mesh.borrow()),
             &into_view(&tgt_mesh.borrow()),
             mf::TransferMethod::MovingLeastSquares {
                 k,
                 weighting: weighting.into(),
             },
+            src_s,
+            tgt_s,
         );
-        PyMovingLeastSquares {
+        Ok(PyMovingLeastSquares {
             op: Arc::new(transfer),
             src_mesh: src_mesh.clone().unbind(),
             def_val,
-        }
+        })
     }
 
     /// Saves the prepared operator to a SciPy-compatible ``.npz`` file.
@@ -248,13 +333,16 @@ impl PyMovingLeastSquares {
         tgt_field_name: Option<&str>,
         def_val: f64,
         extensive: bool,
-    ) {
-        let name = tgt_field_name.unwrap_or(field_name);
-        let src_view = into_view(src_mesh);
-        let field = src_view.field(field_name, None).unwrap();
-        let nature = field_nature(extensive);
-        self.op
-            .apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    ) -> PyResult<()> {
+        transfer_apply_update(
+            src_mesh,
+            field_name,
+            tgt_mesh,
+            tgt_field_name,
+            &self.op,
+            def_val,
+            extensive,
+        )
     }
 
     #[pyo3(signature = (expr, extensive=false))]
@@ -378,13 +466,16 @@ impl PyConservativeP0 {
         tgt_field_name: Option<&str>,
         def_val: f64,
         extensive: bool,
-    ) {
-        let name = tgt_field_name.unwrap_or(field_name);
-        let src_view = into_view(src_mesh);
-        let field = src_view.field(field_name, None).unwrap();
-        let nature = field_nature(extensive);
-        self.op
-            .apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    ) -> PyResult<()> {
+        transfer_apply_update(
+            src_mesh,
+            field_name,
+            tgt_mesh,
+            tgt_field_name,
+            &self.op,
+            def_val,
+            extensive,
+        )
     }
 
     #[pyo3(signature = (expr, extensive=false))]
@@ -451,24 +542,30 @@ impl Display for PyInverseDistance {
 #[pymethods]
 impl PyInverseDistance {
     #[new]
-    #[pyo3(signature = (src_mesh, tgt_mesh, k=4, exponent=2.0, def_val=0.0))]
+    #[pyo3(signature = (src_mesh, tgt_mesh, k=4, exponent=2.0, def_val=0.0, src_support=None, tgt_support=None))]
     fn new(
         src_mesh: &Bound<'_, PyUMesh>,
         tgt_mesh: &Bound<'_, PyUMesh>,
         k: usize,
         exponent: f64,
         def_val: f64,
-    ) -> Self {
-        let transfer = mf::TransferOperator::new(
+        src_support: Option<&str>,
+        tgt_support: Option<&str>,
+    ) -> PyResult<Self> {
+        let src_s = parse_support(src_support, &src_mesh.borrow().inner)?;
+        let tgt_s = parse_support(tgt_support, &tgt_mesh.borrow().inner)?;
+        let transfer = mf::TransferOperator::new_with_support(
             &into_view(&src_mesh.borrow()),
             &into_view(&tgt_mesh.borrow()),
             mf::TransferMethod::InverseDistance { k, exponent },
+            src_s,
+            tgt_s,
         );
-        PyInverseDistance {
+        Ok(PyInverseDistance {
             op: Arc::new(transfer),
             src_mesh: src_mesh.clone().unbind(),
             def_val,
-        }
+        })
     }
 
     /// Saves the prepared operator to a SciPy-compatible ``.npz`` file.
@@ -486,13 +583,16 @@ impl PyInverseDistance {
         tgt_field_name: Option<&str>,
         def_val: f64,
         extensive: bool,
-    ) {
-        let name = tgt_field_name.unwrap_or(field_name);
-        let src_view = into_view(src_mesh);
-        let field = src_view.field(field_name, None).unwrap();
-        let nature = field_nature(extensive);
-        self.op
-            .apply_update(into_mut(tgt_mesh), name, &field, nature, def_val);
+    ) -> PyResult<()> {
+        transfer_apply_update(
+            src_mesh,
+            field_name,
+            tgt_mesh,
+            tgt_field_name,
+            &self.op,
+            def_val,
+            extensive,
+        )
     }
 
     #[pyo3(signature = (expr, extensive=false))]
