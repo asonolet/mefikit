@@ -389,7 +389,7 @@ fn build_2d_to_1d(
             continue;
         }
         let rows: Vec<OverlapRow> = block
-            .iter(mesh_tgt.coords())
+            .par_iter(mesh_tgt.coords())
             .map(|elem| {
                 let a = *elem.coord2_ref(0);
                 let b = *elem.coord2_ref(1);
@@ -445,7 +445,7 @@ fn build_2d_to_0d(
             continue;
         }
         let rows: Vec<OverlapRow> = block
-            .iter(mesh_tgt.coords())
+            .par_iter(mesh_tgt.coords())
             .map(|elem| {
                 let point = *elem.coord2_ref(0);
                 let mut row = OverlapRow::new(1.0);

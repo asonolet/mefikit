@@ -6,6 +6,7 @@ Run with:  uv run python tests/bench_vs_medcoupling.py
 Covered operations
 ------------------
 * remap-2d    : P0 conservative transfer on QUAD4 meshes (build/prepare + transfer)
+* remap-2d-threads: same on large QUAD4 grids, for several Rayon thread counts
 * remap-3d    : same on HEX8 meshes
 * remap-3d-poly: same with the target converted to polyhedra (polyze / convertAllToPoly)
 * merge-nodes : collapse coincident nodes on a duplicated-interface structured stack
@@ -25,6 +26,10 @@ medcoupling nature enum used for the remapping:
 from __future__ import annotations
 
 import functools
+import json
+import os
+import subprocess
+import sys
 import time
 
 import medcoupling as mc
@@ -39,6 +44,10 @@ MC_EXTENSIVE = 35
 
 # --- workloads -------------------------------------------------------------
 N2D = 96  # 96x96 = 9216 QUAD4 cells
+N2D_THREAD_SIZES = (256, 512, 1024)  # 65k to 1M QUAD4 cells (thread scaling)
+THREAD_COUNTS = (1, 2, 4, 8)
+THREAD_ITERS = 3
+THREAD_APPLY_ITERS = 20
 N3D = 16  # 16^3  = 4096 HEX8 cells
 N3D_TO_2D = 16  # 16^3 source HEX8 cells -> 16^2 target QUAD4 surface cells
 NPOLY = 16  # poly remap target, 16^3 source
@@ -338,6 +347,88 @@ def bench_remap(dim: int, n: int, build_iter, poly: bool = False):
 
 def bench_remap_2d():
     return bench_remap(2, N2D, build_iter=10, poly=False)
+
+
+def bench_remap_2d_thread_worker() -> dict:
+    """Time the 2D conservative P0 build/apply on this process' Rayon pool."""
+    results = {}
+    for n in N2D_THREAD_SIZES:
+        x = np.linspace(0.0, 1.0, n + 1)
+        src = mf.build_cmesh(x, x)
+        tgt = mf.build_cmesh(x + 0.5 / n, x)
+        src.set_field("T", {"QUAD4": field_2d(n)})
+
+        # Warm up the allocator and any lazily initialized Rayon state.
+        mf.ConservativeP0(src, tgt)
+
+        build_times = []
+        for _ in range(THREAD_ITERS):
+            start = time.perf_counter()
+            op = mf.ConservativeP0(src, tgt)
+            build_times.append(time.perf_counter() - start)
+
+        apply_times = []
+        for _ in range(THREAD_APPLY_ITERS):
+            start = time.perf_counter()
+            op.eval("T")
+            apply_times.append(time.perf_counter() - start)
+
+        results[n] = {
+            "build": float(np.median(build_times) * 1e3),
+            "apply": float(np.median(apply_times) * 1e3),
+        }
+    return results
+
+
+def bench_remap_2d_threads():
+    """Time the 2D conservative P0 transfer for several Rayon thread counts.
+
+    Rayon reads ``RAYON_NUM_THREADS`` when its global pool is initialized, so each thread
+    count runs in a fresh interpreter of this same script.
+    """
+    rows = []
+    for count in THREAD_COUNTS:
+        env = os.environ.copy()
+        env["RAYON_NUM_THREADS"] = str(count)
+        proc = subprocess.run(
+            [sys.executable, __file__, "--thread-worker"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        for n, metrics in payload.items():
+            rows.append((count, int(n), metrics["build"], metrics["apply"]))
+
+    baseline = {}
+    for count, n, build, apply in rows:
+        if count == 1:
+            baseline[(n, "build")] = build
+            baseline[(n, "apply")] = apply
+
+    print()
+    print("=" * 70)
+    print("2D conservative P0 thread scaling (mefikit only, half-cell shift)")
+    print("=" * 70)
+    print(
+        f"grids: {', '.join(f'{n}^2' for n in N2D_THREAD_SIZES)} QUAD4 cells, "
+        f"threads: {', '.join(map(str, THREAD_COUNTS))}"
+    )
+    print(f"iterations: {THREAD_ITERS} builds, {THREAD_APPLY_ITERS} applies (medians)")
+    print()
+    print(
+        f"  {'threads':>7} {'cells':>9} {'build ms':>10} {'speedup':>8} "
+        f"{'apply ms':>10} {'speedup':>8}"
+    )
+    print("  " + "-" * 58)
+    for count, n, build, apply in sorted(rows, key=lambda row: (row[1], row[0])):
+        build_speedup = baseline.get((n, "build"), build) / build
+        apply_speedup = baseline.get((n, "apply"), apply) / apply
+        print(
+            f"  {count:>7d} {n * n:>9d} {build:>10.2f} {build_speedup:>7.2f}x "
+            f"{apply:>10.2f} {apply_speedup:>7.2f}x"
+        )
 
 
 def bench_remap_3d():
@@ -669,6 +760,10 @@ def show_checks(tag, checks):
 
 
 def main():
+    if "--thread-worker" in sys.argv:
+        print(json.dumps(bench_remap_2d_thread_worker()))
+        return
+
     print("=" * 70)
     print("mefikit vs medcoupling benchmark")
     print("=" * 70)
@@ -682,7 +777,10 @@ def main():
     )
     print(
         f"           conformize {CONFORMIZE_N}x{CONFORMIZE_N} layer + 1 big cell "
-        f"({CONFORMIZE_N * CONFORMIZE_N + 1} cells, one-against-many interface)"
+        f"({CONFORMIZE_N * CONFORMIZE_N + 1} cells, one-against-many interface),"
+    )
+    print(
+        f"           thread scaling: remap-2d {N2D_THREAD_SIZES} at {THREAD_COUNTS} threads"
     )
     print(f"iterations: {N_ITER} per step (medians)")
     print()
@@ -723,6 +821,8 @@ def main():
     print("correctness cross-checks (same geometry on both sides):")
     for tag, checks in checks_all.items():
         show_checks(tag, checks)
+
+    bench_remap_2d_threads()
 
     print()
     print("done.")
