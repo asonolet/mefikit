@@ -1033,6 +1033,62 @@ fn transfer_2d_to_0d_in_2d() {
     assert_eq!(intensive[2], 99.0);
 }
 
+/// The parallel row assembly keeps target cells in order across Rayon chunks: the target has
+/// 255 segments, more than the 200-element minimum chunk size of `par_iter`.
+#[test]
+fn transfer_2d_to_1d_parallel_rows() {
+    let n = 16;
+    let src = RegularUMeshBuilder::new()
+        .add_axis((0..=n).map(|k| k as f64 / n as f64).collect())
+        .add_axis((0..=n).map(|k| k as f64 / n as f64).collect())
+        .build();
+    let segments = 255;
+    let coords: Vec<[f64; 2]> = (0..=segments)
+        .map(|k| [0.01 + 0.98 * k as f64 / segments as f64, 0.43])
+        .collect();
+    let cells: Vec<(ElementType, Vec<usize>)> = (0..segments)
+        .map(|k| (ElementType::SEG2, vec![k, k + 1]))
+        .collect();
+    let tgt = mesh2(&coords, &cells);
+
+    let op = build_op(&src, &tgt);
+    let field = scalar_field(ElementType::QUAD4, vec![7.0; n * n]);
+    let extensive = single_result(&op, &field, FieldNature::Extensive, 0.0);
+    assert_eq!(extensive.len(), segments);
+    let total: f64 = extensive.iter().sum();
+    assert_abs_diff_eq!(total, 7.0 * 0.98, epsilon = 1e-12);
+    let intensive = single_result(&op, &field, FieldNature::Intensive, 0.0);
+    for value in intensive {
+        assert_abs_diff_eq!(value, 7.0, epsilon = 1e-12);
+    }
+}
+
+/// The parallel row assembly keeps target cells in order across Rayon chunks: the target has
+/// 256 points, more than the 200-element minimum chunk size of `par_iter`.
+#[test]
+fn transfer_2d_to_0d_parallel_rows() {
+    let n = 16;
+    let src = RegularUMeshBuilder::new()
+        .add_axis((0..=n).map(|k| k as f64 / n as f64).collect())
+        .add_axis((0..=n).map(|k| k as f64 / n as f64).collect())
+        .build();
+    let points: Vec<[f64; 2]> = (0..n)
+        .flat_map(|j| {
+            (0..n).map(move |i| [(i as f64 + 0.5) / n as f64, (j as f64 + 0.5) / n as f64])
+        })
+        .collect();
+    let cells: Vec<(ElementType, Vec<usize>)> = (0..points.len())
+        .map(|k| (ElementType::VERTEX, vec![k]))
+        .collect();
+    let tgt = mesh2(&points, &cells);
+
+    let op = build_op(&src, &tgt);
+    let values: Vec<f64> = (1..=n * n).map(|k| k as f64).collect();
+    let field = scalar_field(ElementType::QUAD4, values.clone());
+    let out = single_result(&op, &field, FieldNature::Intensive, 99.0);
+    assert_eq!(out, values);
+}
+
 // ---------------------------------------------------------------------------
 // 2D surfaces embedded in 3D space
 // ---------------------------------------------------------------------------

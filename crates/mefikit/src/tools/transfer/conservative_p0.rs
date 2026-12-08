@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use ndarray::{self as nd, Array1};
+use ndarray::Array1;
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
 
@@ -152,61 +152,69 @@ fn build_overlap_2d(
         if tgt_et.dimension() != Dimension::D2 {
             continue;
         }
-        let n = block.len();
-        let mut target_measure = nd::Array1::zeros(n);
-        let mut row_ptr = Vec::with_capacity(n + 1);
-        row_ptr.push(0);
-        let mut src_idx = Vec::new();
-        let mut weights = Vec::new();
-        for (j, elem) in block.iter(mesh_tgt.coords()).enumerate() {
-            let mut pgon: Vec<[f64; 2]> = elem.coords2().copied().collect();
-            let a = signed_area2(&pgon);
-            target_measure[j] = a.abs();
-            if a < 0.0 {
-                pgon.reverse();
-            }
-
-            let [min, max] = elem.bounds2();
-            // The BVH stores f32 boxes: inflate the query by a small epsilon so a source cell
-            // sharing a boundary with the target cell is never missed by the broad phase. The
-            // narrow phase below is exact in f64 and discards any spurious candidate.
-            let scale = min
-                .iter()
-                .chain(max.iter())
-                .fold(1.0_f64, |acc, &c| acc.max(c.abs()));
-            let eps = 1e-6 * scale;
-            let candidates =
-                index.in_bounds([min[0] - eps, min[1] - eps], [max[0] + eps, max[1] + eps]);
-
-            for (src_et, indices) in candidates.iter_blocks() {
-                if src_et.dimension() != Dimension::D2 {
-                    continue;
-                }
-                let offset = src_offsets[src_et];
-                for &i in indices {
-                    let src_elem = mesh_src.element(ElementId::new(*src_et, i));
-                    let mut src_pgon: Vec<[f64; 2]> = src_elem.coords2().copied().collect();
-                    into_ccw2(&mut src_pgon);
-                    let area = convex_intersection_area(&src_pgon, &pgon);
-                    if area > 1e-15 {
-                        src_idx.push(offset + i);
-                        weights.push(area);
-                    }
-                }
-            }
-            row_ptr.push(src_idx.len());
-        }
-        data.push((
-            *tgt_et,
-            RowSparse {
-                target_measure,
-                row_ptr,
-                src_idx,
-                weights,
-            },
-        ));
+        let rows = compute_block_overlap_2d(mesh_src, mesh_tgt, src_offsets, &index, block);
+        data.push((*tgt_et, rows));
     }
     data
+}
+
+/// Builds the source-pair overlap areas for every target cell of a 2D block.
+fn compute_block_overlap_2d(
+    mesh_src: &UMeshView,
+    mesh_tgt: &UMeshView,
+    src_offsets: &BTreeMap<ElementType, usize>,
+    index: &SpatialIndex<2>,
+    block: &ElementBlockView,
+) -> RowSparse {
+    let compute_row = |elem: Element| {
+        let mut pgon: Vec<[f64; 2]> = elem.coords2().copied().collect();
+        let a = signed_area2(&pgon);
+        let measure = a.abs();
+        if a < 0.0 {
+            pgon.reverse();
+        }
+
+        let [min, max] = elem.bounds2();
+        // The BVH stores f32 boxes: inflate the query by a small epsilon so a source cell
+        // sharing a boundary with the target cell is never missed by the broad phase. The
+        // narrow phase below is exact in f64 and discards any spurious candidate.
+        let scale = min
+            .iter()
+            .chain(max.iter())
+            .fold(1.0_f64, |acc, &c| acc.max(c.abs()));
+        let eps = 1e-6 * scale;
+        let candidates =
+            index.in_bounds([min[0] - eps, min[1] - eps], [max[0] + eps, max[1] + eps]);
+
+        let mut src_idx = Vec::new();
+        let mut weights = Vec::new();
+
+        for (src_et, indices) in candidates.iter_blocks() {
+            if src_et.dimension() != Dimension::D2 {
+                continue;
+            }
+            let offset = src_offsets[src_et];
+            for &i in indices {
+                let src_elem = mesh_src.element(ElementId::new(*src_et, i));
+                let mut src_pgon: Vec<[f64; 2]> = src_elem.coords2().copied().collect();
+                into_ccw2(&mut src_pgon);
+                let area = convex_intersection_area(&src_pgon, &pgon);
+                if area > 1e-15 {
+                    src_idx.push(offset + i);
+                    weights.push(area);
+                }
+            }
+        }
+
+        OverlapRow {
+            measure,
+            src_idx,
+            weights,
+        }
+    };
+
+    let rows: Vec<OverlapRow> = block.par_iter(mesh_tgt.coords()).map(compute_row).collect();
+    collect_rows(rows)
 }
 
 /// Builds the source-pair overlap volumes for all target cells of a 3D mesh.
@@ -222,17 +230,8 @@ fn build_overlap_3d(
         if tgt_et.dimension() != Dimension::D3 {
             continue;
         }
-        let (target_measure, row_ptr, src_idx, weights) =
-            compute_block_overlap_parallel(mesh_src, mesh_tgt, src_offsets, &index, tgt_block);
-        data.push((
-            tgt_et,
-            RowSparse {
-                target_measure,
-                row_ptr,
-                src_idx,
-                weights,
-            },
-        ));
+        let rows = compute_block_overlap_3d(mesh_src, mesh_tgt, src_offsets, &index, tgt_block);
+        data.push((tgt_et, rows));
     }
     data
 }
@@ -243,13 +242,40 @@ struct OverlapRow {
     weights: Vec<f64>,
 }
 
-fn compute_block_overlap_parallel(
+/// Assembles the per-target-cell rows of a block into flat CSR storage.
+fn collect_rows(rows: Vec<OverlapRow>) -> RowSparse {
+    let n = rows.len();
+    let mut target_measure = Array1::zeros(n);
+    let mut row_ptr = Vec::with_capacity(n + 1);
+    let total_nnz: usize = rows.iter().map(|row| row.src_idx.len()).sum();
+    let mut src_idx = Vec::with_capacity(total_nnz);
+    let mut weights = Vec::with_capacity(total_nnz);
+
+    row_ptr.push(0);
+
+    for (j, row) in rows.into_iter().enumerate() {
+        target_measure[j] = row.measure;
+        src_idx.extend(row.src_idx);
+        weights.extend(row.weights);
+        row_ptr.push(src_idx.len());
+    }
+
+    RowSparse {
+        target_measure,
+        row_ptr,
+        src_idx,
+        weights,
+    }
+}
+
+/// Builds the source-pair overlap volumes for every target cell of a 3D block.
+fn compute_block_overlap_3d(
     mesh_src: &UMeshView,
     mesh_tgt: &UMeshView,
     src_offsets: &BTreeMap<ElementType, usize>,
     index: &SpatialIndex<3>,
     block: &ElementBlockView,
-) -> (Array1<f64>, Vec<usize>, Vec<usize>, Vec<f64>) {
+) -> RowSparse {
     let compute_row = |elem: Element| {
         let tgt_poly = elem.to_polyhedron();
         let measure = tgt_poly.volume();
@@ -298,25 +324,7 @@ fn compute_block_overlap_parallel(
     };
 
     let rows: Vec<OverlapRow> = block.par_iter(mesh_tgt.coords()).map(compute_row).collect();
-
-    let n = rows.len();
-    let mut target_measure = nd::Array1::zeros(n);
-    let mut row_ptr = Vec::with_capacity(n + 1);
-
-    let total_nnz: usize = rows.iter().map(|row| row.src_idx.len()).sum();
-    let mut src_idx = Vec::with_capacity(total_nnz);
-    let mut weights = Vec::with_capacity(total_nnz);
-
-    row_ptr.push(0);
-
-    for (j, row) in rows.into_iter().enumerate() {
-        target_measure[j] = row.measure;
-        src_idx.extend(row.src_idx);
-        weights.extend(row.weights);
-        row_ptr.push(src_idx.len());
-    }
-
-    (target_measure, row_ptr, src_idx, weights)
+    collect_rows(rows)
 }
 
 /// Area of the intersection of two convex polygons.
@@ -483,6 +491,34 @@ mod tests {
                 let sx = (k % 4) / 2;
                 let sy = (k / 4) / 2;
                 [1.0, 2.0, 3.0, 4.0][sy * 2 + sx]
+            })
+            .collect();
+        assert_eq!(arr.iter().copied().collect::<Vec<f64>>(), expected);
+    }
+
+    /// The parallel row assembly keeps target cells in order across Rayon chunks: the target
+    /// block is large enough (32 x 32 cells) to be split by `par_iter`.
+    #[test]
+    fn transfer_nested_ratios_parallel() {
+        let mut source = me::make_imesh_2d(16);
+        let values: Vec<f64> = (1..=256).map(|k| k as f64).collect();
+        let field = FieldOwnedD::new(BTreeMap::from([(
+            ElementType::QUAD4,
+            nd::Array::from_iter(values).into_dyn(),
+        )]));
+        source.update_field("f", field.into_shared());
+        let target = me::make_imesh_2d(32);
+
+        let op = cp0(&source.view(), &target.view());
+        let out = op.apply(&field_view(&source), FieldNature::Intensive, 0.0);
+        let arr = &out.0[&ElementType::QUAD4];
+        // Target cell (i, j) of a 32×32 grid lies in source cell (i / 2, j / 2) of a 16×16 grid,
+        // numbered as sy * 16 + sx with x fastest.
+        let expected: Vec<f64> = (0..1024)
+            .map(|k| {
+                let sx = (k % 32) / 2;
+                let sy = (k / 32) / 2;
+                (sy * 16 + sx + 1) as f64
             })
             .collect();
         assert_eq!(arr.iter().copied().collect::<Vec<f64>>(), expected);
