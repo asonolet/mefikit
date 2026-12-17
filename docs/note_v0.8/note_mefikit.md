@@ -1,11 +1,12 @@
 ---
+title: "Mefikit : manipulation des maillages et des champs pour les codes de simulation"
 documentclass: docISAS
 classoption:
   - lesim
   - nt
 ---
 
-# Mefikit : manipulation des maillages et des champs pour les codes de simulation {.unnumbered}
+# Contexte : pourquoi une bibliothèque commune de maillage
 
 Mefikit est une bibliothèque récente, écrite en Rust et utilisable depuis
 Python comme depuis C++, destinée à construire, transformer et analyser les
@@ -16,10 +17,7 @@ calculer des grandeurs géométriques, sélectionner des régions, puis transfé
 des champs entre discrétisations différentes. La présente note décrit ce
 positionnement, les choix de conception qui distinguent mefikit de l'outil de
 référence, les gains mesurés, et la trajectoire envisagée pour une adoption
-progressive. Elle ne remplace ni la documentation d'utilisation ni la
-référence d'interface : elle vise un regard d'ensemble, factuel, sur l'objet
-logiciel et sur les raisons techniques du changement de langage et
-d'environnement de développement qui l'accompagnent.
+progressive.
 
 La thèse défendue ici tient en trois points. Premièrement, la manipulation des
 maillages et des champs est une fonction transverse aux codes de simulation,
@@ -34,8 +32,6 @@ qui réduisent durablement le coût de maintenance du projet, y compris lorsque
 le développement est assisté par des modèles de langage. Chacun de ces points
 est étayé, dans la suite, par des exemples et par des mesures effectuées sur
 des géométries identiques des deux côtés.
-
-# Contexte : pourquoi une bibliothèque commune de maillage
 
 ## Les maillages occupent toute la chaîne de simulation
 
