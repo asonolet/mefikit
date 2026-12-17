@@ -2,6 +2,10 @@ note:
   mkdir -p install && pandoc -s -N --highlight-style=pygments --include-in-header=header.tex -o install/note_mefikit.pdf note_mefikit.md
 continue:
   ls *tex note_mefikit.md | entr -s 'mkdir -p install && pandoc -s -N --highlight-style=pygments --include-in-header=header.tex -o install/note_mefikit.pdf note_mefikit.md'
+note-rust:
+  mkdir -p install && pandoc -s -N --highlight-style=pygments --include-in-header=header.tex -o install/note_rust.pdf note_rust.md
+continue-rust:
+  ls *tex note_rust.md | entr -s 'mkdir -p install && pandoc -s -N --highlight-style=pygments --include-in-header=header.tex -o install/note_rust.pdf note_rust.md'
 clean:
 	-rm install/*pdf
 	-rm install/*html
