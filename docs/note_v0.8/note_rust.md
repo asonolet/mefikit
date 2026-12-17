@@ -832,7 +832,8 @@ ligne, 25-27 novembre 2024. Indico, événement 34442.
 
 [14] Helluy, P. (IRMA, Université de Strasbourg ; Inria Macaron).
 *Rust, OpenCL, GPU*. Atelier GPU NumPEx, Bordeaux, juin 2024.
-Projets `tutorust` (équation des ondes, MHD) et `minicl` (wrapper OpenCL).
+Projet `tutorust` (équation des ondes), prototype MHD, et `minicl`
+(wrapper OpenCL).
 
 [15] PEPR NumPEx. *Exa-SofT: HPC software and tools* (2023-2029, coordonné
 par Inria ; CEA, CNRS, Télécom SudParis, Université Paris-Saclay, IFPEN).
