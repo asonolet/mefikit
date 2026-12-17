@@ -23,7 +23,7 @@ d'environnement de développement qui l'accompagnent.
 
 La thèse défendue ici tient en trois points. Premièrement, la manipulation des
 maillages et des champs est une fonction transverse aux codes de simulation,
-et elle mérite une bibliothèque propre, plutôt que des réimplémentations
+et elle mérite une bibliothèque dédiée, plutôt que des réimplémentations
 propres à chaque application. Deuxièmement, les choix structurants de mefikit
 — représentation par blocs, expressions différées, sélections composables,
 opérateurs de transfert préparés une fois puis appliqués à volonté — répondent
@@ -182,7 +182,8 @@ d'extraction de frontières au sein d'un même langage. Enfin, la validité
 topologique est posée comme hypothèse explicite : les entités de dimension
 inférieure dérivent des entités supérieures, sans éléments orphelins ni
 recouvrements illicites. Les outils de descente et de frontière reposent sur
-cette hypothèse, et les fichiers lus sont contrôlés avant traitement.
+cette hypothèse, et la couverture des champs lus est contrôlée avant
+traitement.
 
 # Apports fonctionnels : des algorithmes repensés, pas seulement traduits
 
@@ -528,13 +529,14 @@ produit, pour chaque étiquette de version, les paquets binaires de la
 bibliothèque pour l'ensemble de la matrice des cibles : Linux (variantes glibc
 et musl) sur x86-64, x86, ARM64, ARMv7 et PPC64le,
 Windows sur x64, x86 et ARM64, macOS sur x86-64 et ARM64, croisés avec les
-versions supportées de CPython. Au total, de l'ordre d'une centaine de
-configurations matérielles et logicielles sont construites en parallèle en
-une vingtaine de minutes, avec publication automatisée sur PyPI et pièces
+versions supportées de CPython. Au total, d'après la configuration
+d'intégration continue du projet, de l'ordre d'une centaine de configurations
+matérielles et logicielles sont construites en parallèle en une vingtaine de
+minutes, avec publication automatisée sur PyPI et pièces
 jointes à la version publiée. L'effort de maintenance correspondant est, en
 pratique, quasi nul : lorsque la matrice doit évoluer, on régénère le fichier
-et l'on relance ; aucun script de construction sur mesure n'est à entretenir
-configuration par configuration, comme c'est le cas pour les extensions
+et l'on relance ; aucune procédure de construction sur mesure n'est à
+entretenir configuration par configuration, comme c'est le cas pour les extensions
 compilées en C++ à matrices de plateformes comparables. C'est un avantage de
 génie logiciel autant que de langage : le coût de portage cesse d'être
 proportionnel au nombre de plateformes, et la bibliothèque peut être livrée
