@@ -1,5 +1,4 @@
 ---
-title: "Mefikit : manipulation des maillages et des champs pour les codes de simulation"
 documentclass: docISAS
 classoption:
   - lesim
@@ -670,10 +669,7 @@ des outils de contrôle de la qualité des maillages --- mesures de déformation
 des cellules, critères de validité, diagnostics --- et, à plus long terme, la
 génération de maillages tétraédriques, aujourd'hui hors périmètre. La
 quatrième, enfin, est la poursuite de la réduction de l'écart avec
-MEDCoupling --- machinerie de champs avancée, cartographie par splines,
-formats supplémentaires --- au rythme des applications migrées. La trajectoire
-reste celle décrite plus haut : substitution locale et réversible, fonction
-par fonction, chaque opération validée par recoupement avant bascule.
+MEDCoupling au rythme des applications migrées.
 
 L'enjeu dépasse ainsi le remplacement d'une dépendance. Il s'agit de disposer,
 pour la manipulation des maillages et des champs, d'une infrastructure commune,
