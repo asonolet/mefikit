@@ -22,10 +22,11 @@ La thèse défendue ici tient en trois points. Premièrement, la manipulation de
 maillages et des champs est une fonction transverse aux codes de simulation,
 et elle mérite une bibliothèque dédiée, plutôt que des réimplémentations
 propres à chaque application. Deuxièmement, les choix structurants de mefikit
---- représentation par blocs, expressions symboliques composables, sélections composables,
-opérateurs de transfert préparés une fois puis appliqués à volonté --- répondent
-à des besoins récurrents et mesurables, et pas seulement à une préférence
-d'outillage. Troisièmement, Rust apporte, au-delà de la vitesse d'exécution,
+tiennent à la représentation par blocs, aux expressions symboliques et aux
+sélections composables, ainsi qu'aux opérateurs de transfert préparés une
+fois puis appliqués à volonté. Ils répondent à des besoins récurrents et
+mesurables, pas seulement à une préférence d'outillage. Troisièmement, Rust
+apporte, au-delà de la vitesse d'exécution,
 une discipline de compilation et un écosystème de diffusion (Cargo, Maturin)
 qui réduisent durablement le coût de maintenance du projet, y compris lorsque
 le développement est assisté par des modèles de langage. Chacun de ces points
@@ -44,17 +45,18 @@ deuxième est la simulation elle-même, et plus précisément le couplage entre
 codes ou entre discrétisations : un champ calculé sur un maillage volumique
 doit rejoindre une surface d'interface, un maillage de neutronique ou une
 partition parallèle, avec des propriétés précises selon la grandeur
-transportée --- une température se moyenne, une masse se conserve. La
+transportée : une température se moyenne, une masse se conserve. La
 troisième est le post-traitement : extraire des régions pertinentes, calculer
 des intégrales, des moyennes ou des extrema sur des critères géométriques ou
 physiques, préparer des sous-maillages pour la visualisation ou pour un calcul
 ultérieur, et suivre l'évolution temporelle des champs.
 
-Ces trois étapes partagent une même matière --- nœuds, connectivités,
-entités de dimensions différentes, tableaux de valeurs attachés à ces
-entités --- et des besoins communs aux disciplines du département. Elles
-diffèrent par l'opération dominante : modifier en amont, transporter pendant
-le calcul, interroger en aval. Une bibliothèque transversale doit donc
+Ces trois étapes partagent les mêmes objets de travail : nœuds,
+connectivités, entités de dimensions différentes et tableaux de valeurs
+attachés à ces entités. Elles partagent aussi des besoins communs aux
+disciplines du département. Elles diffèrent par l'opération dominante :
+modifier en amont, transporter pendant le calcul, interroger en aval. Une
+bibliothèque transversale doit donc
 traiter ensemble la topologie, la géométrie et les valeurs, et non seulement
 convertir des fichiers d'un format à un autre. L'enjeu est aussi organisationnel :
 lorsque chaque code réimplémente ses utilitaires de maillage, les efforts se
@@ -94,8 +96,8 @@ mesure, sélectionner des cellules selon un seuil et calculer une moyenne
 régionale y exigent un enchaînement d'objets explicites, là où une écriture
 symbolique compacte suffit. La troisième est la facilité d'évolution et de
 diffusion : les progrès substantiels accomplis dans les dernières années en
-génie logiciel --- registres de paquets centralisés, intégration continue
-générée, analyse statique systématique, constructions reproductibles ---
+génie logiciel : les registres de paquets centralisés, l'intégration continue
+générée, l'analyse statique systématique et les constructions reproductibles
 bénéficient directement à un projet écrit en Rust, alors qu'ils sont plus
 coûteux à mobiliser dans un environnement historiquement fondé sur C++ et des
 procédures de construction propres à chaque plateforme. Ajouter une opération
@@ -107,8 +109,8 @@ se réduit nettement avec la version 0.8 actuellement en développement. Il
 porte, à ce jour, sur des pans spécialisés sans équivalent direct dans
 mefikit : les parties les plus avancées de la machinerie de champs, la
 cartographie par splines et certains formats d'échange supplémentaires,
-notamment ENSIGHT. Sur le socle commun --- lecture et écriture MED,
-topologie, géométrie, transferts conservatifs ---, mefikit couvre les
+notamment ENSIGHT. Sur ce socle commun (lecture et écriture MED, topologie,
+géométrie, transferts conservatifs), mefikit couvre les
 opérations requises par les chaînes actuelles, les étend aux polyèdres, aux
 éléments quadratiques, aux coupes et aux maillages mixtes de dimensions
 différentes dans un même transfert, et offre un cadre de développement et de
@@ -135,7 +137,7 @@ tétraédriques, relève des générateurs dédiés, dont mefikit reçoit les fi
 et prépare les résultats. Enfin, mefikit ne choisit pas un format fédérateur
 ni ne remplace les outils de visualisation : il lit et écrit plusieurs formats
 établis et propose des conversions en mémoire, de sorte que chaque chaîne
-conserve ses outils --- générateur, solveur, visualisation --- et utilise la
+conserve ses générateurs, ses solveurs et ses outils de visualisation, et utilise la
 bibliothèque comme un point de passage et de calcul plutôt que comme un guichet
 unique.
 
@@ -157,9 +159,9 @@ logiciel qui les porte.
 Le type central, `UMesh`, suit une organisation simple et commune aux
 bibliothèques de maillage non structuré : un tableau global de coordonnées de
 nœuds, et un ensemble de blocs de connectivité, un par type d'élément. Un bloc
-régulier stocke une table dense --- par exemple six hexaèdres `HEX8` comme
-suite de huit indices de nœuds par cellule --- tandis qu'un bloc polyédrique
-stocke une suite plate de nœuds délimitée par des décalages. Un même maillage
+régulier stocke une table dense : par exemple six hexaèdres `HEX8`, sous la
+forme d'une suite de huit indices de nœuds par cellule. Un bloc polyédrique
+stocke pour sa part une suite plate de nœuds délimitée par des décalages. Un même maillage
 peut donc mélanger triangles et quadrilatères, ou volumes et surfaces, sans
 dupliquer les coordonnées ni les champs. La figure ci-dessous montre un
 maillage volumique entièrement polyédrique, cas de figure fréquent en volumes
@@ -169,8 +171,8 @@ faces.
 ![Maillage volumique polyédrique (cellules `PHED`) et champ associé. La représentation par blocs de mefikit traite ces cellules à nœuds variables sur le même pied que les éléments réguliers.](figs/polyhedral_mesh.png)
 
 À ce squelette géométrique s'attachent deux sortes de données nommées. Les
-champs associent un tableau de valeurs --- scalaire, vectoriel ou tensoriel ---
-à toutes les entités d'une même dimension topologique : un champ défini sur
+champs associent un tableau de valeurs, scalaire, vectoriel ou tensoriel,
+à toutes les entités d'une même dimension topologique. Un champ défini sur
 les volumes couvre chaque volume, un champ de nœuds couvre chaque nœud
 utilisé par la connectivité. Les groupes sont des sous-ensembles nommés
 d'entités, librement superposables, destinés aux conditions aux limites, aux
@@ -179,8 +181,8 @@ pratique : un maillage mixte ne porte pas un champ unique et hétérogène, mais
 une famille cohérente de champs par dimension, que les algorithmes parcourent
 bloc par bloc, sans conversion préalable.
 
-Le modèle distingue en outre la dimension topologique d'une entité --- sommet,
-arête, face, volume --- de la dimension de l'espace ambiant qui la plonge. Une
+Le modèle distingue en outre la dimension topologique d'une entité (sommet,
+arête, face ou volume) de la dimension de l'espace ambiant qui la plonge. Une
 surface peut ainsi vivre dans l'espace à trois dimensions, et un transfert
 peut descendre d'un volume vers une surface, une ligne ou un point dans le
 même espace. Cette distinction, loin d'être un raffinement, est celle qui
@@ -200,8 +202,9 @@ en un appel, extrusions droites ou courbes d'une base bidimensionnelle vers le
 volume, assemblage de blocs explicites à partir de coordonnées et de
 connectivités fournies par un générateur externe. Sur cette base s'appliquent
 les opérations de structure. La descente dimensionnelle décompose chaque
-cellule en ses sous-entités --- volumes en faces, faces en arêtes --- en une
-seule traversée ou par étapes successives ; la frontière ne conserve que les
+cellule en ses sous-entités : les volumes donnent leurs faces, les faces
+leurs arêtes, en une seule traversée ou par étapes successives. La frontière
+ne conserve que les
 entités extérieures, non partagées, c'est-à-dire précisément celles qui portent
 des conditions aux limites ou des flux. Deux cellules sont voisines
 lorsqu'elles partagent une sous-entité, et cette notion fonde à la fois les
@@ -219,8 +222,8 @@ bibliothèques généralistes. La couture rend conformes des blocs maillés
 indépendamment, en découpant les faces d'interface pour les faire coïncider
 avec celles de leurs voisines, y compris lorsque les discrétisations
 diffèrent. La superposition de maillages bidimensionnels réalise les
-opérations booléennes usuelles --- union, intersection, différence, différence
-symétrique --- ainsi que l'empreinte, qui raffine un maillage par les arêtes
+opérations booléennes usuelles (union, intersection, différence et différence
+symétrique), ainsi que l'empreinte, qui raffine un maillage par les arêtes
 d'un second sans changer son domaine, exactement l'opération requise pour
 imposer une géométrie fine dans un fond grossier. La figure ci-dessous
 illustre ces cinq résultats sur deux grilles décalées.
@@ -237,18 +240,17 @@ vérifiés de la documentation, là où une linéarisation transformerait une
 frontière courbe en polygone. Les booléens, en revanche, restent réservés au
 premier ordre : leur classification intérieur-extérieur suppose des arêtes
 droites, et un élément quadratique passé à un booléen est refusé explicitement
-plutôt que traité approximativement. Mieux vaut une erreur claire qu'un résultat
-silencieusement dégradé : cette frontière entre ce qui est exact et ce qui est
-refusé est une propriété délibérée du projet, et elle s'applique aussi à la
+plutôt que traité approximativement. La frontière entre ce qui est traité
+exactement et ce qui est refusé est délibérée, et elle s'applique aussi à la
 superposition de surfaces en trois dimensions, qui imprime deux surfaces
 coïncidentes l'une dans l'autre pour les rendre mutuellement conformes sur
 leur recouvrement. La coupe par un plan ou par une droite complète cet
 arsenal : couper un volume par un plan oblique produit un maillage surfacique
 polygonal plongé dans l'espace, et les champs y sont ensuite transportés par
 un transfert, les cellules cibles n'étant pas les cellules sources. S'y
-ajoutent les transformations géométriques --- translations, rotations,
-réflexions, compositions --- et l'accrochage géométrique de nœuds sur des
-entités de référence.
+ajoutent les transformations géométriques, translations, rotations, réflexions
+et compositions, ainsi que l'accrochage géométrique de nœuds sur des entités
+de référence.
 
 Sur ces opérations de préparation, les mesures comparatives à MEDCoupling
 (voir le protocole en fin de partie) donnent, en monothread et sur géométries
@@ -263,8 +265,8 @@ combine recherche géométrique et réécriture de connectivités.
 La gestion des champs repose sur un système d'expressions symboliques. Un
 champ se décrit par une formule combinant des champs nommés, des constantes
 et des primitives géométriques : `X`, `Y`, `Z` pour les composantes du centre
-des nœuds d'une cellule, `M` pour sa mesure --- longueur, aire ou volume selon
-sa dimension --- `C` pour le centre complet, ou `Normal` pour la normale des
+des nœuds d'une cellule, `M` pour sa mesure, longueur, aire ou volume selon
+sa dimension, `C` pour le centre complet, ou `Normal` pour la normale des
 entités de dimension inférieure plongées dans l'espace. Ces formules forment
 un arbre que la bibliothèque interprète ; elles supportent les opérations
 arithmétiques usuelles, les fonctions élémentaires, le produit scalaire et
@@ -300,16 +302,16 @@ réduction évaluée à la volée. Le stockage reste explicite : ce qui est affe
 à `mesh.fields[...]` est calculé et conservé sur le maillage, et c'est cette
 évaluation à l'affectation qui rend ensuite les lectures régionales et les
 transferts directs. Les champs de nœuds relèvent du même mécanisme, avec un
-support différent : le contexte d'évaluation --- affectation à `node_fields`
-ou fonction dédiée --- choisit les nœuds utilisés plutôt que les cellules,
-sans exiger une syntaxe distincte. Un champ peut enfin être réécrit
+support différent. Le contexte d'évaluation, affectation à `node_fields` ou
+fonction dédiée, choisit les nœuds utilisés plutôt que les cellules, sans
+exiger une syntaxe distincte. Un champ peut enfin être réécrit
 localement : affecter une expression sur une région sélectionnée, ou y
 substituer la moyenne régionale courante, revient à formuler la modification
 plutôt qu'à la coder par indices.
 
 Une sélection est un filtre sur les entités du maillage : par type et par
-indices, par appartenance à un groupe, par position du centre ou des nœuds ---
-boîte, sphère, rectangle, cercle --- ou par seuil sur une expression de champ.
+indices, par appartenance à un groupe, par position du centre ou des nœuds
+(boîte, sphère, rectangle, cercle), ou par seuil sur une expression de champ.
 Les filtres se composent par les opérateurs ensemblistes usuels, union,
 intersection, différence, complément, et forment eux aussi des expressions
 composables, indépendantes d'un maillage particulier : la même sélection peut
@@ -332,15 +334,16 @@ print(len(sel), sel.sum(mf.M), sel.mean(mf.C))  # cardinal, volume chaud, centre
 sub = sel.to_mesh()  # matérialisation seulement si requis
 ```
 
-Cette discipline change la nature des analyses. Calculer le volume total des
+Les analyses régionales deviennent alors directes. Calculer le volume total des
 cellules chaudes et leur température moyenne, ou isoler une région sphérique
 pour l'extraire en maillage autonome, devient une question posée au maillage
 plutôt qu'un programme de filtrage de tableaux. L'exemple complet des «
 bulles » de la documentation pousse ce principe jusqu'au bout sur un maillage
 d'environ deux millions d'hexaèdres : quinze sphères sont réunies en une
 sélection, stockées dans un groupe, fissurées hors de la matrice, séparées en
-composantes connexes --- chaque composante est une bulle, éventuellement en
-amas --- et leurs volumes sont comparés à la valeur analytique des sphères.
+composantes connexes, chaque composante correspondant à une bulle,
+éventuellement en amas, et leurs volumes sont comparés à la valeur analytique
+des sphères.
 Aucune copie du maillage n'est fabriquée pour répondre à une question
 régionale ; seule l'extraction matérialise le sous-ensemble.
 
@@ -354,26 +357,27 @@ contributrices. Ce que les méthodes changent, c'est la manière d'obtenir ces
 poids. `ConstantPiecewise` affecte à chaque cellule cible la valeur de la
 cellule source contenant son centre : copie fidèle d'un champ constant par
 morceaux, adaptée au raffinement et au grossissement, sans conservation. Les
-méthodes sans maillage --- pondération par distance inverse sur les centres
-sources les plus proches, et moindres carrés mobiles qui reconstruisent une
-tendance locale --- remplissent les zones non recouvertes et les nuages de
-points sans rapport géométrique avec la source, au prix de propriétés
-différentes : la première est une combinaison convexe qui n'extrapole jamais,
-la seconde lisse et peut dépasser les valeurs sources hors du domaine.
+méthodes sans maillage remplissent les zones non recouvertes et les nuages de
+points sans rapport géométrique avec la source. La pondération par distance
+inverse combine les centres sources les plus proches, tandis que les moindres
+carrés mobiles reconstruisent une tendance locale. Ces deux méthodes ont des
+propriétés différentes : la première est une combinaison convexe qui
+n'extrapole jamais, la seconde lisse et peut dépasser les valeurs sources
+hors du domaine.
 `ConservativeP0`, enfin, pondère chaque contribution par la mesure
-d'intersection des cellules : l'intégrale des grandeurs extensives --- masse,
-énergie --- est conservée exactement, et les grandeurs intensives sont
+d'intersection des cellules : l'intégrale des grandeurs extensives (masse,
+énergie) est conservée exactement, et les grandeurs intensives sont
 normalisées par la mesure cible, ce qui la rend comparable à une interpolation.
 
-Le schéma en deux temps est uniforme et constitue le cœur du dispositif.
-La préparation --- recherche géométrique des voisines, intersections de
-cellules, assemblage des poids épars --- est coûteuse mais effectuée une seule
+Le schéma est le même pour tous les opérateurs, en deux temps. La préparation
+regroupe la recherche géométrique des voisines, les intersections de cellules
+et l'assemblage des poids épars. Elle est coûteuse, mais effectuée une seule
 fois pour un couple de maillages donné. L'application est alors un produit
 matrice creuse-vecteur, très rapide, réutilisable pour tout champ et à chaque
 pas de temps d'une simulation transitoire ou d'un couplage. L'exemple suivant
-le montre sur le cas conservatif, transposant aussi une expression et pas
-seulement un nom de champ --- l'affectation évalue l'application au maillage
-cible :
+le montre sur le cas conservatif, qui transporte aussi une expression et pas
+seulement un nom de champ. L'affectation évalue ensuite l'application sur le
+maillage cible :
 
 ```python
 src = mf.build_cmesh(np.linspace(0.0, 1.0, 20), np.linspace(0.0, 1.0, 20))
@@ -391,9 +395,9 @@ est acquittée une fois pour toutes, et chaque échange se réduit à l'applicat
 d'une matrice constante. Lorsque les maillages bougent de façon arbitraire,
 comme en mécanique des fluides à maillage mobile, le coût de préparation reste
 le coût dominant et doit être assumé ; la bibliothèque ne le dissimule pas.
-Ajoutons que les cellules cibles non recouvertes reçoivent une valeur par
-défaut explicite --- zéro, ou `NaN` lorsque l'on veut voir les trous plutôt que
-les taire --- et que le transfert conservatif descend aussi du volume vers la
+Les cellules cibles non recouvertes reçoivent une valeur par défaut explicite,
+zéro, ou `NaN` si l'on veut rendre les trous visibles. Le transfert conservatif
+descend aussi du volume vers la
 surface, la ligne et le point dans le même espace, avec la mesure
 d'intersection appropriée à chaque dimension cible. La coupe oblique de la
 figure ci-dessous illustre ce dernier usage : le plan de coupe, maillage
@@ -407,7 +411,7 @@ mobiles : l'opérateur est préparé une fois sur les centres sources, puis
 appliqué à tout champ scalaire, sur les cellules sources, sur un maillage
 cible ou en des points arbitraires, et ses composantes entrent dans le langage
 d'expressions ordinaire. Une reconstruction de degré un reproduit exactement
-les champs affines --- vérifié à la précision machine dans la documentation ---
+les champs affines, vérifié à la précision machine dans la documentation,
 tandis que la qualité sur champ lisse dépend du nombre de voisines et du
 noyau de distance, meilleurs à l'intérieur du domaine qu'au bord. Un dernier
 prolongement mérite d'être cité : le transfert conservatif distribué, où le
@@ -425,9 +429,9 @@ Sur ces derniers, la préparation croît fortement avec la taille : dans le
 balayage dédié de la documentation, elle est 42 fois plus rapide à 100
 cellules et 73 fois plus rapide à 400 cellules, l'écart grandissant avec le
 nombre de cellules. Les temps d'application, inférieurs à la milliseconde dans
-ces exemples, doivent être lus avec prudence : ils confirment la séparation
-préparation-application --- l'application est presque gratuite une fois la
-matrice assemblée --- plutôt qu'un ordre de grandeur absolu. La figure
+ces exemples, doivent être lus avec prudence. Ils confirment surtout la
+séparation entre préparation et application, la seconde étant presque gratuite
+une fois la matrice assemblée. La figure
 ci-dessous rassemble ces facteurs ; les mesures brutes et le protocole complet
 sont dans la documentation comparative, reproductibles par les bancs d'essai
 fournis avec le projet.
@@ -436,9 +440,9 @@ fournis avec le projet.
 
 Il faut situer ces chiffres : ils proviennent d'une machine et d'une version
 données, et les bancs d'essai doivent être rejoués sur le matériel cible
-avant toute décision chiffrée. Mais la méthode --- mêmes entrées, résultats
-recoupés avant toute comparaison de temps --- est celle qui rend le chiffre
-crédible, et le sens des écarts est corroboré par les choix de structure :
+avant toute décision chiffrée. La méthode rend néanmoins le chiffre crédible :
+mêmes entrées des deux côtés, résultats recoupés avant toute comparaison de
+temps. Le sens des écarts est corroboré par les choix de structure :
 parcours directs des tableaux, intersections calculées une fois, et absence
 de matérialisations intermédiaires inutiles. Le fil sûr de Rust permet en
 outre de paralléliser certains de ces parcours sans risque de compétition de
@@ -448,10 +452,10 @@ données, au-delà des rapports monothread ci-dessus.
 
 Mefikit lit et écrit MED, VTK et VTU anciens, VTKHDF et CGNS fondés sur HDF5,
 ainsi que JSON et YAML, avec des règles explicites par format : champs et
-groupes sont conservés là où le format les représente, et les restrictions
-propres aux formats fondés sur HDF5 --- champs scalaires seulement en CGNS,
-dimension topologique unique pour les champs VTKHDF, géométrie seule pour le
-VTK historique --- sont documentées plutôt que subies. Un fichier MED peut en
+groupes sont conservés là où le format les représente. Les restrictions
+propres aux formats fondés sur HDF5 sont documentées plutôt que subies :
+champs scalaires seulement en CGNS, dimension topologique unique pour les
+champs VTKHDF, géométrie seule pour le VTK historique. Un fichier MED peut en
 outre contenir plusieurs maillages nommés, chacun avec ses champs et ses pas
 de temps ; ils se lisent et s'écrivent partiellement, par sélection de
 maillages, de champs et de pas, sans charger l'intégralité du conteneur ni
@@ -477,7 +481,7 @@ chaînes existantes, sans imposer le sien.
 ## Un logiciel libre, comme son prédécesseur
 
 Mefikit est un logiciel libre, publié sous licence MIT ou Apache 2.0 au choix
-de l'utilisateur, développé publiquement sur GitHub --- comme MEDCoupling dans
+de l'utilisateur, développé publiquement sur GitHub, comme MEDCoupling dans
 l'écosystème SALOME. Ce n'est pas un détail juridique : une bibliothèque
 d'infrastructure, destinée à être partagée par de nombreux codes pendant de
 longues années, doit pouvoir être auditée, reprise et redistribuée sans
@@ -493,8 +497,8 @@ version, documentation et exemples publics.
 L'architecture sépare nettement le cœur algorithmique de ses interfaces. Le
 cœur est la bibliothèque Rust `mefikit`, structurée en deux couches : une
 couche de données de maillage, qui ne dépend d'aucun algorithme, et une
-couche d'outils --- expressions de champs, transferts, mesures, sélections,
-géométrie --- implémentée au-dessus d'elle. Cette discipline est vérifiée
+couche d'outils (expressions de champs, transferts, mesures, sélections,
+géométrie) implémentée au-dessus d'elle. Cette discipline est vérifiée
 automatiquement à chaque proposition de modification. Les interfaces ne
 contiennent pas de logique métier : elles convertissent les types,
 effectuent l'analyse des arguments propre à chaque langage et traduisent les
@@ -508,8 +512,9 @@ et les groupes sont des collections nommées accessibles par crochets, les
 expressions de champs se composent avec les opérateurs usuels et s'évaluent
 à l'affectation, les sélections se combinent par les opérateurs ensemblistes,
 et les tableaux circulent sous forme NumPy. L'utilisateur écrit des régions
-et des grandeurs physiques --- volume chaud, température moyenne --- plutôt
-que des indices par type d'élément. L'interface C++, générée avec `cxx`,
+et des grandeurs physiques, un volume chaud ou une température moyenne par
+exemple, plutôt que des indices par type d'élément. L'interface C++, générée
+avec `cxx`,
 expose construction, validation, lecture-écriture MED, connectivités, champs,
 groupes, séries temporelles et l'opérateur de transfert aux applications
 compilées, sans qu'elles aient à embarquer un interpréteur ; elle est
@@ -525,7 +530,7 @@ partie précédente. Un maillage mefikit se convertit en une ligne vers
 MEDCoupling avec `to_mc()`, vers PyVista pour la visualisation et les coupes,
 ou vers meshio pour les formats que ni l'un ni l'autre ne couvrent ; les
 coordonnées, connectivités et valeurs de champs circulent sous forme de
-tableaux NumPy, avec copie au passage de la frontière --- faute de propriété
+tableaux NumPy, avec copie au passage de la frontière, faute de propriété
 partagée de la mémoire entre Rust et Python. L'utilisateur n'est donc pas
 enfermé : un code peut produire ses résultats dans mefikit et les poursuivre
 dans l'outil de son choix, et réciproquement importer des données produites
@@ -537,7 +542,7 @@ en conservant ses propres conversions vers ses structures internes.
 
 ## Diffusion automatisée : crates.io, PyPI, wheels et documentation
 
-Le bénéfice le plus sous-estimé de Rust tient à son outillage. Cargo, le
+L'outillage de Rust joue un rôle central dans le projet. Cargo, le
 gestionnaire de tâches et de dépendances du langage, fournit en un seul outil
 la compilation, la résolution des dépendances, le verrouillage des versions
 par un fichier de verrouillage, les tests, l'analyse statique et la
@@ -551,8 +556,8 @@ projet n'a pas eu à inventer cette discipline : elle vient avec le langage.
 
 La diffusion est entièrement automatisée à partir d'une étiquette de version.
 Le fichier d'intégration continue de mefikit est généré par
-`maturin generate-ci github` --- le fichier présent dans le dépôt porte la
-mention de régénération --- et produit, pour chaque version, les paquets
+`maturin generate-ci github`, le fichier présent dans le dépôt portant la
+mention de régénération, et produit, pour chaque version, les paquets
 binaires de la bibliothèque pour l'ensemble de la matrice des cibles : Linux
 (variantes glibc et musl) sur x86-64, x86, ARM64, ARMv7 et PPC64le, Windows sur
 x64, x86 et ARM64, macOS sur x86-64 et ARM64, croisés avec les versions
@@ -575,18 +580,18 @@ calculateur.
 
 Le choix de Rust apporte des garanties qui portent directement sur les
 propriétés critiques d'une bibliothèque de calcul. Son système de propriété et
-d'emprunts interdit à la compilation les erreurs de gestion mémoire --- accès
-après libération, doubles libérations, dépassements --- sans ramasse-miettes
+d'emprunts interdit à la compilation les erreurs de gestion mémoire (accès
+après libération, doubles libérations, dépassements), sans ramasse-miettes
 ni pauses imprévisibles. Le même système garantit l'absence de compétition de
 données entre fils d'exécution : un programme accepté peut partager des
 données entre fils, travailler en parallèle, sans qu'aucune écriture concurrente
-ne corrompe silencieusement un résultat --- propriété décisive pour les
-parcours parallèles sur de grands maillages. Le code sûr de Rust ne peut pas
+ne corrompe silencieusement un résultat, propriété décisive pour les parcours
+parallèles sur de grands maillages. Le code sûr de Rust ne peut pas
 produire de comportement indéfini : les débordements, les accès invalides et
 les lectures non initialisées sont rejetés à la compilation ou convertis en
 erreurs contrôlées à l'exécution. Enfin, le système de types exprime les
-invariants structurels --- dimension topologique, types d'éléments, familles
-de champs --- et détecte les incohérences dès la compilation. Ces garanties
+invariants structurels, dimension topologique, types d'éléments et familles
+de champs, et détecte les incohérences dès la compilation. Ces garanties
 ne remplacent pas les tests numériques, qui restent indispensables, mais elles
 éliminent toute une classe de défauts que les tests ne peuvent qu'échantillonner.
 
@@ -596,13 +601,13 @@ le compilateur y joue le rôle d'un oracle déterministe et rapide. Chaque
 proposition de code y est statuée en quelques secondes, l'erreur y est
 localisée dans le type ou l'emprunt fautif, et l'analyse statique signale les
 motifs suspects avant l'exécution. Les erreurs les plus fréquentes des
-brouillons automatiques --- variable non définie, type confondu entre indice
-et valeur, accès concurrent à une donnée mutée --- sont précisément celles
+brouillons automatiques (variable non définie, type confondu entre indice et
+valeur, accès concurrent à une donnée mutée) sont précisément celles
 que le système de types et l'emprunt rejettent à la compilation, avec un
 message exploitable par le modèle lui-même pour corriger sa proposition
 suivante. La boucle de développement qui en résulte est courte et vérifiable :
 compilateur, analyse statique érigée en erreur, suite de tests du cœur et
-tests Python, puis --- là où ni les uns ni les autres ne suffisent ---
+tests Python, puis, là où ni les uns ni les autres ne suffisent, le
 recoupement avec les résultats de MEDCoupling sur géométries identiques et
 avec des solutions analytiques, qui établissent la justesse des valeurs
 calculées là où le compilateur ne garantit que la cohérence structurelle.
@@ -610,22 +615,23 @@ L'assistance automatisée a ses limites, précisément identifiées dans la
 pratique : elle excelle à produire des variantes d'algorithmes connus, à
 écrire les tests qui les entourent et à appliquer les raffinements que la
 compilation suggère ; elle reste faible à inventer les invariants
-géométriques d'une opération nouvelle --- les conditions sous lesquelles une
-intersection est exacte, un recouvrement conforme, une reconstruction stable
-au bord --- et à décider des compromis d'interface. Ces décisions demeurent
+géométriques d'une opération nouvelle, qu'il s'agisse des conditions sous
+lesquelles une intersection est exacte, un recouvrement conforme ou une
+reconstruction stable au bord, et à décider des compromis d'interface. Ces
+décisions demeurent
 humaines. En revanche, lorsque la conception est arrêtée, le coût de mise en
 œuvre vérifiée d'un algorithme déjà borné est sensiblement réduit, et le
-langage y contribue par sa verbosité même : ce que Rust exige d'explicite ---
-propriété des données, cas d'erreur, vivacité des références --- est
-précisément ce qu'un brouillon automatique a tendance à laisser implicite, et
-le compilateur le lui renvoie aussitôt.
+langage y contribue par sa verbosité même. Ce que Rust exige d'explicite est
+précisément ce qu'un brouillon automatique a tendance à laisser implicite :
+la propriété des données, les cas d'erreur, la vivacité des références. Le
+compilateur le renvoie aussitôt.
 
 # Conclusion et perspectives
 
 Mefikit reprend progressivement le rôle de MEDCoupling dans les chaînes de
-simulation, à toutes les étapes --- préparation, couplage, post-traitement ---
+simulation, à toutes les étapes (préparation, couplage, post-traitement),
 sans se substituer aux solveurs ni aux générateurs de maillages. Ses apports
-tiennent à un faisceau cohérent plutôt qu'à un choix unique : une représentation
+ne tiennent pas à un choix unique : ils combinent une représentation
 des maillages par blocs qui traite à l'égal éléments réguliers, polyèdres et
 dimensions mélangées ; des champs décrits par des expressions symboliques,
 évaluées à l'affectation ou à la demande, plutôt que par des tableaux manipulés
@@ -634,9 +640,10 @@ régionale une expression plutôt qu'un programme ; et des opérateurs de transf
 et de gradient dont la préparation géométrique, coûteuse, est acquittée une
 fois et réutilisée pour chaque champ et chaque pas de temps. À ces choix de
 conception s'ajoutent des extensions que l'outil de référence ne couvre pas au
-même niveau --- empreinte sur éléments quadratiques à arcs exacts, couture
-d'interfaces non conformes, coupes obliques, transfert conservatif descendant
-en dimension --- chacune bornée par des conditions de validité explicites.
+même niveau : l'empreinte sur éléments quadratiques à arcs exacts, la couture
+d'interfaces non conformes, les coupes obliques et le transfert conservatif
+descendant en dimension, chacune bornée par des conditions de validité
+explicites.
 
 ## Acquis présents
 
@@ -646,10 +653,10 @@ traités nativement, et c'est sur eux que l'avance de performance est la plus
 nette. Les intersections quadratiques sont exactes, arcs de cercle compris,
 dans l'empreinte de maillages bidimensionnels. Certains algorithmes lourds
 sont déjà parallélisés en fil sûr, et le transfert conservatif existe en
-version distribuée pour le calcul réparti. La diffusion automatisée --- une
-centaine de configurations de paquets binaires en une vingtaine de minutes,
-package Rust sur crates.io, documentation en ligne --- est en service, de
-même que la couche Python idiomatique et les conversions vers MEDCoupling,
+version distribuée pour le calcul réparti. La diffusion automatisée est en
+service : une centaine de configurations de paquets binaires en une vingtaine
+de minutes, le package Rust sur crates.io, la documentation en ligne. La
+couche Python idiomatique et les conversions vers MEDCoupling,
 PyVista et meshio. Tous ces points ont été mesurés ou vérifiés sur des cas
 repérables dans la documentation publiée avec le projet.
 
@@ -665,17 +672,17 @@ les environnements de calcul haute performance : le transfert distribué
 existant est une première brique, à étendre aux autres opérations lourdes et
 aux entrées-sorties parallèles à mesure que les cas réels l'exigeront. La
 troisième est l'enrichissement fonctionnel là où le besoin se fera sentir :
-des outils de contrôle de la qualité des maillages --- mesures de déformation
-des cellules, critères de validité, diagnostics --- et, à plus long terme, la
+des outils de contrôle de la qualité des maillages (mesures de déformation des
+cellules, critères de validité, diagnostics) et, à plus long terme, la
 génération de maillages tétraédriques, aujourd'hui hors périmètre. La
 quatrième, enfin, est la poursuite de la réduction de l'écart avec
 MEDCoupling au rythme des applications migrées.
 
 L'enjeu dépasse ainsi le remplacement d'une dépendance. Il s'agit de disposer,
 pour la manipulation des maillages et des champs, d'une infrastructure commune,
-maîtrisée de bout en bout --- algorithmes, tests, diffusion --- que les codes du
-département peuvent partager et faire évoluer sans réimplémenter chacun ses
-propres utilitaires. C'est à la condition de cette discipline --- périmètre par
-périmètre, équivalence mesurée --- qu'elle peut tenir durablement le rôle que
+maîtrisée de bout en bout, de l'algorithme à la diffusion, que les codes du
+département peuvent partager et faire évoluer sans réimplémenter chacun leurs
+propres utilitaires. C'est à la condition de cette discipline, périmètre par
+périmètre et équivalence mesurée, qu'elle peut tenir durablement le rôle que
 MEDCoupling joue aujourd'hui, avec des performances meilleures, une gestion
 logicielle moderne et une interface plus simple à prendre en main.
