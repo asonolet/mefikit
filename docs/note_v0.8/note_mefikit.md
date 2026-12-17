@@ -5,7 +5,7 @@ classoption:
   - nt
 ---
 
-# Mefikit : manipulation des maillages et des champs pour les codes de simulation
+# Mefikit : manipulation des maillages et des champs pour les codes de simulation {.unnumbered}
 
 Mefikit est une bibliothèque récente, écrite en Rust et utilisable depuis
 Python comme depuis C++, destinée à construire, transformer et analyser les
@@ -25,7 +25,7 @@ La thèse défendue ici tient en trois points. Premièrement, la manipulation de
 maillages et des champs est une fonction transverse aux codes de simulation,
 et elle mérite une bibliothèque dédiée, plutôt que des réimplémentations
 propres à chaque application. Deuxièmement, les choix structurants de mefikit
---- représentation par blocs, expressions différées, sélections composables,
+--- représentation par blocs, expressions symboliques composables, sélections composables,
 opérateurs de transfert préparés une fois puis appliqués à volonté --- répondent
 à des besoins récurrents et mesurables, et pas seulement à une préférence
 d'outillage. Troisièmement, Rust apporte, au-delà de la vitesse d'exécution,
@@ -92,33 +92,48 @@ convertir ses maillages vers MEDCoupling en mémoire ; il ne s'agit donc pas de
 rompre avec cet héritage, mais de disposer, à côté, d'une implémentation dont
 on maîtrise entièrement le code.
 
-Le remplacement progressif d'une telle bibliothèque ne se justifie que si des
-manques précis sont identifiés. Quatre limites ont motivé le projet. La
-première est la performance sur les maillages réels, en particulier les
-maillages polyédriques issus de générateurs modernes ou de discrétisations en
-volumes finis : la préparation d'un transfert conservatif entre deux tels
-maillages y est nettement plus lente que les autres opérations, alors même
-qu'elle conditionne les couplages répétés. La deuxième est l'ergonomie des
-opérations courantes depuis Python : construire un champ de mesure, sélectionner
-des cellules selon un seuil et calculer une moyenne régionale y exigent un
-enchaînement d'objets explicites, là où une écriture symbolique compacte
-suffirait. La troisième est la maîtrise des copies et des allocations
-intermédiaires, sensible dès que les maillages approchent le million de
-cellules. La quatrième, enfin, est la facilité d'évolution et de diffusion :
-ajouter une opération nouvelle, la tester, la livrer sur de nombreuses
-machines doivent coûter peu, faute de quoi la bibliothèque vieillit avec ses
-utilisateurs.
+Le remplacement progressif d'un outil de cette qualité se justifie par des
+besoins précis, et non par une remise en cause de son intérêt : il s'agit de
+remplacer un bon logiciel d'il y a vingt ans par un bon logiciel d'aujourd'hui,
+construit avec les langages, les outillages et les pratiques actuels. Trois
+limites ont motivé le projet. La première est la performance sur les maillages
+réels, en particulier les maillages polyédriques issus de générateurs modernes
+ou de discrétisations en volumes finis : la préparation d'un transfert
+conservatif entre deux tels maillages y est nettement plus lente que les
+autres opérations, alors même qu'elle conditionne les couplages répétés. S'y
+ajoute un avantage structurel de Rust sur ce point : l'absence de compétition
+de données entre fils d'exécution est garantie à la compilation, ce qui rend
+la parallélisation des parcours lourds sûre par construction. La deuxième est
+l'ergonomie des opérations courantes depuis Python : construire un champ de
+mesure, sélectionner des cellules selon un seuil et calculer une moyenne
+régionale y exigent un enchaînement d'objets explicites, là où une écriture
+symbolique compacte suffit. La troisième est la facilité d'évolution et de
+diffusion : les progrès substantiels accomplis dans les dernières années en
+génie logiciel --- registres de paquets centralisés, intégration continue
+générée, analyse statique systématique, constructions reproductibles ---
+bénéficient directement à un projet écrit en Rust, alors qu'ils sont plus
+coûteux à mobiliser dans un environnement historiquement fondé sur C++ et des
+procédures de construction propres à chaque plateforme. Ajouter une opération
+nouvelle, la tester et la livrer sur de nombreuses machines doit coûter peu,
+faute de quoi une bibliothèque vieillit avec ses utilisateurs.
 
-Il faut être précis sur la portée de cette critique. MEDCoupling demeure plus
-large que mefikit : plusieurs décennies d'interface, une machinerie de champs
-plus étendue et un écosystème complet autour du format MED. Mefikit ne prétend
-pas couvrir aujourd'hui toute cette surface, et la documentation comparative
-publiée avec le projet le dit explicitement. L'ambition est plus étroite et
-vérifiable : être direct et rapide sur les opérations quotidiennes de
-manipulation de maillages et de champs, étendre le spectre là où l'existant
-était faible --- polyèdres, éléments quadratiques, coupes, maillages mixtes de
-dimensions différentes dans un même transfert --- et offrir un cadre de
-développement et de diffusion moins coûteux à maintenir.
+L'écart de périmètre entre les deux bibliothèques est réel mais limité, et il
+se réduit nettement avec la version 0.8 actuellement en développement. Il
+porte, à ce jour, sur des pans spécialisés sans équivalent direct dans
+mefikit : les parties les plus avancées de la machinerie de champs, la
+cartographie par splines et certains formats d'échange supplémentaires,
+notamment ENSIGHT. Sur le socle commun --- lecture et écriture MED,
+topologie, géométrie, transferts conservatifs ---, mefikit couvre les
+opérations requises par les chaînes actuelles, les étend aux polyèdres, aux
+éléments quadratiques, aux coupes et aux maillages mixtes de dimensions
+différentes dans un même transfert, et offre un cadre de développement et de
+diffusion moins coûteux à maintenir. Sur un point, en revanche, l'outil de
+référence reste devant : il gère très correctement la mémoire des gros
+tableaux, avec très peu de copies, là où mefikit copie encore les données
+lorsqu'elles traversent la frontière vers NumPy ou vers C++, faute de propriété
+partagée de la mémoire entre les deux environnements. Ce coût de frontière est
+aujourd'hui circonscrit aux échanges avec l'extérieur, les traitements internes
+opérant sur des vues des tableaux.
 
 ## Périmètre fonctionnel de mefikit
 
@@ -131,8 +146,8 @@ synthétique ; les sections suivantes en détaillent les choix de conception.
 | Entrées-sorties | Lecture et écriture MED (y compris conteneurs multi-maillages), VTK, VTKHDF, CGNS, JSON, YAML ; conversions en mémoire vers MEDCoupling, PyVista et meshio |
 | Construction de maillages | Grilles cartésiennes, extrusions droites ou courbes, assemblage de blocs explicites |
 | Topologie | Descente dimensionnelle, frontières, voisinages, composantes connexes, fissuration, découpage, polyédrisation et retour, couture d'interfaces non conformes |
-| Géométrie | Mesures, centres, normales, transformations rigides et affines, coupes par plan ou par droite, fusion de nœuds, accrochage, superposition booléenne et empreinte de maillages |
-| Champs et groupes | Champs sur cellules et sur nœuds, scalaires, vectoriels et tensoriels, expressions symboliques différées, séries temporelles, groupes nommés |
+| Géométrie | Mesures, centres, normales, transformations rigides et affines, coupes par plan ou par droite, fusion de nœuds, accrochage, superposition booléenne bidimensionnelle et empreinte de maillages |
+| Champs et groupes | Champs sur cellules et sur nœuds, scalaires, vectoriels et tensoriels, expressions symboliques évaluées à l'affectation, séries temporelles, groupes nommés |
 | Sélections | Filtres géométriques, topologiques et physiques composables, réductions régionales, extraction de sous-maillages |
 | Transferts et dérivation | Interpolation constante, pondération par distance inverse, moindres carrés mobiles, transfert conservatif par intersection ; reconstruction de gradients par moindres carrés mobiles |
 
@@ -159,7 +174,7 @@ dupliquer les coordonnées ni les champs. La figure 1 montre un maillage
 volumique entièrement polyédrique, cas de figure fréquent en volumes finis
 centrés aux cellules, où chaque cellule compte un nombre variable de faces.
 
-![Figure 1 --- Maillage volumique polyédrique (cellules `PHED`) et champ associé. La représentation par blocs de mefikit traite ces cellules à nœuds variables sur le même pied que les éléments réguliers.](figs/polyhedral_mesh.png)
+![Maillage volumique polyédrique (cellules `PHED`) et champ associé. La représentation par blocs de mefikit traite ces cellules à nœuds variables sur le même pied que les éléments réguliers.](figs/polyhedral_mesh.png)
 
 À ce squelette géométrique s'attachent deux sortes de données nommées. Les
 champs associent un tableau de valeurs --- scalaire, vectoriel ou tensoriel ---
@@ -217,7 +232,7 @@ sur deux grilles décalées : l'empreinte conserve le domaine du premier
 maillage en y insérant les lignes du second, ce qui est exactement
 l'opération requise pour imposer une géométrie fine dans un fond grossier.
 
-![Figure 2 --- Superposition de deux grilles bidimensionnelles décalées : union, intersection, différence, différence symétrique et empreinte dans les deux sens. L'empreinte conserve le domaine tout en raffinant la discrétisation.](figs/overlay_booleens.png)
+![Superposition de deux grilles bidimensionnelles décalées : union, intersection, différence, différence symétrique et empreinte dans les deux sens. L'empreinte conserve le domaine tout en raffinant la discrétisation.](figs/overlay_booleens.png)
 
 L'empreinte mérite une mention particulière, car elle a été étendue aux
 éléments quadratiques. Le bord d'un élément quadratique (`TRI6`, `TRI7`,
@@ -246,9 +261,9 @@ volumes à partir d'une base bidimensionnelle. Prises ensemble, ces opérations
 couvrent la fabrication et la réparation des modèles bien au-delà d'une
 simple lecture de fichiers.
 
-![Figure 3 --- Coupe oblique d'un volume par un plan : le plan de coupe, maillage polygonal plongé en trois dimensions, porte le champ température transféré depuis le volume.](figs/coupe_oblique.png)
+![Coupe oblique d'un volume par un plan : le plan de coupe, maillage polygonal plongé en trois dimensions, porte le champ température transféré depuis le volume.](figs/coupe_oblique.png)
 
-## Champs et expressions : décrire le calcul, différer l'exécution
+## Champs et expressions : décrire le calcul, évaluer à l'affectation
 
 La gestion des champs repose sur un système d'expressions symboliques. Un
 champ se décrit par une formule combinant des champs nommés, des constantes
@@ -258,8 +273,12 @@ sa dimension --- `C` pour le centre complet, ou `Normal` pour la normale des
 entités de dimension inférieure plongées dans l'espace. Ces formules forment
 un arbre que la bibliothèque interprète ; elles supportent les opérations
 arithmétiques usuelles, les fonctions élémentaires, le produit scalaire et
-matriciel, et la composition libre. L'exemple suivant, tiré de la
-documentation, construit un profil de température et l'assigne au maillage :
+matriciel, et la composition libre. Construire une expression ne calcule rien :
+elle compose l'arbre. L'évaluation est déclenchée par l'affectation à
+`mesh.fields[...]`, qui évalue l'arbre sur le maillage et stocke le champ
+résultant, ou explicitement par `mesh.eval(...)`, qui retourne les tableaux
+sans les stocker. L'exemple suivant prépare d'abord l'expression, puis
+l'affecte :
 
 ```python
 import numpy as np
@@ -268,20 +287,24 @@ import mefikit as mf
 mesh = mf.build_cmesh(
     np.linspace(0.0, 1.0, 30), np.linspace(0.0, 1.0, 20), np.linspace(0.0, 1.0, 10)
 )
-mesh.fields["T"] = 1.0 + 2.0 * mf.X  # profil linéaire en x, non encore évalué
+expr = 1.0 + 2.0 * mf.X  # arbre d'expression : aucun calcul à ce stade
+mesh.fields["T"] = expr  # l'affectation évalue l'expression et stocke le champ
 print(mesh.fields["T"].min(), mesh.fields["T"].mean(), mesh.fields["T"].max())
 ```
 
-L'affectation ne calcule rien : elle enregistre l'arbre. L'évaluation n'a
-lieu qu'à la demande --- réduction, sélection, exportation vers NumPy --- et
-plusieurs optimisations deviennent alors possibles : certains filtres de
-sélection sont évalués en parallèle, les plus discriminants peuvent l'être en
-premier, et une expression comme la mesure n'est jamais stockée si elle n'est
-consommée que par une réduction. Surtout,
-l'utilisateur décrit le calcul physique une fois, et le même langage sert le
-stockage sur le maillage, la lecture régionale et, on le verra, les transferts
-et les gradients : la formule transportée n'a pas à être retraduite en
-tableaux à chaque étape.
+Cette séparation entre description et évaluation a deux conséquences. D'une
+part, une même expression peut être préparée une fois puis évaluée sur
+plusieurs maillages, réutilisée dans une sélection, un transfert ou un
+gradient : la formule se déplace entre ces contextes sans être retraduite en
+manipulations de tableaux. D'autre part, l'évaluation étant confiée au code
+compilé qui interprète l'arbre sur le maillage entier, plusieurs optimisations
+deviennent possibles : certains filtres de sélection sont évalués en
+parallèle, les plus discriminants peuvent l'être en premier, et une expression
+comme la mesure n'est jamais stockée si elle n'est consommée que par une
+réduction évaluée à la volée. Le stockage reste explicite : ce qui est affecté
+à `mesh.fields[...]` est calculé et conservé sur le maillage, et c'est cette
+évaluation à l'affectation qui rend ensuite les lectures régionales et les
+transferts directs.
 
 Les champs de nœuds relèvent du même mécanisme, avec un support différent :
 le contexte d'évaluation --- affectation à `node_fields` ou fonction dédiée ---
@@ -300,20 +323,26 @@ indices, par appartenance à un groupe, par position du centre ou des nœuds ---
 boîte, sphère, rectangle, cercle --- ou par seuil sur une expression de champ.
 Les filtres se composent par les opérateurs ensemblistes usuels, union,
 intersection, différence, complément, et forment eux aussi des expressions
-différées, indépendantes d'un maillage particulier : la même sélection peut
+composables, indépendantes d'un maillage particulier : la même sélection peut
 être appliquée à plusieurs discrétisations et persiste dans un groupe nommé,
-modifiable et interrogeable comme un dictionnaire.
+modifiable et interrogeable comme un dictionnaire. Les filtres géométriques
+et les seuils sur les champs se combinent librement avec ces opérateurs, ce
+qui permet de décrire en une expression une région définie à la fois par sa
+forme et par une condition physique.
 
-Le point décisif est l'évaluation différée de l'objet retourné. `mesh.select(...)`
-produit une vue qui ne calcule rien tant qu'on ne lui demande ni son cardinal,
-ni ses indices, ni une réduction, ni le sous-maillage correspondant. Le même
-code ci-dessus se prolonge ainsi :
+`mesh.select(...)` retourne une référence à la sélection évaluée sur ce
+maillage : l'appartenance des éléments est déterminée, mais aucun nouveau
+maillage n'est construit. Les réductions (cardinal, somme, moyenne) s'appliquent
+directement à cette référence, et seul `.to_mesh()` matérialise un sous-maillage
+autonome lorsque le besoin s'en fait sentir. Le même code ci-dessus se
+prolonge ainsi, en combinant un seuil de champ et un filtre géométrique :
 
 ```python
-hot = mesh.select(mf.Field("T") > 1.25)  # vue différée, rien n'est calculé
-print(len(hot), hot.sum(mf.M), hot.mean(mf.C))  # cardinal, volume chaud, centre moyen
-bubble = mesh.select(mf.sel.sphere([0.5, 0.5, 0.5], 0.3))
-sub = bubble.to_mesh()  # matérialisation seulement si requis
+sph = mf.sel.sphere([0.5, 0.5, 0.5], 0.3)
+chaud_dans_sphere = (mf.Field("T") > 1.25) & sph  # composition booléenne d'expressions
+sel = mesh.select(chaud_dans_sphere)  # référence évaluée, pas de nouveau maillage
+print(len(sel), sel.sum(mf.M), sel.mean(mf.C))  # cardinal, volume chaud, centre moyen
+sub = sel.to_mesh()  # matérialisation seulement si requis
 ```
 
 Cette discipline change la nature des analyses. Calculer le volume total des
@@ -328,7 +357,7 @@ amas --- et leurs volumes sont comparés à la valeur analytique des sphères.
 La figure 4 montre le résultat : les bulles isolées, colorées par composante
 connexe, dans la boîte hôte.
 
-![Figure 4 --- Quinze bulles sphériques isolées par sélection, fissuration et composantes connexes sur un maillage d'environ deux millions de cellules. Seules les entités sélectionnées sont matérialisées.](figs/bulles_composantes.png)
+![Quinze bulles sphériques isolées par sélection, fissuration et composantes connexes sur un maillage d'environ deux millions de cellules. Seules les entités sélectionnées sont matérialisées.](figs/bulles_composantes.png)
 
 L'économie ainsi réalisée est double. En mémoire d'abord : aucune copie du
 maillage n'est fabriquée pour répondre à une question régionale. En effort
@@ -410,17 +439,26 @@ ni l'interface ni le résultat, vérifié identique au calcul séquentiel.
 
 Le cœur algorithmique de mefikit est écrit en Rust et exécuté en code natif ;
 aucune boucle élémentaire ne repose sur l'interpréteur Python. Cette
-architecture, jointe aux structures par blocs et à l'évaluation différée,
-réduit les copies et les allocations intermédiaires : les coordonnées et les
-connectivités restent des tableaux plats, les éléments sont des vues sans
-copie construites à la traversée, et les expressions comme la mesure ou le
-centre ne sont matérialisées que si un consommateur l'exige. Mais l'argument
+architecture, jointe aux structures par blocs et à l'évaluation des expressions
+en code compilé, limite les copies internes et les allocations intermédiaires :
+les coordonnées et les connectivités restent des tableaux plats, les éléments
+sont des vues sans copie construites à la traversée, et les expressions comme
+la mesure ou le centre ne sont matérialisées que lorsqu'elles sont évaluées
+pour un consommateur --- affectation, réduction ou transfert. Les copies se
+concentrent aux frontières avec l'extérieur, lors du passage des données vers
+NumPy ou vers C++, faute de propriété partagée de la mémoire entre les
+environnements. Mais l'argument
 décisif n'est pas architectural, il est métrologique. La documentation publiée
 compare les deux bibliothèques sur des géométries strictement identiques,
 avec recoupement systématique des résultats --- valeurs transférées concordantes
 à $10^{-12}$ près, masses analytiques retrouvées, nombres de faces identiques --- et
 des temps médians de plusieurs exécutions. Le tableau suivant en résume les
-facteurs d'écart mesurés sur la machine de référence des exemples.
+facteurs d'écart mesurés sur la machine de référence des exemples. Les rapports
+sont établis en monothread --- un seul fil d'exécution, des deux côtés --- et
+ne créditent donc aucune parallélisation interne : le fil sûr de Rust, qui
+interdit les compétitions de données à la compilation, rend au contraire cette
+parallélisation exploitable sans risque sur les parcours lourds, au-delà de
+ces rapports.
 
 | Opération | Facteur mesuré (MEDCoupling / mefikit) |
 |---|---|
@@ -450,7 +488,7 @@ rassemble ces facteurs ; les mesures brutes et le protocole complet sont dans
 la documentation comparative, reproductibles par les bancs d'essai fournis
 avec le projet.
 
-![Figure 5 --- Rapport des temps MEDCoupling / mefikit par opération, sur géométries identiques et résultats recoupés. Au-dessus de 1, mefikit est plus rapide ; l'écart est maximal sur les transferts conservatifs, notamment polyédriques.](figs/performances_ratio.png)
+![Rapport des temps MEDCoupling / mefikit par opération, sur géométries identiques et résultats recoupés. Au-dessus de 1, mefikit est plus rapide ; l'écart est maximal sur les transferts conservatifs, notamment polyédriques.](figs/performances_ratio.png)
 
 Il faut enfin situer ces chiffres. Ils proviennent d'une machine et d'une
 version données, et les bancs d'essai doivent être rejoués sur le matériel
@@ -485,7 +523,8 @@ one = mf.MedFile.read_mesh("cas.med", "fluid", {"T": 0})  # un maillage, un pas
 
 Le deuxième niveau est l'échange en mémoire. Depuis Python, les coordonnées,
 les connectivités et les valeurs de champs circulent sous forme de tableaux
-NumPy, le plus souvent sans copie, et un maillage se convertit en une ligne
+NumPy, avec copie au passage de la frontière --- faute de propriété partagée
+de la mémoire entre Rust et Python ---, et un maillage se convertit en une ligne
 vers MEDCoupling avec `to_mc()`, vers PyVista pour la visualisation et les
 coupes, ou vers meshio pour les formats que ni l'un ni l'autre ne couvrent.
 L'utilisateur n'est donc pas enfermé : un code peut produire ses résultats dans
@@ -584,8 +623,8 @@ des solutions analytiques établit que le nombre calculé est le bon. Le projet
 l'applique systématiquement, et c'est elle qui autorise à lire les mesures de
 performance du tableau précédent comme des mesures, non comme des assertions.
 
-Il faut aussi nommer les limites de l'exercice, car un retour d'expérience
-honnête les vaut mieux qu'un plaidoyer. L'assistance automatisée excelle à
+L'assistance automatisée a ses limites, précisément identifiées dans la
+pratique. Elle excelle à
 produire des variantes d'algorithmes connus, à écrire les tests qui les
 entourent et à appliquer les raffinements que la compilation suggère ; elle
 reste faible à inventer les invariants géométriques d'une opération nouvelle
@@ -603,7 +642,7 @@ de performance et de robustesse, se trouve ainsi justifié a posteriori par
 une seconde propriété, non anticipée : il rend le développement assisté
 vérifiable à bas coût.
 
-# Adoption progressive, limites actuelles et perspectives
+# Conclusion : adoption progressive et perspectives
 
 ## Une migration par substitution locale, non par rupture
 
@@ -633,14 +672,13 @@ polyédriques. Aucune de ces vérifications ne prouve l'équivalence générale
 des deux bibliothèques ; ensemble, elles établissent l'équivalence sur le
 périmètre migré, qui est la seule définition utile d'une migration.
 
-## Limites actuelles, assumées et documentées
+## Périmètre restant et conditions de validité
 
-L'honnêteté commande d'énoncer les limites avec la même précision que les
-apports. La surface fonctionnelle de mefikit reste inférieure à celle de
-MEDCoupling : des pans entiers de la machinerie de champs et de la
-cartographie avancée de l'outil de référence n'ont pas d'équivalent, et il
-serait imprudent de migrer un code qui les utiliserait sans un inventaire
-préalable. Plusieurs algorithmes portent des hypothèses explicites : le
+Le périmètre restant par rapport à MEDCoupling tient aux pans spécialisés
+nommés plus haut --- parties avancées de la machinerie de champs, cartographie
+par splines, formats supplémentaires tels ENSIGHT --- que la version 0.8 en
+développement réduit encore. Plusieurs algorithmes portent des hypothèses
+explicites, documentées au même endroit que les fonctionnalités : le
 transfert conservatif suppose des cellules de premier ordre et convexes ---
 les cas quadratiques et non convexes relèvent d'autres opérateurs ou sont
 refusés --- les booléens de superposition sont réservés au premier ordre,
@@ -651,17 +689,15 @@ plutôt qu'une erreur, sur une surface plongée. Les méthodes
 sans maillage peuvent extrapoler hors du domaine source, et la valeur
 attribuée aux cellules non recouvertes est un choix de l'appelant.
 
-Ces limites ne sont pas des accidents : elles sont, pour l'essentiel,
-documentées au même endroit que les fonctionnalités, avec les conditions de
-validité de chaque opération. C'est un choix de conception cohérent avec
-l'ensemble du projet. Une bibliothèque d'infrastructure destinée à des codes
-de production gagne davantage à refuser nettement ce qu'elle ne sait pas
-traiter exactement qu'à produire une approximation silencieuse ; l'appelant
-conserve la maîtrise du compromis, et les tests peuvent verrouiller le
-comportement sur les cas limites connus. La contrepartie est claire : la
-migration doit être conduite périmètre par périmètre, et les fonctionnalités
-manquantes s'ajoutent au rythme des besoins réels plutôt que par anticipation
-systématique.
+Cette précision des conditions de validité est un atout pour l'adoption en
+production : une bibliothèque d'infrastructure gagne à refuser nettement ce
+qu'elle ne traite pas exactement plutôt qu'à produire une approximation
+silencieuse, l'appelant conservant la maîtrise du compromis et les tests
+verrouillant le comportement sur les cas limites connus. La bibliothèque
+s'étend au rythme des besoins réels --- nouveaux algorithmes, nouveaux
+formats, parallélisation --- dans le même cadre de validation, ce qui permet
+une migration conduite périmètre par périmètre, avec des gains de performance
+et une interface plus simple à prendre en main dès les premières substitutions.
 
 ## Perspectives : polyèdres, quadratique et calcul parallèle
 
@@ -684,23 +720,18 @@ plateformes de calcul intensif, et la poursuite des formats établis au rythme
 des besoins --- chaque format ajouté étant assorti de ses règles explicites de
 conservation des champs et des groupes.
 
-Le critère de réussite de ces perspectives n'est pas l'exhaustivité.
-MEDCoupling restera, pour longtemps, l'outil le plus large de son écosystème,
-et mefikit n'a pas vocation à reproduire cette largeur. Le critère est que
-chaque fonction migrée le soit avec une équivalence vérifiée, un coût mesuré
-et une maintenance soutenable --- fût-ce au prix d'une surface d'interface plus
-courte. C'est à ce prix que la bibliothèque peut devenir durablement la brique
-commune de manipulation des maillages pour les codes du département.
+Le critère de réussite de ces perspectives est concret : chaque fonction
+migrée l'est avec une équivalence vérifiée, un coût mesuré et une maintenance
+soutenable, sur une interface volontairement courte et régulière. C'est à ce
+prix que la bibliothèque peut devenir durablement la brique commune de
+manipulation des maillages pour les codes du département.
 
-# Conclusion {.unnumbered}
-
-Mefikit vise à reprendre progressivement le rôle de MEDCoupling dans les
-chaînes de simulation, sans prétendre en reproduire immédiatement toute la
-largeur. Ses apports ne
+Ses apports ne
 tiennent pas à un seul choix, mais à un faisceau cohérent : une représentation
 des maillages par blocs qui traite à l'égal éléments réguliers, polyèdres et
-dimensions mélangées ; des champs décrits par des expressions différées
-plutôt que par des tableaux manipulés à la main ; des sélections composables
+dimensions mélangées ; des champs décrits par des expressions symboliques,
+évaluées à l'affectation ou à la demande, plutôt que par des tableaux manipulés
+à la main ; des sélections composables
 et des groupes qui font d'une question régionale une expression plutôt qu'un
 programme ; et des opérateurs de transfert et de gradient dont la préparation
 géométrique, coûteuse, est acquittée une fois et réutilisée pour chaque champ
@@ -714,8 +745,8 @@ La réécriture en Rust se justifie alors à trois titres que les mesures
 étayent. Les performances, comparées sur géométries identiques et résultats
 recoupés, sont supérieures sur toutes les opérations du quotidien et très
 nettement sur les transferts polyédriques. L'intégration est triple --- Python
-et NumPy le plus souvent sans copie, conversions vers les outils existants, interface C++
-empaquetée pour le calcul intensif --- de sorte qu'aucune chaîne n'a à choisir
+et NumPy, conversions vers les outils existants, interface C++ empaquetée pour
+le calcul intensif --- de sorte qu'aucune chaîne n'a à choisir
 entre adopter la bibliothèque et conserver son environnement. Enfin, Cargo
 et Maturin rendent la diffusion ordinaire : une centaine de configurations
 construites en une vingtaine de minutes par une intégration continue générée,
@@ -731,7 +762,8 @@ pour la manipulation des maillages et des champs, d'une infrastructure commune,
 maîtrisée de bout en bout --- algorithmes, tests, diffusion --- que les codes du
 département peuvent partager et faire évoluer sans réimplémenter chacun ses
 propres utilitaires. Mefikit offre cette infrastructure sur un périmètre
-borné mais vérifié, avec une trajectoire de migration explicite depuis
-l'existant. C'est à la condition de cette discipline --- périmètre par
-périmètre, équivalence mesurée, limites énoncées --- qu'elle pourra tenir,
-durablement, le rôle que MEDCoupling joue aujourd'hui.
+vérifié, avec une trajectoire de migration explicite depuis l'existant.
+C'est à la condition de cette discipline --- périmètre par périmètre,
+équivalence mesurée --- qu'elle peut tenir durablement le rôle que
+MEDCoupling joue aujourd'hui, avec des performances meilleures, une gestion
+logicielle moderne et une interface plus simple à prendre en main.
