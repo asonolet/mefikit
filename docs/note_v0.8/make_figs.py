@@ -197,23 +197,52 @@ def transfer_schema():
 # 2) Software architecture and distribution scheme
 # --------------------------------------------------------------------------
 def architecture_schema():
-    fig, ax = plt.subplots(figsize=(10, 5.2), dpi=200)
+    fig, ax = plt.subplots(figsize=(10, 5.4), dpi=200)
     ax.set_xlim(0, 10)
-    ax.set_ylim(0, 5.2)
+    ax.set_ylim(0, 5.4)
     ax.axis("off")
 
-    # User interfaces (top row)
+    # User languages (top floor)
     box(
-        ax, 0.3, 4.35, 2.9, 0.62, STEEL, NAVY, "Python\n(NumPy, PyVista, meshio)", fs=10
+        ax, 0.3, 4.55, 2.9, 0.62, STEEL, NAVY, "Python\n(NumPy, PyVista, meshio)", fs=10
     )
-    box(ax, 3.55, 4.35, 2.9, 0.62, STEEL, NAVY, "C++  (via cxx, Spack)")
-    box(ax, 6.8, 4.35, 2.9, 0.62, STEEL, NAVY, "Rust  (bibliothèque directe)")
+    box(ax, 3.55, 4.55, 2.9, 0.62, STEEL, NAVY, "C++")
+    box(ax, 6.8, 4.55, 2.9, 0.62, STEEL, NAVY, "Rust  (bibliothèque directe)")
+
+    # Distribution channels (between user languages and bindings)
+    box(
+        ax, 0.3, 3.55, 2.9, 0.55, "#e8eef4", GREY, "PyPI  (wheels)", color=NAVY, fs=10.5
+    )
+    box(
+        ax,
+        3.55,
+        3.55,
+        2.9,
+        0.55,
+        "#e8eef4",
+        GREY,
+        "Spack  (paquet C++)",
+        color=NAVY,
+        fs=10.5,
+    )
+    box(
+        ax,
+        6.8,
+        3.55,
+        2.9,
+        0.55,
+        "#e8eef4",
+        GREY,
+        "crates.io  /  docs.rs",
+        color=NAVY,
+        fs=10.5,
+    )
 
     # Bindings row
     box(
         ax,
         0.3,
-        3.35,
+        2.55,
         2.9,
         0.62,
         LIGHT,
@@ -225,7 +254,7 @@ def architecture_schema():
     box(
         ax,
         3.55,
-        3.35,
+        2.55,
         2.9,
         0.62,
         LIGHT,
@@ -237,7 +266,7 @@ def architecture_schema():
     box(
         ax,
         6.8,
-        3.35,
+        2.55,
         2.9,
         0.62,
         LIGHT,
@@ -247,68 +276,32 @@ def architecture_schema():
         fs=10.5,
     )
 
-    # Core (wide enough that the three outer arrows land on its top edge)
+    # Core at the bottom (wide enough that the three arrows land on its top edge)
     box(
         ax,
         0.9,
-        1.95,
+        1.15,
         8.2,
-        0.95,
+        1.0,
         NAVY,
         NAVY,
         "Cœur mefikit\nUMesh, champs, outils : topologie, géométrie,\ntransferts, sélections, entrées-sorties",
         fs=11,
     )
 
-    # Distribution row
-    box(
-        ax,
-        0.3,
-        0.55,
-        2.9,
-        0.62,
-        "#e8eef4",
-        GREY,
-        "PyPI  (wheels automatiques)",
-        color=NAVY,
-        fs=10.5,
-    )
-    box(
-        ax,
-        3.55,
-        0.55,
-        2.9,
-        0.62,
-        "#e8eef4",
-        GREY,
-        "crates.io  /  docs.rs",
-        color=NAVY,
-        fs=10.5,
-    )
-    box(
-        ax,
-        6.8,
-        0.55,
-        2.9,
-        0.62,
-        "#e8eef4",
-        GREY,
-        "documentation (notebooks)",
-        color=NAVY,
-        fs=10.5,
-    )
-
     for xc in (1.75, 5.0, 8.25):
-        arrow(ax, (xc, 4.35), (xc, 4.02), color=GREY, lw=1.2)
-        arrow(ax, (xc, 3.35), (xc, 2.95), color=GREY, lw=1.2)
+        arrow(ax, (xc, 4.55), (xc, 4.15), color=GREY, lw=1.2)
+        arrow(ax, (xc, 3.55), (xc, 3.22), color=GREY, lw=1.2)
+        arrow(ax, (xc, 2.55), (xc, 2.20), color=GREY, lw=1.2)
 
-    arrow(
-        ax,
-        (5.0, 1.95),
-        (5.0, 1.22),
-        "Cargo + intégration continue (générée par Maturin)",
-        ly=-0.08,
-        lx=2.6,
+    ax.text(
+        5.0,
+        0.6,
+        "Paquets produits par Cargo et l'intégration continue (générée par Maturin pour les wheels Python).",
+        ha="center",
+        va="center",
+        fontsize=10.5,
+        color=GREY,
     )
     fig.tight_layout()
     fig.savefig(OUT / "schema_architecture.png", bbox_inches="tight", facecolor="white")

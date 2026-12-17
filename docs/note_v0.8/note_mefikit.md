@@ -554,7 +554,7 @@ repli vivent donc une seule fois, dans le cœur, et sont partagés par toutes
 les interfaces. La figure ci-dessous résume cette organisation, des interfaces
 au cœur et à la diffusion.
 
-![Organisation logicielle de mefikit : un cœur Rust unique, des interfaces fines pour Python, C++ et Rust, et une diffusion automatisée vers PyPI, crates.io et la documentation.](figs/schema_architecture.png)
+![Organisation logicielle de mefikit : un cœur Rust unique en bas, utilisé depuis Python, C++ ou Rust au travers des canaux de diffusion PyPI, Spack et crates.io et des interfaces fines propres à chaque langage.](figs/schema_architecture.png)
 
 La couche Python est idiomatique, au sens où elle épouse les usages de
 l'écosystème scientifique plutôt que de les transposer depuis C++ : les champs
