@@ -377,7 +377,9 @@ composantes connexes, chaque composante correspondant à une bulle,
 éventuellement en amas, et leurs volumes sont comparés à la valeur analytique
 des sphères.
 Aucune copie du maillage n'est fabriquée pour répondre à une question
-régionale ; seule l'extraction matérialise le sous-ensemble.
+régionale ; seule l'extraction matérialise le sous-ensemble. La figure
+ci-dessous montre ces bulles isolées, colorées par composante connexe dans la
+boîte hôte.
 
 ![Quinze bulles sphériques isolées par sélection, fissuration et composantes connexes sur un maillage hexaédrique. Seules les entités sélectionnées sont matérialisées.](figs/bulles_composantes.png)
 
