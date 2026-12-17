@@ -163,12 +163,12 @@ régulier stocke une table dense : par exemple six hexaèdres `HEX8`, sous la
 forme d'une suite de huit indices de nœuds par cellule. Un bloc polyédrique
 stocke pour sa part une suite plate de nœuds délimitée par des décalages. Un même maillage
 peut donc mélanger triangles et quadrilatères, ou volumes et surfaces, sans
-dupliquer les coordonnées ni les champs. La figure ci-dessous montre un
+dupliquer les coordonnées ni les champs. La figure \ref{fig:polyedres} montre un
 maillage volumique entièrement polyédrique, cas de figure fréquent en volumes
 finis centrés aux cellules, où chaque cellule compte un nombre variable de
 faces.
 
-![Maillage volumique polyédrique (cellules `PHED`) et champ associé. La représentation par blocs de mefikit traite ces cellules à nœuds variables sur le même pied que les éléments réguliers.](figs/polyhedral_mesh.png)
+![Maillage volumique polyédrique (cellules `PHED`) et champ associé. La représentation par blocs de mefikit traite ces cellules à nœuds variables sur le même pied que les éléments réguliers.](figs/polyhedral_mesh.png){#fig:polyedres}
 
 À ce squelette géométrique s'attachent deux sortes de données nommées. Les
 champs associent un tableau de valeurs, scalaire, vectoriel ou tensoriel,
@@ -201,10 +201,10 @@ La préparation d'un modèle commence par la construction : grilles cartésienne
 en un appel, extrusions droites ou courbes d'une base bidimensionnelle vers le
 volume, assemblage de blocs explicites à partir de coordonnées et de
 connectivités fournies par un générateur externe. L'extrusion peut suivre une
-trajectoire courbe, comme le montre l'exemple ci-dessous, construit en balayant
+trajectoire courbe, comme le montre la figure \ref{fig:extrusion}, construite en balayant
 une base bidimensionnelle le long d'un arc.
 
-![Extrusion courbe d'une base bidimensionnelle le long d'une trajectoire circulaire. Le volume obtenu est directement utilisable comme maillage tridimensionnel.](figs/extrusion_courbe.png)
+![Extrusion courbe d'une base bidimensionnelle le long d'une trajectoire circulaire. Le volume obtenu est directement utilisable comme maillage tridimensionnel.](figs/extrusion_courbe.png){#fig:extrusion}
 
 Sur cette base s'appliquent les opérations de structure. La descente dimensionnelle décompose chaque
 cellule en ses sous-entités : les volumes donnent leurs faces, les faces
@@ -228,18 +228,18 @@ indépendamment, en découpant les faces d'interface pour les faire coïncider
 avec celles de leurs voisines, y compris lorsque les discrétisations
 diffèrent. Trois blocs ainsi recollés forment un seul maillage polyédrique
 conforme, dont les faces d'interface ont été découpées pour coïncider avec
-celles de leurs voisines :
+celles de leurs voisines (figure \ref{fig:couture}) :
 
-![Couture de trois blocs maillés indépendamment. Les faces d'interface sont découpées pour rendre l'assemblage conforme, et le résultat est un maillage polyédrique unique.](figs/couture.png)
+![Couture de trois blocs maillés indépendamment. Les faces d'interface sont découpées pour rendre l'assemblage conforme, et le résultat est un maillage polyédrique unique.](figs/couture.png){#fig:couture}
 
 La superposition de maillages bidimensionnels réalise les
 opérations booléennes usuelles (union, intersection, différence et différence
 symétrique), ainsi que l'empreinte, qui raffine un maillage par les arêtes
 d'un second sans changer son domaine, exactement l'opération requise pour
-imposer une géométrie fine dans un fond grossier. La figure ci-dessous
+imposer une géométrie fine dans un fond grossier. La figure \ref{fig:superposition}
 illustre ces cinq résultats sur deux grilles décalées.
 
-![Superposition de deux grilles bidimensionnelles décalées : union, intersection, différence, différence symétrique et empreinte dans les deux sens. L'empreinte conserve le domaine tout en raffinant la discrétisation.](figs/overlay_booleens.png)
+![Superposition de deux grilles bidimensionnelles décalées : union, intersection, différence, différence symétrique et empreinte dans les deux sens. L'empreinte conserve le domaine tout en raffinant la discrétisation.](figs/overlay_booleens.png){#fig:superposition}
 
 L'empreinte mérite une mention particulière, car elle a été étendue aux
 éléments quadratiques. Le bord d'un élément quadratique (`TRI6`, `TRI7`,
@@ -248,11 +248,11 @@ son nœud médian ; l'intersection d'arcs est calculée exactement, et les
 morceaux produits héritent de nœuds médians recalculés sur les cercles
 d'origine. La surface courbe est donc conservée à $10^{-12}$ près dans les cas
 vérifiés de la documentation, là où une linéarisation transformerait une
-frontière courbe en polygone. La figure ci-dessous montre une cellule
+frontière courbe en polygone. La figure \ref{fig:empreinte} montre une cellule
 quadratique découpée par un rectangle : les morceaux produits suivent les arcs
 du bord d'origine, et la surface exacte est conservée.
 
-![Empreinte d'une cellule quadratique `QUAD8` par un maillage rectangulaire. À gauche la cellule initiale et le rectangle découpant en orange, à droite les morceaux obtenus, dont les bords gardent les arcs de cercle d'origine.](figs/empreinte_quadratique.png)
+![Empreinte d'une cellule quadratique `QUAD8` par un maillage rectangulaire. À gauche la cellule initiale et le rectangle découpant en orange, à droite les morceaux obtenus, dont les bords gardent les arcs de cercle d'origine.](figs/empreinte_quadratique.png){#fig:empreinte}
 
 Les booléens, en revanche, restent réservés au
 premier ordre : leur classification intérieur-extérieur suppose des arêtes
@@ -307,9 +307,10 @@ print(mesh.fields["T"].min(), mesh.fields["T"].mean(), mesh.fields["T"].max())
 ```
 
 L'affectation a évalué l'expression sur tout le maillage. Le champ stocké,
-visualisé ici par l'interface vers PyVista, varie linéairement le long de `x` :
+visualisé sur la figure \ref{fig:champ-cube}, varie linéairement le long
+de `x` :
 
-![Champ de température `T = 1 + 2x` évalué sur une grille cartésienne et stocké dans le maillage.](figs/champ_cube.png)
+![Champ de température `T = 1 + 2x` évalué sur une grille cartésienne et stocké dans le maillage.](figs/champ_cube.png){#fig:champ-cube}
 
 Cette séparation entre description et évaluation a deux conséquences. D'une
 part, une même expression peut être préparée une fois puis évaluée sur
@@ -329,11 +330,11 @@ fonction dédiée, choisit les nœuds utilisés plutôt que les cellules, sans
 exiger une syntaxe distincte. Un champ peut enfin être réécrit
 localement : affecter une expression sur une région sélectionnée, ou y
 substituer la moyenne régionale courante, revient à formuler la modification
-plutôt qu'à la coder par indices. La figure ci-dessous montre une telle
+plutôt qu'à la coder par indices. La figure \ref{fig:champ-regional} montre une telle
 réécriture : la région centrale a reçu la moyenne régionale courante du champ,
 les autres cellules gardant leurs valeurs d'origine.
 
-![Réécriture locale d'un champ : la région centrale, délimitée par une sélection, a été remplacée par sa moyenne régionale, le reste du maillage conservant le champ initial.](figs/champ_regional.png)
+![Réécriture locale d'un champ : la région centrale, délimitée par une sélection, a été remplacée par sa moyenne régionale, le reste du maillage conservant le champ initial.](figs/champ_regional.png){#fig:champ-regional}
 
 Une sélection est un filtre sur les entités du maillage : par type et par
 indices, par appartenance à un groupe, par position du centre ou des nœuds
@@ -362,9 +363,9 @@ sub = sel.to_mesh()  # matérialisation seulement si requis
 
 Composée avec des intersections et des compléments, une sélection sphérique
 coupée par deux demi-espaces donne par exemple les deux quarts de sphère
-opposés ci-dessous, extraits en sous-maillage :
+opposés (figure \ref{fig:selection}), extraits en sous-maillage :
 
-![Sélection tridimensionnelle composée par intersections et compléments de filtres sphérique et de demi-espaces : deux quarts de sphère opposés extraits du maillage hôte.](figs/selection_complexe.png)
+![Sélection tridimensionnelle composée par intersections et compléments de filtres sphérique et de demi-espaces : deux quarts de sphère opposés extraits du maillage hôte.](figs/selection_complexe.png){#fig:selection}
 
 Les analyses régionales deviennent alors directes. Calculer le volume total des
 cellules chaudes et leur température moyenne, ou isoler une région sphérique
@@ -378,10 +379,10 @@ composantes connexes, chaque composante correspondant à une bulle,
 des sphères.
 Aucune copie du maillage n'est fabriquée pour répondre à une question
 régionale ; seule l'extraction matérialise le sous-ensemble. La figure
-ci-dessous montre ces bulles isolées, colorées par composante connexe dans la
-boîte hôte.
+\ref{fig:bulles} montre ces bulles isolées, colorées par composante connexe
+dans la boîte hôte.
 
-![Quinze bulles sphériques isolées par sélection, fissuration et composantes connexes sur un maillage hexaédrique. Seules les entités sélectionnées sont matérialisées.](figs/bulles_composantes.png)
+![Quinze bulles sphériques isolées par sélection, fissuration et composantes connexes sur un maillage hexaédrique. Seules les entités sélectionnées sont matérialisées.](figs/bulles_composantes.png){#fig:bulles}
 
 ## Transferts, gradients et couplage : déplacer les champs entre discrétisations
 
@@ -402,11 +403,11 @@ hors du domaine.
 d'intersection des cellules : l'intégrale des grandeurs extensives (masse,
 énergie) est conservée exactement, et les grandeurs intensives sont
 normalisées par la mesure cible, ce qui la rend comparable à une interpolation.
-Les mêmes opérateurs travaillent entre surfaces : la figure ci-dessous montre
+Les mêmes opérateurs travaillent entre surfaces : la figure \ref{fig:transfert-surface} montre
 un champ de mesure transféré par pondération inverse de la distance d'une
 surface courbe grossière vers sa version raffinée.
 
-![Transfert d'un champ de mesure entre deux surfaces courbes, de la discrétisation grossière vers la discrétisation fine, par pondération inverse de la distance.](figs/transfert_surface.png)
+![Transfert d'un champ de mesure entre deux surfaces courbes, de la discrétisation grossière vers la discrétisation fine, par pondération inverse de la distance.](figs/transfert_surface.png){#fig:transfert-surface}
 
 Le schéma est le même pour tous les opérateurs, en deux temps. La préparation
 regroupe la recherche géométrique des voisines, les intersections de cellules
@@ -414,9 +415,9 @@ et l'assemblage des poids épars. Elle est coûteuse, mais effectuée une seule
 fois pour un couple de maillages donné. L'application est alors un produit
 matrice creuse-vecteur, très rapide, réutilisable pour tout champ et à chaque
 pas de temps d'une simulation transitoire ou d'un couplage. La figure
-ci-dessous résume ce schéma en deux temps.
+\ref{fig:schema-transfert} résume ce schéma en deux temps.
 
-![Schéma d'un transfert de champ : la préparation assemble une fois les poids épars entre cellules source et cible, l'application multiplie ensuite cette matrice par les valeurs de chaque champ.](figs/schema_transfert.png)
+![Schéma d'un transfert de champ : la préparation assemble une fois les poids épars entre cellules source et cible, l'application multiplie ensuite cette matrice par les valeurs de chaque champ.](figs/schema_transfert.png){#fig:schema-transfert}
 
 L'exemple suivant
 le montre sur le cas conservatif, qui transporte aussi une expression et pas
@@ -444,11 +445,11 @@ zéro, ou `NaN` si l'on veut rendre les trous visibles. Le transfert conservatif
 descend aussi du volume vers la
 surface, la ligne et le point dans le même espace, avec la mesure
 d'intersection appropriée à chaque dimension cible. La coupe oblique de la
-figure ci-dessous illustre ce dernier usage : le plan de coupe, maillage
+figure \ref{fig:coupe} illustre ce dernier usage : le plan de coupe, maillage
 polygonal plongé en trois dimensions, porte le champ température transféré
 depuis le volume.
 
-![Coupe oblique d'un volume par un plan : le plan de coupe, maillage polygonal plongé en trois dimensions, porte le champ température transféré depuis le volume.](figs/coupe_oblique.png)
+![Coupe oblique d'un volume par un plan : le plan de coupe, maillage polygonal plongé en trois dimensions, porte le champ température transféré depuis le volume.](figs/coupe_oblique.png){#fig:coupe}
 
 La reconstruction de gradient partage la même machinerie des moindres carrés
 mobiles : l'opérateur est préparé une fois sur les centres sources, puis
@@ -458,10 +459,11 @@ d'expressions ordinaire. Une reconstruction de degré un reproduit exactement
 les champs affines, vérifié à la précision machine dans la documentation,
 tandis que la qualité sur champ lisse dépend du nombre de voisines et du
 noyau de distance, meilleurs à l'intérieur du domaine qu'au bord. La figure
-ci-dessous montre le champ de gradient reconstruit sur un champ lisse : les
+\ref{fig:gradient} montre le champ de gradient reconstruit sur un champ
+lisse : les
 flèches suivent la direction du gradient analytique sur la grille régulière.
 
-![Gradient reconstruit par moindres carrés mobiles sur les centres sources d'une grille régulière, superposé au champ scalaire d'origine.](figs/gradient.png)
+![Gradient reconstruit par moindres carrés mobiles sur les centres sources d'une grille régulière, superposé au champ scalaire d'origine.](figs/gradient.png){#fig:gradient}
 
 Un dernier prolongement mérite d'être cité : le transfert conservatif distribué, où le
 maillage parallèle est découpé par processus et où seuls les échanges
@@ -480,12 +482,12 @@ cellules et 73 fois plus rapide à 400 cellules, l'écart grandissant avec le
 nombre de cellules. Les temps d'application, inférieurs à la milliseconde dans
 ces exemples, doivent être lus avec prudence. Ils confirment surtout la
 séparation entre préparation et application, la seconde étant presque gratuite
-une fois la matrice assemblée. La figure
-ci-dessous rassemble ces facteurs ; les mesures brutes et le protocole complet
+une fois la matrice assemblée. La figure \ref{fig:performances}
+rassemble ces facteurs ; les mesures brutes et le protocole complet
 sont dans la documentation comparative, reproductibles par les bancs d'essai
 fournis avec le projet.
 
-![Rapport des temps MEDCoupling / mefikit par opération, sur géométries identiques et résultats recoupés. Au-dessus de 1, mefikit est plus rapide ; l'écart est maximal sur les transferts conservatifs, notamment polyédriques.](figs/performances_ratio.png)
+![Rapport des temps MEDCoupling / mefikit par opération, sur géométries identiques et résultats recoupés. Au-dessus de 1, mefikit est plus rapide ; l'écart est maximal sur les transferts conservatifs, notamment polyédriques.](figs/performances_ratio.png){#fig:performances}
 
 Il faut situer ces chiffres : ils proviennent d'une machine et d'une version
 données, et les bancs d'essai doivent être rejoués sur le matériel cible
@@ -553,10 +555,10 @@ contiennent pas de logique métier : elles convertissent les types,
 effectuent l'analyse des arguments propre à chaque langage et traduisent les
 erreurs, puis délèguent au cœur commun. Validation, invariants et règles de
 repli vivent donc une seule fois, dans le cœur, et sont partagés par toutes
-les interfaces. La figure ci-dessous résume cette organisation, des interfaces
+les interfaces. La figure \ref{fig:architecture} résume cette organisation, des interfaces
 au cœur et à la diffusion.
 
-![Organisation logicielle de mefikit : un cœur Rust unique en bas, utilisé depuis Python, C++ ou Rust au travers des canaux de diffusion PyPI, Spack et crates.io et des interfaces fines propres à chaque langage.](figs/schema_architecture.png)
+![Organisation logicielle de mefikit : un cœur Rust unique en bas, utilisé depuis Python, C++ ou Rust au travers des canaux de diffusion PyPI, Spack et crates.io et des interfaces fines propres à chaque langage.](figs/schema_architecture.png){#fig:architecture}
 
 La couche Python est idiomatique, au sens où elle épouse les usages de
 l'écosystème scientifique plutôt que de les transposer depuis C++ : les champs
