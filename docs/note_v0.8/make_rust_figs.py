@@ -121,12 +121,6 @@ def vulnerabilites():
     )
     ax.spines[["top", "right"]].set_visible(False)
     ax.tick_params(labelsize=11)
-    ax.set_title(
-        "Vulnérabilités de sûreté mémoire dans les grands codebases C/C++",
-        fontsize=12,
-        color=NAVY,
-        weight="bold",
-    )
     fig.tight_layout()
     fig.savefig(
         OUT / "rust_vulnerabilites_memoire.png", bbox_inches="tight", facecolor="white"
@@ -162,12 +156,6 @@ def npb_rust():
     ax.legend(fontsize=10, frameon=False, loc="lower left")
     ax.spines[["top", "right"]].set_visible(False)
     ax.tick_params(labelsize=11)
-    ax.set_title(
-        "NPB-Rust (séquentiel) : écarts relatifs à Fortran et C++ par noyau",
-        fontsize=12,
-        color=NAVY,
-        weight="bold",
-    )
     fig.tight_layout()
     fig.savefig(OUT / "rust_npb.png", bbox_inches="tight", facecolor="white")
     plt.close(fig)
@@ -225,12 +213,6 @@ def rayon_scaling():
     ax.grid(axis="y", color="#d5dee8", lw=0.8)
     ax.set_axisbelow(True)
     ax.tick_params(labelsize=11)
-    ax.set_title(
-        "Scaling Rayon mesuré (i5-8365U, 4 cœurs / 8 fils, médiane de 3)",
-        fontsize=12,
-        color=NAVY,
-        weight="bold",
-    )
     fig.tight_layout()
     fig.savefig(OUT / "rust_rayon_scaling.png", bbox_inches="tight", facecolor="white")
     plt.close(fig)
@@ -279,13 +261,6 @@ def timeline():
             color=NAVY,
             arrowprops={"arrowstyle": "-", "color": GREY, "lw": 1.2},
         )
-    ax.set_title(
-        "Jalons Rust et calcul scientifique, 2021-2026",
-        fontsize=13,
-        color=NAVY,
-        weight="bold",
-        pad=12,
-    )
     fig.tight_layout()
     fig.savefig(OUT / "rust_timeline.png", bbox_inches="tight", facecolor="white")
     plt.close(fig)
