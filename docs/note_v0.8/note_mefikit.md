@@ -295,18 +295,30 @@ polygonal plongé dans l'espace, et les champs peuvent ensuite y être transfér
 ajoutent les transformations géométriques, translations, rotations, réflexions
 et compositions.
 
-La plutpart des transformations sont non destructrices : `translate`, `rotate`, `mirror` et
-`scale` retournent un nouveau maillage et laissent la source intacte, avec
-leurs champs, familles et groupes. //TODO: trop technique, à simplifier. Inutile de parler du snap, en revanche une petite image de transformation et un mini script ferait l'affaire. Un objet `Transform` se compose dans les
-deux conventions, `a @ b` appliquant `b` d'abord et `a.then(b)` appliquant
-`a` puis `b` ; `mesh.transform` accepte aussi une matrice 4x4 NumPy brute.
-`duplicate(step, n)` produit `n` copies par puissances de `step`, et
-`aggregate` ou `concat` assemblent plusieurs maillages en préservant blocs,
-champs, familles et groupes. Pour un changement de coordonnées non affine,
-`UMesh.from_mesh(mesh, coords)` reconstruit un maillage de même forme sur de
-nouvelles coordonnées en gardant connectivités et métadonnées. L'accrochage
-`snap(mesh2, eps)` déplace les nœuds d'un maillage sur ceux d'un second situés
-à moins de `eps`, ce qui recolle des grilles décalées d'environ une maille. //
+Les transformations géométriques sont simples à composer. `translate`,
+`rotate`, `mirror` et `scale` retournent un nouveau maillage sans modifier
+la source, champs et groupes compris. Deux transformations se composent avec
+`@` ou avec `.then()`, et `duplicate` produit une série de copies
+transformées, comme dans l'exemple suivant qui empile trois cubes tournés :
+
+```python
+import numpy as np
+import mefikit as mf
+
+bloc = mf.build_cmesh([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+pas = mf.Transform.translation([0, 0, 1.5]) @ mf.Transform.rotation(
+    [0, 0, 1], np.pi / 4
+)
+colonne = bloc.duplicate(pas, 3)
+```
+
+La figure \ref{fig:transformation} montre le résultat : trois copies du même
+bloc, tournées de 45 degrés à chaque étage et décalées en hauteur. Pour un
+changement de coordonnées non affine, une déformation par exemple,
+`UMesh.from_mesh(mesh, coords)` reconstruit le maillage sur de nouvelles
+coordonnées en gardant connectivités et champs.
+
+![Colonne de trois cubes obtenue par duplication transformée d'un bloc hexaédrique : chaque copie est tournée de 45 degrés et décalée en hauteur.](figs/transformation.png){#fig:transformation}
 
 Sur ces opérations de préparation, les mesures comparatives à MEDCoupling
 (voir le protocole en fin de partie) donnent, en monothread et sur géométries

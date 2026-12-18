@@ -9,6 +9,7 @@ Produces, next to this script in ``figs/``, white-background renderings for:
 
 - ``champ_cube.png``: polygon-outlined field on a structured mesh.
 - ``extrusion_courbe.png``: parallel extrusion along a 3D line.
+- ``transformation.png``: column of rotated copies built with ``duplicate``.
 - ``couture.png``: stitching of independently meshed blocks.
 - ``selection_complexe.png``: composed 3D selection extracted as a sub-mesh.
 - ``champ_regional.png``: regional overwrite of a field by a selection.
@@ -106,6 +107,17 @@ def extrusion_courbe():
     pl = pv.Plotter(window_size=(1200, 950))
     pl.add_mesh(extruded.to_pyvista(dim="all"), show_edges=True, color=FILL)
     save(pl, "extrusion_courbe.png")
+
+
+def transformation():
+    bloc = mf.build_cmesh([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+    pas = mf.Transform.translation([0, 0, 1.5]) @ mf.Transform.rotation(
+        [0, 0, 1], np.pi / 4
+    )
+    colonne = bloc.duplicate(pas, 3)
+    pl = pv.Plotter(window_size=(1000, 950))
+    pl.add_mesh(colonne.to_pyvista(), show_edges=True, color=FILL)
+    save(pl, "transformation.png")
 
 
 def couture():
@@ -473,6 +485,7 @@ def empreinte_quadratique():
 if __name__ == "__main__":
     champ_cube()
     extrusion_courbe()
+    transformation()
     couture()
     selection_complexe()
     champ_regional()
