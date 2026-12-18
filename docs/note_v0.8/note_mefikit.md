@@ -138,13 +138,13 @@ coûteux à mobiliser dans un environnement historiquement fondé sur C++ et des
 procédures de construction maison propres à chaque plateforme. Ajouter une opération
 nouvelle, la tester et la livrer sur de nombreuses machines doit coûter peu.
 
-La version 0.8 ajoute notamment les champs aux nœuds. Sur le socle commun
-(lecture et écriture MED, topologie, géométrie et transferts conservatifs),
-mefikit est nettement plus performant que MEDCoupling. Sur plusieurs
-algorithmes, il est en outre devant en termes de fonctionnalité, comme pour
-l'empreinte quadratique ou les opérations booléennes de maillages
-bidimensionnels. Le travail restant porte surtout sur les formats VTK et CGNS,
-l'intégration au C++ et le contexte HPC.
+La version 0.8 ajoute notamment les champs aux nœuds. Mefikit couvre une
+grande partie des fonctionnalités clés de MEDCoupling (lecture et écriture MED,
+topologie, géométrie, transferts conservatifs), avec des performances
+nettement supérieures. Sur plusieurs algorithmes, il est en outre devant en
+termes de fonctionnalité, comme pour l'empreinte quadratique ou les opérations
+booléennes de maillages bidimensionnels. Le travail restant porte surtout sur
+les formats VTK et CGNS, l'intégration au C++ et le contexte HPC.
 
 ## Positionnement : une bibliothèque entre les outils, pas à leur place
 
