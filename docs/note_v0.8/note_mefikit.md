@@ -100,11 +100,14 @@ les opérations topologiques et géométriques usuelles, et le transfert
 conservatif de champs entre maillages. Sa présence historique dans les chaînes
 de calcul du département en fait une dépendance structurante : beaucoup
 d'outils supposent qu'elle est disponible, et ses fichiers `.med` sont
-un langage d'échange commun. Mefikit lit et écrit les mêmes fichiers et peut
-convertir ses maillages vers MEDCoupling en mémoire. Il ajoute à côté une
-implémentation dont on maîtrise entièrement le code. Le remplacement
-progressif d'un outil de cette qualité se justifie par des besoins précis :
-les langages, les outillages et les pratiques ont changé en vingt ans.
+un langage d'échange commun (dont les évolutions ne se font pas sans poser
+problème). Mefikit lit et écrit les mêmes fichiers et peut convertir ses
+maillages vers MEDCoupling en mémoire. Il ajoute à côté une implémentation dont
+on maîtrise entièrement le code. Le remplacement progressif d'un tel outil se
+justifie par des besoins précis : les langages, les outillages et les pratiques
+ont changé en vingt ans, certains algorithmes présentent des faiblesses
+structurelles et certaines méthodes aux performances limitantes demandaient à
+être challengée.
 
 Trois limites ont motivé le projet. La première est la performance sur les
 maillages réels, en particulier les maillages polyédriques issus de générateurs
@@ -113,53 +116,56 @@ conservatif entre deux tels maillages y est nettement plus lente que les autres
 opérations, alors même qu'elle conditionne les couplages répétés. Rust a ici
 un avantage structurel : l'absence de compétition de données entre threads est
 garantie à la compilation, ce qui rend la parallélisation des parcours lourds
-sûre par construction.
+sûre par construction. La remise à plat de MEDCoupling a permis aussi de
+développer un nouvel algorithme de couplage conservatif, plus adapté au cas
+polyédriques.
 
 La deuxième limite est l'ergonomie. MEDCoupling a
 accumulé ses fonctionnalités au fil de l'eau, souvent pour un besoin
 particulier : la couverture n'est pas uniforme selon les concepts et les cas,
-et quelques algorithmes ne donnent pas des résultats satisfaisants partout.
-Son API C++ interne est très large, seulement documentée par la Doxygen, mal
-adaptée aux utilisateurs Python : pas de recherche floue, découvrabilité
+et quelques algorithmes géométriques ne donnent pas des résultats robustes.
+Son API C++ est très large, seulement documentée par la Doxygen, mal
+adaptée aux utilisateurs Python : découvrabilité
 faible, code verbeux. Mefikit part de la philosophie inverse : l'utilisateur
-manipule des expressions composables, pas des tableaux d'indices, et la
+manipule des objets de haut niveau, comme des expressions composables, pas des tableaux d'indices, et la
 bibliothèque interprète ces expressions en code natif, en parallélisant les
 filtres sélectifs quand c'est utile. Les tableaux d'indices restent accessibles
-quand on en a besoin, mais ce n'est pas le mode par défaut.
+si besoin, mais ce n'est pas le mode par défaut.
 
 La troisième limite est la facilité d'évolution et de diffusion. Les progrès
 substantiels accomplis dans les dernières années en
-génie logiciel : les registres de paquets centralisés, l'intégration continue
-générée, l'analyse statique systématique et les constructions reproductibles
+génie logiciel : les registres de paquets centralisés, l'intégration continue,
+l'analyse statique systématique et les constructions reproductibles
 bénéficient directement à un projet écrit en Rust, alors qu'ils sont plus
 coûteux à mobiliser dans un environnement historiquement fondé sur C++ et des
-procédures de construction propres à chaque plateforme. Ajouter une opération
+procédures de construction maison propres à chaque plateforme. Ajouter une opération
 nouvelle, la tester et la livrer sur de nombreuses machines doit coûter peu,
 faute de quoi une bibliothèque vieillit avec ses utilisateurs.
 
 La version 0.8, désormais publiée, ajoute notamment les champs aux nœuds et
 porte mefikit à un niveau de maturité comparable à celui de MEDCoupling sur le
 socle commun : lecture et écriture MED, topologie, géométrie et transferts
-conservatifs. Sur plusieurs algorithmes, mefikit est même devant, à commencer
-par les transferts entre maillages polyédriques et l'empreinte quadratique.
-Le travail restant porte surtout sur les formats VTK et CGNS, en priorité les
-groupes et les champs aux nœuds.
+conservatifs. Sur plusieurs algorithmes, mefikit est même devant en terme de
+fonctionnalité, comme concernant l'empreinte quadratique ou les opérations
+booléennes de maillages bidimensionnels. Le travail restant porte surtout sur
+la meilleure prise en charge des formats VTK et CGNS, sur l'intégration au C++
+et dans un contexte HPC.
 
 ## Positionnement : une bibliothèque entre les outils, pas à leur place
 
 Mefikit s'adresse aux trois étapes de la chaîne : la préparation des maillages
 (construction, topologie, géométrie), le couplage (transferts de champs entre
 discrétisations, y compris en calcul distribué) et le post-traitement
-(sélections, réductions, extractions, séries temporelles). Cette transversalité
+(sélections, réductions, extractions, gestion de séries temporelles). Cette transversalité
 en borne aussi le périmètre. Aucun solveur n'y est intégré : les codes de
-calcul conservent la responsabilité de la physique discrétisée, des schémas
-et des couplages modèles. Ce n'est pas non plus un générateur de maillages :
-il reçoit les fichiers des générateurs externes et prépare leurs résultats.
+calcul conservent la responsabilité de la physique discrétisée, des schémas numériques
+et de l'orchestration des couplages. Ce n'est pas non plus un générateur de maillages tetraèdriques :
+il peut générer des maillages réguliers (hexas) par blocs, ou il reçoit les fichiers des générateurs externes (smesh).
 Mefikit ne choisit pas de format fédérateur et ne remplace pas les outils de
 visualisation : il lit et écrit plusieurs formats établis et propose des
 conversions en mémoire. Chaque chaîne conserve ainsi ses générateurs, ses
 solveurs et ses outils de visualisation, et utilise la bibliothèque comme un
-point de passage et de calcul plutôt que comme un guichet unique.
+point de passage.
 
 Le périmètre fonctionnel couvre la construction, la topologie, la géométrie,
 les champs et leurs expressions, les sélections et les groupes, les transferts
@@ -210,9 +216,9 @@ cette hypothèse, et la couverture des champs lus est contrôlée avant traiteme
 ## Construction, topologie et géométrie : préparer et réparer les maillages
 
 La préparation d'un modèle commence par la construction : grilles cartésiennes
-en un appel, extrusions droites ou courbes d'une base bidimensionnelle vers le
-volume, assemblage de blocs explicites à partir de coordonnées et de
-connectivités fournies par un générateur externe. L'extrusion décline en trois
+, extrusions droites ou courbes d'une base bidimensionnelle vers le
+volume, assemblage manuel de blocs à partir de coordonnées et de
+connectivités fournies. L'extrusion décline en trois
 saveurs : `extrude` empile les copies de la base le long d'un axe existant,
 `extrude_parallel` balaye le long d'une ligne 3D quelconque en gardant des
 couches parallèles, et `extrude_curv` suit une courbe, ce qui convient aux
@@ -235,8 +241,7 @@ rendre deux domaines indépendants. L'opération inverse existe également :
 fusionner des nœuds dupliqués en recâblant la connectivité, sans déplacer le
 tableau de coordonnées, ce qui limite les copies. Le découpage régulier divise
 chaque cellule sans changer le domaine, et la conversion polyédrique permet le
-va-et-vient entre éléments réguliers et éléments à nombre variable de nœuds
-que de nombreux générateurs produisent.
+va-et-vient entre éléments réguliers et éléments à nombre variable de nœuds.
 
 La descente accepte une dimension cible : `descend(target_dim=1)` donne les
 arêtes directement, sans chaîner les appels, et `boundaries` s'utilise de même
@@ -246,8 +251,7 @@ arête (`link_dim=1`), ce qui sépare différemment un ruban qui ne se touche
 qu'aux coins. Les variantes en place (`descend_update`, `boundaries_update`)
 modifient le maillage au lieu d'en retourner un nouveau.
 
-La préparation de modèles complexes y gagne des outils peu présents dans les
-bibliothèques généralistes. La couture rend conformes des blocs maillés
+La couture rend conformes des blocs maillés
 indépendamment, en découpant les faces d'interface pour les faire coïncider
 avec celles de leurs voisines, y compris lorsque les discrétisations
 diffèrent. Trois blocs ainsi recollés forment un seul maillage polyédrique
@@ -268,10 +272,8 @@ illustre ces cinq résultats sur deux grilles décalées.
 L'empreinte a été étendue aux éléments quadratiques. Le bord d'un élément quadratique (`TRI6`, `TRI7`,
 `QUAD8`, `QUAD9`, `QPOLY`) est un arc de cercle passant par ses extrémités et
 son nœud médian ; l'intersection d'arcs est calculée exactement, et les
-morceaux produits héritent de nœuds médians recalculés sur les cercles
-d'origine. La surface courbe est donc conservée à $10^{-12}$ près dans les cas
-vérifiés de la documentation, là où une linéarisation transformerait une
-frontière courbe en polygone. La figure \ref{fig:empreinte} montre une cellule
+morceaux produits ont de nouveaux nœuds médians recalculés sur les cercles
+d'origine. La surface courbe est donc conservée à une tolérance près. La figure \ref{fig:empreinte} montre une cellule
 quadratique découpée par un rectangle : les morceaux produits suivent les arcs
 du bord d'origine, et la surface exacte est conservée.
 
@@ -289,15 +291,13 @@ strictement intérieure à une cellule est ignorée, car le modèle ne contient
 pas d'éléments à trou, et les découpeurs 1D (segments ou polylignes) ne doivent
 pas se croiser entre eux. La coupe par un plan ou par une droite complète cet
 arsenal : couper un volume par un plan oblique produit un maillage surfacique
-polygonal plongé dans l'espace, et les champs y sont ensuite transportés par
-un transfert, les cellules cibles n'étant pas les cellules sources. S'y
+polygonal plongé dans l'espace, et les champs peuvent ensuite y être transférés. S'y
 ajoutent les transformations géométriques, translations, rotations, réflexions
-et compositions, ainsi que l'accrochage géométrique de nœuds sur des entités
-de référence.
+et compositions.
 
-Les transformations sont hors-place : `translate`, `rotate`, `mirror` et
+La plutpart des transformations sont non destructrices : `translate`, `rotate`, `mirror` et
 `scale` retournent un nouveau maillage et laissent la source intacte, avec
-leurs champs, familles et groupes. Un objet `Transform` se compose dans les
+leurs champs, familles et groupes. //TODO: trop technique, à simplifier. Inutile de parler du snap, en revanche une petite image de transformation et un mini script ferait l'affaire. Un objet `Transform` se compose dans les
 deux conventions, `a @ b` appliquant `b` d'abord et `a.then(b)` appliquant
 `a` puis `b` ; `mesh.transform` accepte aussi une matrice 4x4 NumPy brute.
 `duplicate(step, n)` produit `n` copies par puissances de `step`, et
@@ -306,7 +306,7 @@ champs, familles et groupes. Pour un changement de coordonnées non affine,
 `UMesh.from_mesh(mesh, coords)` reconstruit un maillage de même forme sur de
 nouvelles coordonnées en gardant connectivités et métadonnées. L'accrochage
 `snap(mesh2, eps)` déplace les nœuds d'un maillage sur ceux d'un second situés
-à moins de `eps`, ce qui recolle des grilles décalées d'environ une maille.
+à moins de `eps`, ce qui recolle des grilles décalées d'environ une maille. //
 
 Sur ces opérations de préparation, les mesures comparatives à MEDCoupling
 (voir le protocole en fin de partie) donnent, en monothread et sur géométries
@@ -408,8 +408,8 @@ sentir :
 
 ```python
 sph = mf.sel.sphere([0.5, 0.5, 0.5], 0.3)
-chaud_dans_sphere = (mf.Field("T") > 1.25) & sph  # composition booléenne d'expressions
-sel = mesh.select(chaud_dans_sphere)  # référence évaluée, pas de nouveau maillage
+hot_in_sphere = (mf.Field("T") > 1.25) & sph  # composition booléenne d'expressions
+sel = mesh.select(hot_in_sphere)  # référence évaluée, pas de nouveau maillage
 print(len(sel), sel.sum(mf.M), sel.mean(mf.C))  # cardinal, volume chaud, centre moyen
 sub = sel.to_mesh()  # matérialisation seulement si requis
 ```
