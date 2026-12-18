@@ -5,7 +5,7 @@ classoption:
   - nt
 ---
 
-![](../src/logo/mefikit_logo_v2.png){width=35%}
+![](figs/mefikit_logo_v2.png){width=35%}
 
 # Résumé {.unnumbered}
 
