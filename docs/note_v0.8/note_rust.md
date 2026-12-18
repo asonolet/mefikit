@@ -70,74 +70,6 @@ calculateurs. C'est cette cohérence entre les trois couches, plus encore
 que la performance des boucles, qui distingue Rust pour les outils de
 longue vie.
 
-## Pourquoi Rust arrive maintenant dans le calcul scientifique
-
-Rust a été conçu chez Mozilla dès 2010, pour un navigateur où les erreurs
-de mémoire coûtaient cher en plantages et en failles de sécurité. La
-version 1.0 date de 2015, la gouvernance est passée à une fondation
-indépendante, et RustConf a fêté sa dixième édition en 2026 [42]. Le
-langage a donc passé une décennie en production dans les systèmes avant
-que les centres de calcul ne l'évaluent.
-
-L'adoption industrielle est aujourd'hui documentée par des chiffres.
-Google rapporte pour Android une densité de
-vulnérabilités de sûreté mémoire environ mille fois inférieure en Rust
-qu'en C et C++, des changements quatre fois moins souvent annulés après
-mise en production, et des revues de code raccourcies d'environ un quart
-[4]. Canonical a remplacé des utilitaires système d'Ubuntu par des
-réécritures Rust en 2025 et les porte avec un support de quinze ans en
-version LTS [39]. Microsoft présente à RustConf 2026 des preuves
-d'équivalence automatisées, avec SAW et Z3, qui valident des réécritures
-de code C++ en Rust avant leur mise en service [47]. Firefox intègre des
-crates Rust par FFI (interface d'appel vers un autre langage) dans un
-navigateur C++ mature [45]. Le fil BorrowSanitizer
-de la même conférence part du constat que Rust entre dans des applications
-C++ critiques du noyau Linux à Chromium [48].
-
-La migration de code C ou C++ vers Rust était un sujet récurrent de
-RustConf 2026, avec un fil complet de sessions sur ce thème. Un atelier,
-« C-to-Rust, Beyond the Basics », y était consacré [44].
-Jonas Kruckenberg y a présenté la migration de RediSearch, une base de
-code C complexe et critique, avec ses difficultés techniques et
-organisationnelles [43]. Amelia Payne (Microsoft Azure) y a présenté les
-preuves d'équivalence déjà citées [47]. Un meetup dédié aux traductions
-C++ vers Rust a réuni des praticiens pour coordonner leurs efforts et
-éviter de fragmenter les écosystèmes ouverts [46]. David Sankel y a
-présenté Zngur, l'intégration Rust/C++ simplifiée [37], et Divya
-Chakarwarti les motifs de conception qui transforment des API C++ en Rust
-idiomatique [36]. Ces retours montrent qu'une migration progressive par les
-coutures fonctionne : encapsuler une API C++ existante derrière un wrapper
-sûr, remplacer un composant par une crate derrière la même interface,
-prouver l'équivalence avec l'ancien code, puis étendre le périmètre. Ce
-n'est pas une obligation. Une réécriture complète, avec une interface
-repensée, est aussi une voie défendable, comme mefikit face à MEDCoupling.
-
-Cette arrivée en HPC au moment présent tient à cinq convergences. La
-première est la maturité de l'écosystème : les crates de parallélisme, les
-bindings MPI et les outils de diffusion existent et ont été évalués par
-des tiers, EPCC [1] et NERSC [40]. La deuxième est le coût des
-défauts à l'échelle actuelle : nœuds multicœurs et accélérateurs, exécutions
-longues, programmes exascale qui cherchent la productivité de leurs équipes
-[15]. Une compétition de données ou un débordement y coûte des heures de
-calculateur, et la garantie du compilateur se paie avant la production.
-La troisième est la preuve industrielle. Les usages mesurés chez Google,
-Canonical ou Microsoft déplacent la question du risque pour un
-département de simulation.
-La quatrième est la baisse de la barrière d'entrée : formations dédiées
-[12][13], documentation des centres pour leurs utilisateurs [40], et
-développement assisté où le compilateur statue sur les propositions [33].
-La cinquième est la baisse du coût de migration. Le programme TRACTOR de
-la DARPA finance depuis 2024 la traduction automatique de C ancien vers
-Rust [50], et son premier rapport d'évaluation indépendant mesure six
-équipes sur 150 tests [51]. La méthode nous concerne directement : traduire
-en gardant des tests, comparer les résultats avant et après sur les mêmes
-entrées, et garder une revue humaine là où les tests ne suffisent pas ;
-Microsoft décrit la même trajectoire en production [52].
-Il y a dix ans, les briques manquaient encore pour brancher un outil de
-calcul sur MPI, BLAS et Python de façon durable. Elles existent, et les
-centres les testent. C'est ce croisement qui explique l'arrivée de Rust en
-HPC à ce moment précis.
-
 ## Fortran, C et C++ : des références établies, un coût de maintenance réel
 
 Fortran reste excellent pour le calcul numérique tabulaire : la suite NPB
@@ -169,6 +101,86 @@ livrer partout doit coûter peu, faute de quoi un outil vieillit avec ses
 utilisateurs. C'est sur ces trois classes (mémoire, concurrence,
 maintenance) que Rust change la donne, sans rien céder sur
 les boucles.
+
+## Migrer du C et du C++ vers Rust
+
+RustConf 2026 a consacré un fil de sessions à la migration de code C ou
+C++ vers Rust. Un atelier, « C-to-Rust, Beyond the Basics », y était
+consacré [44], et Jonas Kruckenberg a présenté la migration de RediSearch,
+une base de code C complexe et critique, avec ses difficultés techniques
+et organisationnelles [43]. Deux voies se dessinent. La première est
+progressive, par les coutures : encapsuler une API C++ existante derrière
+un wrapper sûr, remplacer un composant par une crate derrière la même
+interface, prouver l'équivalence avec l'ancien code (par exemple avec SAW
+et Z3, présentés par Amelia Payne [47]), puis étendre le périmètre. Un
+meetup dédié aux traductions C++ vers Rust a réuni des praticiens pour
+coordonner leurs efforts et éviter de fragmenter les écosystèmes ouverts
+[46]. La seconde est la réécriture complète, avec ou sans compatibilité
+d'interface : les réécritures d'utilitaires système d'Ubuntu 25.10,
+`coreutils` (uutils) et `sudo` (sudo-rs), en sont un exemple industriel
+livré avec un support de quinze ans [39]. Les deux voies ne s'opposent
+pas : la première s'applique à chaud sur un code existant, la seconde
+repense le cœur et son interface.
+
+Deux projets documentent la seconde voie à grande échelle. Le programme
+TRACTOR de la DARPA finance depuis 2024 la traduction automatique de C
+ancien vers Rust [50], évaluée de façon indépendante par le MIT Lincoln
+Laboratory sur des batteries de 150 programmes [51]. Microsoft indique de
+son côté que ses outils de traduction et de vérification ont modernisé de
+grandes bases C et C++ entre janvier 2025 et février 2026 [52]. Le détail
+de leurs méthodes et de leurs résultats est présenté dans la partie IA.
+
+## Pourquoi Rust arrive maintenant dans le calcul scientifique
+
+Rust a été conçu chez Mozilla dès 2010, pour un navigateur où les erreurs
+de mémoire coûtaient cher en plantages et en failles de sécurité. La
+version 1.0 date de 2015, la gouvernance est passée à une fondation
+indépendante, et RustConf a fêté sa dixième édition en 2026 [42] ; en
+amont, l'atelier « Scientific Computing in Rust 2026 » (juillet 2026) a
+réuni une communauté dédiée autour de solveurs éléments finis, de
+localisation point-dans-cellule CPU/GPU, de stockage de tableaux
+N-dimensionnels et de calcul flottant [28]. Le langage a donc passé une
+décennie en production dans les systèmes avant que les centres de calcul
+ne l'évaluent.
+
+L'adoption industrielle est aujourd'hui documentée par des chiffres.
+Google rapporte pour Android une densité de
+vulnérabilités de sûreté mémoire environ mille fois inférieure en Rust
+qu'en C et C++, des changements quatre fois moins souvent annulés après
+mise en production, et des revues de code raccourcies d'environ un quart
+[4]. Canonical a remplacé des utilitaires système d'Ubuntu par des
+réécritures Rust en 2025 et les porte avec un support de quinze ans en
+version LTS [39]. Firefox intègre des crates Rust par FFI (interface
+d'appel vers un autre langage) dans un navigateur C++ mature [45]. Le fil
+BorrowSanitizer de la même conférence part du constat que Rust entre dans
+des applications C++ critiques du noyau Linux à Chromium [48].
+
+Cette arrivée en HPC au moment présent tient à quatre convergences. La
+première est la maturité de l'écosystème : les crates de parallélisme, les
+bindings MPI et les outils de diffusion existent et ont été évalués par
+des tiers, EPCC [1] et NERSC [40]. La deuxième est le coût des
+défauts à l'échelle actuelle : nœuds multicœurs et accélérateurs, exécutions
+longues, programmes exascale qui cherchent la productivité de leurs équipes
+[15]. La troisième est la preuve industrielle. Les usages mesurés chez
+Google, Canonical ou Microsoft déplacent la question du risque pour un
+département de simulation.
+La quatrième est la baisse de la barrière d'entrée : formations dédiées
+[12][13], documentation des centres pour leurs utilisateurs [40], et
+développement assisté où le compilateur statue sur les propositions [33].
+La baisse du coût de migration, décrite dans la sous-section précédente,
+en est le prolongement [50][51][52].
+En France, les formations IN2P3 et Gray-Scott [12][13], le PEPR NumPEx
+[15] et la participation du CEA à la HPSF et à Kokkos [16] donnent un
+cadre local à ces démarches.
+
+La figure \ref{fig:rust-timeline} situe ces étapes entre 2021 et 2026.
+
+![Jalons publics de Rust pour le calcul scientifique, 2021-2026 : études comparatives, formation, runtimes et benchmarks, traduction assistée et sécurité, atelier dédié et RustConf 2026.](figs/rust_timeline.png){#fig:rust-timeline}
+
+Il y a dix ans, les briques manquaient encore pour brancher un outil de
+calcul sur MPI, BLAS et Python de façon durable. Elles existent, et les
+centres les testent. C'est ce croisement qui explique l'arrivée de Rust en
+HPC à ce moment précis.
 
 ## Positionnement : un cœur Rust branché sur les bibliothèques établies
 
@@ -424,6 +436,13 @@ Jon Seager illustre la même mécanique à grande échelle : Ubuntu 25.10 a
 remplacé des utilitaires système par des réécritures Rust, et Ubuntu
 26.04 LTS les porte avec un engagement de support de quinze ans [39].
 
+L'écosystème dépasse le HPC : Polars, moteur de requêtes sur DataFrames
+écrit en Rust et exposé en Python et en Rust, exécute ses requêtes en
+multithread vectorisé sur le modèle colonne Arrow, avec déversement sur
+disque quand les données dépassent la mémoire [20]. Burn et Candle
+fournissent des frameworks d'apprentissage et d'inférence en Rust, avec
+des backends GPU ; GeoRust (`geo`, GeoArrow) couvre la donnée géospatiale.
+
 ## De la station de travail au calculateur HPC
 
 La même source sert les deux mondes. Sur la station : `cargo test`, les
@@ -437,91 +456,6 @@ nœuds de calcul, ni écart de sémantique entre le développement et la
 production. Pour un outil de calcul, cette continuité station-calculateur
 est nécessaire : un même outil sert alors en préparation, en couplage et
 en post-traitement, avec les mêmes tests.
-
-# Logiciels scientifiques en Rust et démarches en cours
-
-## Exemples établis et prototypes aboutis
-
-Les exemples se sont multipliés en quelques années, de l'étude comparative
-au logiciel diffusé. Polars, moteur de requêtes sur DataFrames écrit en
-Rust et exposé en Python et en Rust, exécute ses requêtes en multithread
-vectorisé sur le modèle colonne Arrow, avec déversement sur disque quand
-les données dépassent la mémoire [20]. Dans
-l'apprentissage automatique, Burn et Candle fournissent des frameworks
-d'entraînement et d'inférence écrits en Rust, avec des backends GPU. Pour les tableaux et
-l'algèbre linéaire, `ndarray`, `faer` et `nalgebra` forment l'écosystème
-de base [18][19]. Pour la géométrie et les données spatiales, l'écosystème
-GeoRust (`geo`, GeoArrow) prolonge les mêmes briques vers la donnée
-géo-spatialisée. Pour le calcul parallèle lui-même, Lamellar [6],
-NPB-Rust [2], HPCCG en Rust [9] et le module Open MPI en Rust [7] en
-marquent les jalons publics. La figure \ref{fig:rust-timeline} situe ces
-étapes entre 2021 et 2026.
-
-![Jalons publics de Rust pour le calcul scientifique, 2021-2026 : études comparatives, formation, runtimes et benchmarks, traduction assistée et sécurité, atelier dédié et RustConf 2026.](figs/rust_timeline.png){#fig:rust-timeline}
-
-Mefikit, bibliothèque de maillages portée par le laboratoire, s'inscrit dans ce
-paysage comme un exemple de projet complet : cœur Rust écrit à la main,
-interface Python idiomatique distribuée en wheels, interface C++ mince
-empaquetée par Spack pour les codes de simulation (TRUST), et
-entrées-sorties vers les formats des chaînes existantes. Elle montre
-qu'un même cœur peut servir le prototypage Python sur station, le code
-HPC en C++ sur calculateur et la bibliothèque Rust directe, sans dupliquer
-la logique.
-
-## En France : formation, codes et cadre HPC
-
-La démarche française est réelle, et elle prend trois formes. La première
-est la formation. Le CNRS-IN2P3 a organisé en novembre 2024 la formation
-en ligne « Numerical Computing with Rust on CPU » : trois demi-journées
-consacrées au calcul numérique efficace en Rust sur CPU (fonctions
-simples puis modèle de réaction-diffusion de Gray-Scott). Le programme
-couvre SIMD, parallélisme au niveau instruction, multithreading,
-interfaces en ligne de commande et entrées-sorties HDF5, avec le propos
-explicite que les
-développeurs scientifiques, lassés de l'ergonomie de C++, cherchent
-l'ergonomie, la maintenabilité et la performance à la fois [12]. Cette
-formation s'inscrit dans l'école d'été Gray-Scott du LAPP (IN2P3/CNRS) et
-du HLRS, reconduite en 2025 sur place et en ligne, dont l'édition 2026
-(hub principal au LAPP, EuroCC France) enseigne Rust aux côtés de
-C++17/20, CUDA, Fortran, Python et Julia, et des outils de profilage
-habituels du HPC [13].
-
-La deuxième forme est le code de recherche. Philippe Helluy (IRMA,
-Université de Strasbourg ; équipe Inria Macaron) a présenté en juin 2024,
-à l'atelier GPU du programme NumPEx à Bordeaux. Il y a présenté un solveur
-d'équation des ondes écrit en Rust (`tutorust`), un prototype MHD et un
-wrapper OpenCL en Rust (`minicl`) appliqué à
-l'équation des ondes sur GPU, avec pour conclusions pratiques un nombre
-de bugs réduit, un parallélisme automatique rapide et robuste via Rayon,
-et un environnement favorable ; le prototype MHD traite un cas « Kyoto »
-de 6 millions de tétraèdres [14]. C'est aujourd'hui l'un des retours
-d'expérience français publiés les plus complets sur Rust en calcul
-scientifique, y compris sur GPU.
-
-La troisième forme est le cadre. Le PEPR NumPEx (2023-2029, coordonné par
-Inria avec le CEA, le CNRS, Télécom SudParis, l'Université Paris-Saclay et,
-depuis 2025, IFPEN) prépare l'écosystème logiciel exascale français
-(modèles de programmation, bibliothèques, productivité des développeurs,
-portabilité de performance) [15]. Le CEA a réaffirmé en 2025 son
-engagement dans la High Performance Software Foundation et le projet
-Kokkos pour structurer un écosystème HPC ouvert et collaboratif [16]. Ces
-programmes cadrent la question du langage pour les nouveaux outils ; ils
-ne désignent pas Rust en particulier. Les équipes françaises (formation
-IN2P3, codes de Strasbourg et mefikit) y font leurs démonstrations.
-L'adoption progresse donc par des
-résultats mesurables : des noyaux, des formations, des prototypes, puis
-des bibliothèques partagées.
-
-## RustConf 2026 et l'atelier Scientific Computing in Rust
-
-RustConf 2026, à Montréal en septembre 2026, a fêté sa dixième édition,
-avec plusieurs sessions consacrées au calcul scientifique, au GPU et au
-développement assisté par IA [42] ; les travaux cités dans cette note
-sont référencés dans les sections correspondantes. En amont, l'atelier
-« Scientific Computing in Rust 2026 » (juillet 2026) a réuni une
-communauté dédiée autour de solveurs éléments finis, de localisation
-point-dans-cellule CPU/GPU, de stockage de tableaux N-dimensionnels et de
-calcul flottant [28].
 
 # GPU avec Rust : trois voies
 
@@ -541,8 +475,10 @@ WebGPU est implémentée en Rust pur au-dessus de Vulkan, Metal, DirectX 12
 et WebGPU navigateur ; les shaders sont écrits en WGSL et traduits par
 Naga vers SPIR-V, MSL ou HLSL selon la plateforme [21]. Avec `cudarc`, les
 bindings sûrs du pilote CUDA lancent des kernels PTX ou CUDA C++
-existants. Avec OpenCL, les bindings Rust (comme `minicl` de Helluy [14]) lancent
-des kernels OpenCL classiques. Un kernel de calcul élémentaire
+existants. Avec OpenCL, les bindings Rust (comme `minicl` de Helluy [14])
+lancent des kernels OpenCL classiques ; le même auteur a écrit en Rust un
+solveur d'équation des ondes (`tutorust`) et un prototype MHD qui traite
+un cas à 6 millions de tétraèdres. Un kernel de calcul élémentaire
 s'écrit ainsi, avec un hôte entièrement en Rust :
 
 ```rust
