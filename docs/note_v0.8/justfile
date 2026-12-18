@@ -6,6 +6,8 @@ note-rust:
   mkdir -p install && pandoc -s -N --highlight-style=pygments --include-in-header=header_rust.tex -o install/note_rust.pdf note_rust.md
 continue-rust:
   ls *tex note_rust.md | entr -s 'mkdir -p install && pandoc -s -N --highlight-style=pygments --include-in-header=header.tex -o install/note_rust.pdf note_rust.md'
+pres-rust:
+	mkdir -p install && pandoc -t beamer --standalone --slide-level=2 -V theme=CEA23 -o install/pres_note_rust.pdf pres_note_rust.md
 clean:
 	-rm install/*pdf
 	-rm install/*html

@@ -5,28 +5,7 @@ classoption:
   - nt
 ---
 
-![](figs/mefikit_logo_v2.png){width=35%}
-
-# Résumé {.unnumbered}
-
-**Mefikit** (*Mesh and Fields Kit*) est une bibliothèque écrite en Rust pour
-construire, transformer et analyser les maillages non structurés et leurs
-champs, utilisable depuis Python, C++ ou directement en Rust. Elle vise à
-reprendre progressivement le rôle tenu par MEDCoupling dans les chaînes de
-simulation, sur les trois étapes que sont la préparation des maillages, le
-couplage par transfert de champs et le post-traitement. Elle traite les
-maillages polyédriques, les éléments quadratiques, les champs sur cellules et
-sur nœuds, les expressions symboliques, les sélections composables et les
-opérateurs de transfert préparés une fois puis réutilisés.
-
-La note présente le positionnement de la bibliothèque, ses fonctionnalités et
-leurs performances mesurées face à MEDCoupling 9.15 sur des géométries
-identiques, puis l'organisation logicielle du projet : cœur Rust, interfaces
-Python et C++ fines, diffusion automatisée vers PyPI et crates.io, et
-développement par IA. Les gains mesurés sont nets, en particulier pour les
-transferts conservatifs sur maillages polyédriques. Le périmètre reste borné :
-le travail se poursuit notamment sur les groupes et les champs aux nœuds des
-formats VTK et CGNS, l'intégration C++ et le calcul haute performance.
+![](figs/mefikit_logo_v2.png)
 
 # Contexte : la place de mefikit dans les chaînes de simulation
 
