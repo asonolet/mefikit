@@ -270,7 +270,7 @@ illustre ces cinq résultats sur deux grilles décalées.
 
 L'empreinte a été étendue aux éléments quadratiques. Le bord d'un élément quadratique (`TRI6`, `TRI7`,
 `QUAD8`, `QUAD9`, `QPOLY`) est un arc de cercle passant par ses extrémités et
-son nœud médian ; l'intersection d'arcs est calculée exactement, et les
+son nœud médian. L'intersection d'arcs est calculée exactement, et les
 morceaux produits ont de nouveaux nœuds médians recalculés sur les cercles
 d'origine. La surface courbe est donc conservée à une tolérance près. La figure \ref{fig:empreinte} montre une cellule
 quadratique découpée par un rectangle : les morceaux produits suivent les arcs
@@ -323,7 +323,7 @@ Sur ces opérations de préparation, les mesures comparatives à MEDCoupling
 identiques, des facteurs de vitesse de 1,2 pour la fusion de nœuds, 2,1 pour
 la descente dimensionnelle, 7,3 pour la superposition bidimensionnelle et
 8,8 pour la fissuration. L'écart le plus modeste concerne la fusion de nœuds,
-opération déjà très efficace des deux côtés ; il croît dès que l'opération
+opération déjà très efficace des deux côtés. Il croît dès que l'opération
 combine recherche géométrique et réécriture de connectivités.
 
 ## Champs, expressions, sélections et groupes : interroger et transformer les données
@@ -358,7 +358,7 @@ géométriques : `X`, `Y`, `Z` pour les composantes du centre des nœuds d'une
 cellule, `M` pour sa mesure, longueur, aire ou volume selon sa dimension,
 `C` pour le centre complet, ou `Normal` pour la normale des entités de
 dimension inférieure plongées dans l'espace. Ces formules forment un arbre
-interprété par la bibliothèque ; elles expriment les opérations
+interprété par la bibliothèque. Elles expriment les opérations
 arithmétiques usuelles, les fonctions élémentaires, le produit scalaire et
 matriciel, et la composition libre.
 
@@ -493,7 +493,7 @@ Les deux opérateurs meshless acceptent aussi les champs aux nœuds des deux
 côtés (`src_support="nodes"`, `tgt_support="nodes"`), sur des maillages
 ordinaires, sans bloc de points supplémentaire. Le noyau de pondération des
 moindres carrés mobiles se choisit parmi `Constant`, `InverseDistance` (avec
-son exposant) et `Gaussian` ; celui de la distance inverse se règle par le
+son exposant) et `Gaussian`. Celui de la distance inverse se règle par le
 nombre de voisines `k` et l'exposant, `k = 1` revenant au plus proche voisin.
 
 Le schéma est le même pour tous les opérateurs, en deux temps. La préparation
@@ -582,11 +582,11 @@ nombre de cellules. Les temps d'application, inférieurs à la milliseconde dans
 ces exemples, doivent être lus avec prudence. Ils confirment surtout la
 séparation entre préparation et application, la seconde étant presque gratuite
 une fois la matrice assemblée. La figure \ref{fig:performances}
-rassemble ces facteurs ; les mesures brutes et le protocole complet
+rassemble ces facteurs. Les mesures brutes et le protocole complet
 sont dans la documentation comparative, reproductibles par les bancs d'essai
 fournis avec le projet.
 
-![Rapport des temps MEDCoupling / mefikit par opération, sur géométries identiques et résultats recoupés. Au-dessus de 1, mefikit est plus rapide ; l'écart est maximal sur les transferts conservatifs, notamment polyédriques.](figs/performances_ratio.png){#fig:performances}
+![Rapport des temps MEDCoupling / mefikit par opération, sur géométries identiques et résultats recoupés. Au-dessus de 1, mefikit est plus rapide. L'écart est maximal sur les transferts conservatifs, notamment polyédriques.](figs/performances_ratio.png){#fig:performances}
 
 Ces chiffres proviennent d'une machine et d'une version données. Les bancs
 d'essai doivent être rejoués sur le matériel cible
@@ -607,7 +607,7 @@ propres aux formats fondés sur HDF5 sont documentées plutôt que subies :
 champs scalaires seulement en CGNS, dimension topologique unique pour les
 champs VTKHDF, géométrie seule pour le VTK historique. Un fichier MED peut en
 outre contenir plusieurs maillages nommés, chacun avec ses champs et ses pas
-de temps ; ils se lisent et s'écrivent partiellement, par sélection de
+de temps. Ils se lisent et s'écrivent partiellement, par sélection de
 maillages, de champs et de pas, sans charger l'intégralité du conteneur ni
 réécrire le reste du fichier :
 
@@ -636,7 +636,7 @@ L'interopérabilité en mémoire avec PyVista est directe, et c'est elle qui ser
 `mesh.to_pyvista()` convertit chaque bloc, y compris les polyèdres, les
 polygones, les polygones quadratiques et les éléments quadratiques, en un
 `UnstructuredGrid` VTK. Par défaut, seuls les blocs de la dimension maximale
-sont repris ; `dim="all"` garde toutes les dimensions mélangées (sommets,
+sont repris. `dim="all"` garde toutes les dimensions mélangées (sommets,
 arêtes, faces, volumes), et `with_fields` choisit les champs repris. Les
 champs de cellules deviennent des `cell_data`, les champs de nœuds des
 `point_data` dispersés sur toutes les coordonnées. Le maillage se visualise
@@ -648,8 +648,8 @@ nécessaire entre le calcul mefikit et l'affichage.
 
 meshio couvre l'autre versant : les formats que mefikit ne lit pas
 nativement. `mesh.to_meshio()` convertit les blocs en un objet `meshio.Mesh`
-(les `PGON` en cellules `polygon`, les champs de nœuds en `point_data`) ;
-l'utilisateur écrit ensuite dans n'importe quel format porté par meshio, par
+(les `PGON` en cellules `polygon`, les champs de nœuds en `point_data`).
+L'utilisateur écrit ensuite dans n'importe quel format porté par meshio, par
 exemple Gmsh ou XDMF, avec
 `meshio.write("maillage.msh", mesh.to_meshio(), file_format="gmsh")` (l'extension
 `.msh` étant ambiguë avec ANSYS, le format explicite est nécessaire). Deux
@@ -711,7 +711,7 @@ exemple, plutôt que des indices par type d'élément. L'interface C++, génér�
 avec `cxx`,
 expose construction, validation, lecture-écriture MED, connectivités, champs,
 groupes, séries temporelles et l'opérateur de transfert aux applications
-compilées, sans qu'elles aient à embarquer un interpréteur ; elle est
+compilées, sans qu'elles aient à embarquer un interpréteur. Elle est
 empaquetée pour les environnements de calcul intensif par Spack, avec ses
 propres tests de construction et de consommation. Les applications natives
 peuvent aussi utiliser directement la bibliothèque Rust. Cette répartition
