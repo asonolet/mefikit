@@ -197,6 +197,10 @@ def transfert_surface():
     fine.fields["Measure"] = tr("Measure")
     pl = pv.Plotter(window_size=(1200, 950))
     pl.add_mesh(fine.to_pyvista(), scalars="Measure", smooth_shading=True)
+    # Source (coarse) mesh superimposed in black wireframe: before/after in one view.
+    pl.add_mesh(
+        coarse.to_pyvista(), style="wireframe", color="black", line_width=3, opacity=1.0
+    )
     save(pl, "transfert_surface.png")
 
 
@@ -225,11 +229,13 @@ def gradient():
     vecs = np.c_[gvals[::step, 0], gvals[::step, 1], np.zeros(pts.shape[0])]
     cloud = pv.PolyData(pts)
     cloud["grad"] = vecs
-    arrows = cloud.glyph(orient="grad", scale="grad", factor=0.03, geom=pv.Arrow())
+    cloud["mag"] = np.linalg.norm(vecs, axis=1)
+    arrows = cloud.glyph(orient="grad", scale="grad", factor=0.035, geom=pv.Arrow())
 
     pl = pv.Plotter(window_size=(1200, 950))
     pl.add_mesh(src.to_pyvista(), scalars="f", show_edges=False)
-    pl.add_mesh(arrows, color="#8a1f1f")
+    # Arrows colored by magnitude (inferno): readable on the whole viridis range.
+    pl.add_mesh(arrows, scalars="mag", cmap="inferno", show_scalar_bar=False)
     save(pl, "gradient.png")
 
 

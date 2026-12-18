@@ -29,7 +29,7 @@ mesurables. Troisièmement, Rust
 apporte, au-delà de la vitesse d'exécution,
 une discipline de compilation et un écosystème de diffusion (Cargo, Maturin)
 qui réduisent durablement le coût de maintenance du projet, y compris lorsque
-le développement est assisté par des modèles de langage. Chacun de ces points
+le projet est développé par IA avec des modèles de langage. Chacun de ces points
 est étayé, dans la suite, par des exemples et par des mesures effectuées sur
 des géométries identiques des deux côtés.
 
@@ -67,8 +67,9 @@ application à l'autre.
 
 ## MEDCoupling, référence établie, et les limites qui motivent mefikit
 
-MEDCoupling est la bibliothèque de référence de l'écosystème SALOME et du
-format MED. Mature, très largement diffusée et éprouvée dans des contextes
+MEDCoupling est la bibliothèque de référence de l'écosystème SALOME. Le format
+`.med` ne vient pas d'elle : il est défini par MEDfichier, une bibliothèque
+en C. Mature, très largement diffusée et éprouvée dans des contextes
 industriels, elle couvre la lecture et l'écriture de maillages et de champs,
 les opérations topologiques et géométriques usuelles, et le transfert
 conservatif de champs entre maillages. Sa présence historique dans les chaînes
@@ -84,14 +85,20 @@ Trois limites ont motivé le projet. La première est la performance sur les
 maillages réels, en particulier les maillages polyédriques issus de générateurs
 modernes ou de discrétisations en volumes finis : la préparation d'un transfert
 conservatif entre deux tels maillages y est nettement plus lente que les autres
-opérations, alors même qu'elle conditionne les couplages répétés. S'y ajoute
-un avantage structurel de Rust sur ce point : l'absence de compétition de
-données entre fils d'exécution est garantie à la compilation, ce qui rend la
-parallélisation des parcours lourds sûre par construction. La deuxième est
-l'ergonomie des opérations courantes depuis Python : construire un champ de
-mesure, sélectionner des cellules selon un seuil et calculer une moyenne
-régionale y exigent un enchaînement d'objets explicites, là où une écriture
-symbolique compacte suffit. La troisième est la facilité d'évolution et de
+opérations, alors même qu'elle conditionne les couplages répétés. Rust a ici
+un avantage structurel : l'absence de compétition de données entre threads est
+garantie à la compilation, ce qui rend la parallélisation des parcours lourds
+sûre par construction. La deuxième limite est l'ergonomie. MEDCoupling a
+accumulé ses fonctionnalités au fil de l'eau, souvent pour un besoin
+particulier : la couverture n'est pas uniforme selon les concepts et les cas,
+et quelques algorithmes ne donnent pas des résultats satisfaisants partout.
+Son API C++ interne est très large, seulement documentée par la Doxygen, mal
+adaptée aux utilisateurs Python : pas de recherche floue, découvrabilité
+faible, code verbeux. Mefikit part de la philosophie inverse : l'utilisateur
+manipule des expressions composables, pas des tableaux d'indices, et la
+bibliothèque interprète ces expressions en code natif, en parallélisant les
+filtres sélectifs quand c'est utile. Les tableaux d'indices restent accessibles
+quand on en a besoin, mais ce n'est pas le mode par défaut. La troisième est la facilité d'évolution et de
 diffusion : les progrès substantiels accomplis dans les dernières années en
 génie logiciel : les registres de paquets centralisés, l'intégration continue
 générée, l'analyse statique systématique et les constructions reproductibles
@@ -101,23 +108,13 @@ procédures de construction propres à chaque plateforme. Ajouter une opération
 nouvelle, la tester et la livrer sur de nombreuses machines doit coûter peu,
 faute de quoi une bibliothèque vieillit avec ses utilisateurs.
 
-L'écart de périmètre entre les deux bibliothèques est réel mais limité, et il
-se réduit nettement avec la version 0.8 actuellement en développement. Il
-porte, à ce jour, sur des pans spécialisés sans équivalent direct dans
-mefikit : les parties les plus avancées de la machinerie de champs, la
-cartographie par splines et certains formats d'échange supplémentaires :
-ENSIGHT. Sur ce socle commun (lecture et écriture MED, topologie,
-géométrie, transferts conservatifs), mefikit couvre les
-opérations requises par les chaînes actuelles, les étend aux polyèdres, aux
-éléments quadratiques, aux coupes et aux maillages mixtes de dimensions
-différentes dans un même transfert, et offre un cadre de développement et de
-diffusion moins coûteux à maintenir. Sur un point, l'outil de
-référence reste devant : il gère très correctement la mémoire des gros
-tableaux, avec très peu de copies, là où mefikit copie encore les données
-lorsqu'elles traversent la frontière vers NumPy ou vers C++, faute de propriété
-partagée de la mémoire entre les deux environnements. Ce coût de frontière est
-aujourd'hui circonscrit aux échanges avec l'extérieur, les traitements internes
-opérant sur des vues des tableaux.
+La version 0.8, désormais publiée, ajoute notamment les champs aux nœuds et
+porte mefikit à un niveau de maturité comparable à celui de MEDCoupling sur le
+socle commun : lecture et écriture MED, topologie, géométrie et transferts
+conservatifs. Sur plusieurs algorithmes, mefikit est même devant, à commencer
+par les transferts entre maillages polyédriques et l'empreinte quadratique.
+Le travail restant porte surtout sur les formats VTK et CGNS, en priorité les
+groupes et les champs aux nœuds.
 
 ## Positionnement et périmètre : toutes les étapes, sans se substituer aux solveurs ni aux générateurs
 
@@ -379,26 +376,30 @@ dans la boîte hôte.
 
 Le transfert de champ d'un maillage source vers un maillage cible se ramène,
 pour chaque cellule cible, à une combinaison pondérée des cellules sources
-contributrices. Ce que les méthodes changent, c'est la manière d'obtenir ces
-poids. `ConstantPiecewise` affecte à chaque cellule cible la valeur de la
-cellule source contenant son centre : copie fidèle d'un champ constant par
-morceaux, adaptée au raffinement et au grossissement, sans conservation. Les
-méthodes sans maillage remplissent les zones non recouvertes et les nuages de
-points sans rapport géométrique avec la source. La pondération par distance
-inverse combine les centres sources les plus proches, tandis que les moindres
-carrés mobiles reconstruisent une tendance locale. Ces deux méthodes ont des
-propriétés différentes : la première est une combinaison convexe qui
-n'extrapole jamais, la seconde lisse et peut dépasser les valeurs sources
-hors du domaine.
-`ConservativeP0`, enfin, pondère chaque contribution par la mesure
-d'intersection des cellules : l'intégrale des grandeurs extensives (masse,
-énergie) est conservée exactement, et les grandeurs intensives sont
-normalisées par la mesure cible, ce qui la rend comparable à une interpolation.
-Les mêmes opérateurs travaillent entre surfaces : la figure \ref{fig:transfert-surface} montre
-un champ de mesure transféré par pondération inverse de la distance d'une
-surface courbe grossière vers sa version raffinée.
+contributrices. Deux familles d'opérateurs existent, qui répondent à des cas
+d'usage différents.
 
-![Transfert d'un champ de mesure entre deux surfaces courbes, de la discrétisation grossière vers la discrétisation fine, par pondération inverse de la distance.](figs/transfert_surface.png){#fig:transfert-surface}
+Les transferts géométriques s'appuient sur les cellules des deux maillages.
+`ConstantPiecewise` affecte à chaque cellule cible la valeur de la cellule
+source contenant son centre : copie fidèle d'un champ constant par morceaux,
+adaptée au raffinement et au grossissement, sans conservation.
+`ConservativeP0` pondère chaque contribution par la mesure d'intersection des
+cellules : l'intégrale des grandeurs extensives (masse, énergie) est conservée
+exactement, et les grandeurs intensives sont normalisées par la mesure cible,
+ce qui la rend comparable à une interpolation.
+
+Les transferts entre nuages de points, dits meshless, n'utilisent que les
+centres des cellules sources. `InverseDistance` combine les `k` centres les
+plus proches avec des poids en `1 / r` à la puissance donnée : combinaison
+convexe, sans extrapolation, adaptée aux nuages sans rapport géométrique avec
+la cible. `MovingLeastSquares` reconstruit une tendance locale par moindres
+carrés mobiles : il lisse le champ, mais peut aussi extrapoler hors du domaine
+source. Les mêmes opérateurs travaillent entre surfaces : la figure
+\ref{fig:transfert-surface} montre un champ de mesure transféré par pondération
+inverse de la distance d'une surface courbe grossière, superposée en noir au
+résultat raffiné.
+
+![Transfert d'un champ de mesure entre deux surfaces courbes, de la discrétisation grossière, superposée en noir, vers la discrétisation fine, par pondération inverse de la distance.](figs/transfert_surface.png){#fig:transfert-surface}
 
 Le schéma est le même pour tous les opérateurs, en deux temps. La préparation
 regroupe la recherche géométrique des voisines, les intersections de cellules
@@ -485,14 +486,14 @@ d'essai doivent être rejoués sur le matériel cible
 avant toute décision chiffrée. La méthode rend néanmoins le chiffre crédible :
 mêmes entrées des deux côtés, résultats recoupés avant toute comparaison de
 temps. Le sens des écarts est corroboré par les choix de structure :
-parcours directs des tableaux, intersections calculées une fois, et absence
-de matérialisations intermédiaires inutiles. Le fil sûr de Rust permet en
-outre de paralléliser certains de ces parcours sans risque de compétition de
-données, au-delà des rapports monothread ci-dessus.
+parcours directs des tableaux et intersections calculées une fois. Rust
+interdit les data races entre threads, ce qui permet de paralléliser certains
+de ces parcours en toute sûreté, au-delà des rapports monothread ci-dessus.
 
 ## Entrées-sorties : formats, conteneurs et séries temporelles
 
-Mefikit lit et écrit MED, VTK et VTU anciens, VTKHDF et CGNS fondés sur HDF5,
+Mefikit lit et écrit les fichiers MED, au format de la bibliothèque C
+MEDfichier, ainsi que VTK et VTU anciens, VTKHDF et CGNS fondés sur HDF5,
 ainsi que JSON et YAML, avec des règles explicites par format : champs et
 groupes sont conservés là où le format les représente. Les restrictions
 propres aux formats fondés sur HDF5 sont documentées plutôt que subies :
@@ -575,8 +576,7 @@ partie précédente. Un maillage mefikit se convertit en une ligne vers
 MEDCoupling avec `to_mc()`, vers PyVista pour la visualisation et les coupes,
 ou vers meshio pour les formats que ni l'un ni l'autre ne couvrent ; les
 coordonnées, connectivités et valeurs de champs circulent sous forme de
-tableaux NumPy, avec copie au passage de la frontière, faute de propriété
-partagée de la mémoire entre Rust et Python. Un code peut produire ses
+tableaux NumPy. Un code peut produire ses
 résultats dans mefikit et les poursuivre dans l'outil de son choix, et
 réciproquement importer des données produites ailleurs. Cette organisation permet une adoption sans point de bascule : un
 programme scientifique utilise l'interface Python, un outil de
@@ -620,15 +620,15 @@ cesse ainsi d'être proportionnel au nombre de plateformes, et la bibliothèque
 peut être livrée là où les utilisateurs se trouvent, du poste de travail au
 calculateur.
 
-## Fiabilité : mémoire, fils d'exécution, comportement indéfini, et développement assisté
+## Fiabilité : mémoire, threads, comportement indéfini, et développement par IA
 
 Le choix de Rust apporte des garanties qui portent directement sur les
 propriétés critiques d'une bibliothèque de calcul. Son système de propriété et
 d'emprunts interdit à la compilation les erreurs de gestion mémoire (accès
 après libération, doubles libérations, dépassements), sans ramasse-miettes
 ni pauses imprévisibles. Le même système garantit l'absence de compétition de
-données entre fils d'exécution : un programme accepté peut partager des
-données entre fils, travailler en parallèle, sans qu'aucune écriture concurrente
+données entre threads : un programme accepté peut partager des données entre
+threads, travailler en parallèle, sans qu'aucune écriture concurrente
 ne corrompe silencieusement un résultat, propriété décisive pour les parcours
 parallèles sur de grands maillages. Le code sûr de Rust ne peut pas
 produire de comportement indéfini : les débordements, les accès invalides et
@@ -655,10 +655,10 @@ tests Python, puis, là où ni les uns ni les autres ne suffisent, le
 recoupement avec les résultats de MEDCoupling sur géométries identiques et
 avec des solutions analytiques, qui établissent la justesse des valeurs
 calculées là où le compilateur ne garantit que la cohérence structurelle.
-L'assistance automatisée a ses limites, précisément identifiées dans la
-pratique : elle excelle à produire des variantes d'algorithmes connus, à
-écrire les tests qui les entourent et à appliquer les raffinements que la
-compilation suggère ; elle reste faible à inventer les invariants
+Le développement par IA a ses limites, précisément identifiées dans la
+pratique. Il excelle à produire des variantes d'algorithmes connus, à écrire
+les tests qui les entourent et à appliquer les raffinements que la compilation
+suggère ; il reste faible à inventer les invariants
 géométriques d'une opération nouvelle, qu'il s'agisse des conditions sous
 lesquelles une intersection est exacte, un recouvrement conforme ou une
 reconstruction stable au bord, et à décider des compromis d'interface. Ces
@@ -691,8 +691,7 @@ explicites.
 
 ## Acquis présents
 
-Plusieurs points souvent présentés comme des perspectives sont en réalité des
-acquis de la version actuelle. Les maillages polyédriques sont représentés et
+Les maillages polyédriques sont représentés et
 traités nativement, et c'est sur eux que l'avance de performance est la plus
 nette. Les intersections quadratiques sont exactes, arcs de cercle compris,
 dans l'empreinte de maillages bidimensionnels. Certains algorithmes lourds
@@ -719,13 +718,13 @@ troisième est l'enrichissement fonctionnel là où le besoin se fera sentir :
 des outils de contrôle de la qualité des maillages (mesures de déformation des
 cellules, critères de validité, diagnostics) et, à plus long terme, la
 génération de maillages tétraédriques, aujourd'hui hors périmètre. La
-quatrième, enfin, est la poursuite de la réduction de l'écart avec
-MEDCoupling au rythme des applications migrées.
+quatrième est la poursuite des formats VTK et CGNS, notamment pour les
+groupes et les champs aux nœuds, au rythme des applications migrées.
 
 Il s'agit de disposer, pour la manipulation des maillages et des champs,
 d'une infrastructure commune, maîtrisée de bout en bout, de l'algorithme à la
 diffusion, que les codes du département peuvent partager et faire évoluer
-sans réimplémenter chacun leurs propres utilitaires. C'est à la condition de
-cette discipline, périmètre par périmètre et équivalence mesurée, que mefikit
-peut remplacer durablement MEDCoupling, avec des performances meilleures,
+sans réimplémenter chacun leurs propres utilitaires. Périmètre par périmètre,
+avec une équivalence mesurée à chaque substitution, mefikit peut remplacer
+durablement MEDCoupling, avec des performances meilleures,
 une gestion logicielle moderne et une interface plus simple à prendre en main.
