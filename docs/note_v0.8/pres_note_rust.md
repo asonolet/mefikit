@@ -10,7 +10,7 @@ aspectratio: 169
 
 ## Rust en quelques repères
 
-![Repères historiques de Rust, 2010-2026](figs/rust_pres_historique.png){width=64%}
+![Repères historiques de Rust, 2010-2026](figs/rust_pres_historique.png){width=54%}
 
 ### Des systèmes au calcul scientifique
 
@@ -19,7 +19,7 @@ aspectratio: 169
 
 ## Trois contraintes des outils de calcul
 
-![Vitesse, correction et durabilité](figs/rust_pres_trois_contraintes.png){width=72%}
+![Vitesse, correction et durabilité](figs/rust_pres_trois_contraintes.png){width=60%}
 
 ### Réponse de Rust
 
@@ -29,7 +29,7 @@ aspectratio: 169
 
 ## Les trois couches d'un outil de calcul
 
-![Cœur numérique, orchestration et diffusion](figs/rust_pres_trois_couches.png){width=66%}
+![Cœur numérique, orchestration et diffusion](figs/rust_pres_trois_couches.png){width=46%}
 
 ### Cohérence des trois couches
 
@@ -39,7 +39,7 @@ aspectratio: 169
 
 ## Des défauts C/C++ à la réponse Rust
 
-![Trois défauts récurrents et les réponses de Rust](figs/rust_pres_defauts_rust.png){width=62%}
+![Trois défauts récurrents et les réponses de Rust](figs/rust_pres_defauts_rust.png){width=44%}
 
 ### Forces historiques à préserver
 
@@ -57,18 +57,18 @@ aspectratio: 169
 
 ### Enseignements
 
-- Analyse statique : code plus fidèle ; modèles de langage : Rust plus naturel mais moins fiable
+- Analyse statique plus fidèle ; langage plus naturel mais moins fiable
 - Pipelines hybrides : aucun test échoué chez les six équipes à la fois
-- Difficultés : équivalence au-delà des tests, comportement indéfini du C, grandes bases
+- Difficultés : équivalence hors tests, comportement indéfini, grandes bases
 - TRACTOR impose des modèles interchangeables
 
 ## Pourquoi maintenant
 
-![Écosystème, coût à l'échelle, preuve industrielle et formation](figs/rust_pres_convergences.png){width=64%}
+![Écosystème, coût à l'échelle, preuve industrielle et formation](figs/rust_pres_convergences.png){width=56%}
 
 ### En France et à l'international
 
-- France : programmes nationaux (NumPEx), formations (IN2P3), CEA engagé dans la HPSF et Kokkos
+- France : NumPEx, formations IN2P3, CEA engagé dans HPSF et Kokkos
 - À l'international : documentation NERSC pour ses utilisateurs HPC depuis 2025
 
 ## Positionnement : cœur Rust et interfaces
@@ -88,22 +88,22 @@ aspectratio: 169
 
 ## Sûreté mémoire par le compilateur
 
-![Code sûr vérifié à la compilation et unsafe borné](figs/rust_pres_surete.png){width=68%}
+![Code sûr vérifié à la compilation et unsafe borné](figs/rust_pres_surete.png){width=55%}
 
 ### En pratique
 
 - `unsafe` : frontières C et allocations spécialisées, surface localisée et auditable
-- Android : part des vulnérabilités mémoire sous la majorité dans le code neuf en Rust ; densités inférieures à C/C++
+- Android : majorité des vulnérabilités mémoire dans le code neuf ; densité < C/C++
 
 ## Performance : les mesures convergent
 
-![Écarts mesurés sur les benchmarks NAS et Open MPI](figs/rust_pres_perf.png){width=60%}
+![Écarts mesurés sur les benchmarks NAS et Open MPI](figs/rust_pres_perf.png){width=49%}
 
 ### Lecture
 
 - Séquentiel : Rust au niveau de Fortran et C++ sur les noyaux NAS mesurés
-- Module de mémoire partagée d'Open MPI réécrit en Rust : +7 % en latence, +12 % en bande passante
-- Écarts d'implémentation, pas de langage ; même nature que les écarts entre compilateurs C++
+- Module mémoire partagée d'Open MPI en Rust : +7 % latence, +12 % bande passante
+- Écarts d'implémentation, pas de langage ; comme entre compilateurs C++
 
 ## Limites mesurées et explicables
 
@@ -140,12 +140,12 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 
 ## Scaling Rayon mesuré
 
-![Scaling Rayon mesuré (i5-8365U, 4 cœurs)](figs/rust_rayon_scaling.png){width=45%}
+![Scaling Rayon mesuré (i5-8365U, 4 cœurs)](figs/rust_pres_rayon_scaling.png){width=45%}
 
 ### Résultats
 
 - GEMM dense $1024^3$ en i-k-j : facteur 4,4 à 4 threads (borné par les opérations)
-- Réaction-diffusion 1024 x 1024, 100 pas : facteur 2,0 à 4 threads (borné par la bande passante)
+- Réaction-diffusion 1024 x 1024 : facteur 2,0 à 4 threads (bande passante)
 - Médiane de trois exécutions, compilation release, 1 à 4 threads
 
 ## Vectorisation et SIMD
@@ -165,12 +165,12 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 
 ## Algèbre linéaire : deux voies
 
-![Pur Rust et bindings BLAS/LAPACK](figs/rust_pres_linalg.png){width=70%}
+![Pur Rust et bindings BLAS/LAPACK](figs/rust_pres_linalg.png){width=65%}
 
 ### Aujourd'hui
 
-- Bibliothèques natives en Rust pour le dense et le creux local ; bindings BLAS/LAPACK pour les performances de la machine
-- Limite : algèbre creuse distribuée en maturation ; les solveurs établis (PETSc) restent la référence
+- Rust natif pour dense et creux local ; bindings BLAS/LAPACK pour la performance
+- Limite : creux distribué en maturation ; PETSc reste la référence
 
 ## Interopérabilité : C, C++, Fortran et Python
 
@@ -184,26 +184,23 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 
 ## rsmpi : MPI depuis Rust
 
-![rsmpi et les implémentations MPI](figs/rust_pres_rsmpi.png){width=52%}
+![rsmpi et les implémentations MPI](figs/rust_pres_rsmpi.png){width=45%}
 
 ### Ce que la bibliothèque expose
 
 - MPI 3.1 : point à point et collectives, bloquants et non bloquants
-- types dérivés par `#[derive(Equivalence)]` ; bindings pour OpenMPI, MPICH et MS-MPI
-- limites : RMA et E/S parallèles MPI pas encore exposées ; Rust expose l'API C existante
+- types dérivés par macro ; bindings OpenMPI, MPICH et MS-MPI
+- limites : RMA et E/S parallèles absents ; Rust expose l'API C existante
 - utilisée par Bempp-rs/kifmm (BEM, FMM) et petsc-rs (solveurs PETSc)
 
 ## rsmpi : une réduction collective
 
 ```rust
-use mpi::collective::SystemOperation;
-use mpi::traits::*;
+use mpi::{collective::SystemOperation, traits::*};
 let universe = mpi::initialize().unwrap();
 let world = universe.world();
 let (rank, size) = (world.rank(), world.size());
-
-let local = 1.0 / (rank + 1) as f64;
-let mut total = 0.0;
+let local = 1.0 / (rank + 1) as f64; let mut total = 0.0;
 world.all_reduce_into(&local, &mut total, SystemOperation::sum());
 println!("rang {rank}/{size} : total = {total}");
 ```
@@ -216,7 +213,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Exemple 1 — RustBCA : collisions ion–matière
 
-![Collisions binaires ion–matière et chaîne d'intégration](figs/rust_pres_rustbca.png){width=48%}
+![Collisions binaires ion–matière et chaîne d'intégration](figs/rust_pres_rustbca.png){width=44%}
 
 ### Ce que calcule le code
 
@@ -234,17 +231,17 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Génie logiciel : Cargo comme outil unique
 
-![Chaîne Cargo et diffusion](figs/rust_pres_cargo.png){width=64%}
+![Chaîne Cargo et diffusion](figs/rust_pres_cargo.png){width=47%}
 
 ### Reproductibilité et diffusion
 
-- Même source, mêmes versions, même découpage donnent le même résultat (pas forcément au bit près)
+- Même source, versions et découpage : même résultat (pas forcément au bit près)
 - `rust-toolchain.toml` fige la chaîne ; `cargo test` statue partout
 - Écosystème au-delà du HPC : Polars, GeoRust
 
 ## Portabilité : de la station au calculateur
 
-![Même code source sur station et calculateur](figs/rust_pres_portabilite.png){width=67%}
+![Même code source sur station et calculateur](figs/rust_pres_portabilite.png){width=61%}
 
 ### Continuité
 
@@ -259,12 +256,12 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## CubeCL : un kernel Rust portable
 
-![Pipeline CubeCL : de #[cube] aux backends](figs/rust_pres_cubeccl.png){width=56%}
+![Pipeline CubeCL : de #[cube] aux backends](figs/rust_pres_cubeccl.png){width=54%}
 
 ### Le principe
 
 - fonction Rust annotée `#[cube]` réécrite en une représentation intermédiaire propre
-- spécialisation `comptime`, autotuning au premier lancement ; backend JIT CPU détaillé à RustConf 2026
+- comptime et autotuning ; backend JIT CPU détaillé à RustConf 2026
 - abaissement vers CUDA, ROCm/HIP, Metal, SPIR-V/Vulkan, WGSL ou CPU
 
 ## Exemple 2 — bph-gpu : hydrodynamique particulaire
@@ -315,7 +312,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Le compilateur comme oracle local
 
-![Boucle de développement assisté en Rust](figs/rust_schema_boucle_ia.png){width=54%}
+![Boucle de développement assisté en Rust](figs/rust_schema_boucle_ia.png){width=43%}
 
 ### Boucle
 
@@ -346,10 +343,10 @@ println!("rang {rank}/{size} : total = {total}");
 - Stabilisation de `std::offload` et `std::autodiff`
 - Convergence des projets GPU Rust (`rust-gpu`, `rust-cuda`, `cuda-oxide`)
 - Hors apprentissage : démonstrateurs physiques encore isolés (`bph-gpu`)
-- Intégration dans les codes existants : coutures Python/C++/BLAS/MPI ou réécriture testée
+- Intégration : coutures Python/C++/BLAS/MPI ou réécriture testée
 
 ### Conditions de durabilité
 
 - Périmètre par périmètre, équivalence mesurée
-- Conception humaine des invariants, propositions statuées, recoupement numérique systématique
+- Conception humaine des invariants, propositions statuées, recoupement numérique
 - Rust peut alors servir durablement les outils de calcul scientifique

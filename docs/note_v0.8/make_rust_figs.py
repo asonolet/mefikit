@@ -99,13 +99,13 @@ def bi_arrow(ax, xy1, xy2, color=NAVY, lw=1.6):
 # --------------------------------------------------------------------------
 # 1) Rayon scaling measured on this workstation (see module docstring)
 # --------------------------------------------------------------------------
-def rayon_scaling():
+def rayon_scaling(height=4.8, filename="rust_rayon_scaling.png"):
     threads = np.array([1, 2, 3, 4])
     gemm_t = np.array([0.6875, 0.3694, 0.2147, 0.1551])  # median of 3 runs
     gs_t = np.array([1.0931, 0.5936, 0.5716, 0.5559])
     gemm_sp = gemm_t[0] / gemm_t
     gs_sp = gs_t[0] / gs_t
-    fig, ax = plt.subplots(figsize=(8.5, 4.8), dpi=200)
+    fig, ax = plt.subplots(figsize=(8.5, height), dpi=200)
     ax.plot(threads, threads, ls="--", color=GREY, lw=1.4, label="scaling idéal")
     ax.plot(threads, gemm_sp, "o-", color=STEEL, lw=2.2, ms=7, label="GEMM dense 1024³")
     ax.plot(
@@ -148,9 +148,9 @@ def rayon_scaling():
     ax.set_axisbelow(True)
     ax.tick_params(labelsize=11)
     fig.tight_layout()
-    fig.savefig(OUT / "rust_rayon_scaling.png", bbox_inches="tight", facecolor="white")
+    fig.savefig(OUT / filename, bbox_inches="tight", facecolor="white")
     plt.close(fig)
-    print("wrote", OUT / "rust_rayon_scaling.png")
+    print("wrote", OUT / filename)
 
 
 # --------------------------------------------------------------------------
@@ -617,6 +617,7 @@ def schema_migration():
 
 if __name__ == "__main__":
     rayon_scaling()
+    rayon_scaling(height=3.6, filename="rust_pres_rayon_scaling.png")
     timeline()
     schema_interop()
     schema_migration()

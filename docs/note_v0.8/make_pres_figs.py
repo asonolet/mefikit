@@ -407,7 +407,7 @@ def surete():
 
 def perf():
     fig, axes = plt.subplots(
-        1, 2, figsize=(11, 4.1), dpi=200, gridspec_kw={"width_ratios": [1.15, 1]}
+        1, 2, figsize=(10.8, 3.5), dpi=200, gridspec_kw={"width_ratios": [1.15, 1]}
     )
 
     ax = axes[0]
@@ -1013,9 +1013,9 @@ def rsmpi():
 
 
 def tractor():
-    fig, ax = blank((11, 4.05))
+    fig, ax = blank((11, 3.1))
     ax.set_xlim(0, 11)
-    ax.set_ylim(0, 4.05)
+    ax.set_ylim(0, 3.1)
     cards = [
         (0.3, "98,7 %", "des tests réussis\n(meilleure équipe)", NAVY),
         (3.05, "17,8 %", "d'échecs en moyenne\nsur la batterie", STEEL),
@@ -1023,10 +1023,10 @@ def tractor():
         (8.55, "+4 %", "de temps médian\n(plus rapide)", ACCENT),
     ]
     for x, big, label, color in cards:
-        box(ax, x, 1.05, 2.45, 2.05, PALE, color, "", fs=11)
+        box(ax, x, 0.90, 2.45, 1.88, PALE, color, "", fs=11)
         ax.text(
             x + 1.225,
-            2.42,
+            2.30,
             big,
             ha="center",
             va="center",
@@ -1036,7 +1036,7 @@ def tractor():
         )
         ax.text(
             x + 1.225,
-            1.55,
+            1.48,
             label,
             ha="center",
             va="center",
@@ -1046,7 +1046,7 @@ def tractor():
         )
     ax.text(
         5.5,
-        0.52,
+        0.38,
         "TRACTOR : 6 équipes, environ 150 programmes, évaluation MIT Lincoln Laboratory",
         ha="center",
         fontsize=12,
