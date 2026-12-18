@@ -201,6 +201,16 @@ un langage compilé sûr et concurrent, là où Julia vise le prototypage
 performant ; le choix dépend du projet, et les projets d'infrastructure
 de longue vie relèvent du premier cas [8].
 
+| Aspect | Fortran | C | C++ | Rust |
+|---|---|---|---|---|
+| Performance des boucles | référence | référence | référence | au niveau mesuré (partie suivante) |
+| Débogage et profilage | gdb, Valgrind | gdb, Valgrind, perf | gdb, Valgrind, perf, sanitizers | gdb, Valgrind, perf ; sanitizers en nightly |
+| Sûreté mémoire | partielle (bornes optionnelles) | non garantie | non garantie | garantie dans le code sûr, à la compilation |
+| Compétition de données | non vérifiée | non vérifiée | non vérifiée | rejetée à la compilation (`Send`/`Sync`) |
+| Construction et dépendances | par projet | par projet | par projet (CMake et autres) | un outil unique : Cargo |
+| Diffusion Python / HPC | bindings ad hoc | bindings ad hoc | bindings ad hoc | PyO3/Maturin (wheels), Spack, crates.io |
+| Parallèle mémoire partagée | OpenMP | OpenMP, pthreads | OpenMP, threads | bibliothèque standard, Rayon |
+
 # Avantages de Rust pour le calcul scientifique
 
 ## Sûreté mémoire et concurrence
@@ -246,10 +256,7 @@ performant que C et Fortran [1]. Sa version portée en Rust, NPB-Rust,
 donne en séquentiel un temps global 1,23 pour cent plus lent que Fortran et
 5,59 pour cent plus rapide que C++ [2]. Les écarts varient selon les
 noyaux ; le type complexe natif de Fortran explique notamment l'écart sur le
-noyau de transformées de Fourier complexes. La figure \ref{fig:rust-npb}
-détaille ces écarts par noyau, avec leur nom courant.
-
-![NPB-Rust, version séquentielle : écart de temps d'exécution par noyau, avec le nom courant et le sigle, Rust face à Fortran et face à C++ (négatif = Rust plus rapide). D'après Martins et al. [2].](figs/rust_npb.png){#fig:rust-npb}
+noyau de transformées de Fourier complexes.
 
 Les autres études convergent. L'étude N-corps de Costanzo et al. conclut
 que Rust maintient une performance acceptable tout en réduisant l'effort
