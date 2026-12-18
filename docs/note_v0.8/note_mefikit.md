@@ -809,11 +809,11 @@ que les tests ne peuvent qu'échantillonner.
 Le développement par IA, avec des modèles de langage, occupe une part
 croissante du projet, et il marche bien. Le compilateur Rust y joue un rôle
 central : il répond en quelques secondes, de façon déterministe, et désigne la
-ligne, le type ou l'emprunt en cause. Les erreurs les plus fréquentes des
-propositions générées (variable non définie, confusion entre indice et valeur,
-écriture concurrente sur une donnée partagée) sont aussi celles que le système
-de types et le contrôle d'emprunts rejettent dès la compilation. Le message
-d'erreur est assez précis pour que le modèle corrige sa proposition à
+ligne, le type ou l'emprunt en cause. Les erreurs les plus fréquentes du code
+généré par les modèles de langage (variable non définie, confusion entre indice
+et valeur, écriture concurrente sur une donnée partagée) sont aussi celles que
+le système de types et le contrôle d'emprunts rejettent dès la compilation. Le
+message d'erreur est assez précis pour que le modèle corrige son code à
 l'itération suivante.
 
 La boucle de travail est donc courte : compiler, passer l'analyse statique (les
@@ -831,10 +831,11 @@ inventer les invariants géométriques d'une opération nouvelle (conditions
 d'exactitude d'une intersection, critères de conformité d'un recouvrement,
 stabilité d'une reconstruction au bord) ni arbitrer les compromis d'interface :
 ces décisions restent humaines. Une fois la conception fixée, le coût de mise
-en œuvre vérifiée d'un algorithme déjà spécifié diminue sensiblement. Rust y contribue par sa rigueur : propriété des données, cas
-d'erreur et durée de vie des références doivent être explicites, alors qu'une
-proposition automatique les laisse souvent implicites. Le compilateur le
-signale immédiatement.
+en œuvre vérifiée d'un algorithme déjà spécifié diminue sensiblement. Rust y
+contribue par sa rigueur : propriété des données, cas d'erreur et durée de vie
+des références doivent être explicites, alors que le code généré par les
+modèles de langage les laisse souvent implicites. Le compilateur le signale
+immédiatement.
 
 # Conclusion et perspectives
 
