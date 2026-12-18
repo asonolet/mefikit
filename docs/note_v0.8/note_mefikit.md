@@ -83,12 +83,11 @@ disciplines du département. Elles diffèrent par l'opération dominante :
 modifier en amont, transporter pendant le calcul, interroger en aval. Une
 bibliothèque transversale doit donc
 traiter ensemble la topologie, la géométrie et les valeurs, et non seulement
-convertir des fichiers d'un format à un autre. L'enjeu est aussi organisationnel :
-lorsque chaque code réimplémente ses utilitaires de maillage, les efforts se
-dispersent, les comportements divergent aux interfaces et les corrections
-géométriques se répètent ; une bibliothèque commune, testée une fois, déplace
-ces efforts vers un lieu unique et rend les comportements comparables d'une
-application à l'autre.
+convertir des fichiers d'un format à un autre. Chaque code qui réimplémente
+ses utilitaires de maillage disperse les efforts, fait diverger les
+comportements aux interfaces et répète les mêmes corrections géométriques
+d'application en application. Une bibliothèque commune, testée une fois,
+supprime ces redites.
 
 ## MEDCoupling, référence établie, et les limites qui motivent mefikit
 
@@ -194,8 +193,8 @@ champs associent un tableau de valeurs, scalaire, vectoriel ou tensoriel,
 les volumes couvre chaque volume, un champ de nœuds couvre chaque nœud
 utilisé par la connectivité. Les groupes sont des sous-ensembles nommés
 d'entités, librement superposables, destinés aux conditions aux limites, aux
-matériaux ou aux régions d'analyse. Cette discipline a une conséquence
-pratique : un maillage mixte ne porte pas un champ unique et hétérogène, mais
+matériaux ou aux régions d'analyse. Un maillage mixte ne porte donc pas un
+champ unique et hétérogène, mais
 une famille cohérente de champs par dimension, que les algorithmes parcourent
 bloc par bloc, sans conversion préalable.
 
@@ -282,9 +281,8 @@ du bord d'origine, et la surface exacte est conservée.
 Les booléens, en revanche, restent réservés au
 premier ordre : leur classification intérieur-extérieur suppose des arêtes
 droites, et un élément quadratique passé à un booléen est refusé explicitement
-plutôt que traité approximativement. La frontière entre ce qui est traité
-exactement et ce qui est refusé est délibérée, et elle s'applique aussi à la
-superposition de surfaces en trois dimensions, qui imprime deux surfaces
+plutôt que traité approximativement. La superposition de surfaces en trois
+dimensions suit la même règle : elle imprime deux surfaces
 coïncidentes l'une dans l'autre pour les rendre mutuellement conformes sur
 leur recouvrement. Deux limites connues de l'empreinte : une courbe fermée
 strictement intérieure à une cellule est ignorée, car le modèle ne contient
@@ -364,11 +362,10 @@ interprété par la bibliothèque ; elles expriment les opérations
 arithmétiques usuelles, les fonctions élémentaires, le produit scalaire et
 matriciel, et la composition libre.
 
-Cette séparation entre description et évaluation a deux conséquences. D'une
-part, une même expression peut être préparée une fois puis évaluée sur
+Une même expression peut être préparée une fois puis évaluée sur
 plusieurs maillages, réutilisée dans une sélection, un transfert ou un
 gradient : la formule se déplace entre ces contextes sans être retraduite en
-manipulations de tableaux. D'autre part, l'évaluation étant confiée au code
+manipulations de tableaux. L'évaluation étant confiée au code
 compilé qui interprète l'arbre sur le maillage entier, plusieurs optimisations
 deviennent possibles : certains filtres de sélection sont évalués en
 parallèle, les plus discriminants peuvent l'être en premier, et une expression
@@ -524,12 +521,12 @@ tgt.fields["T"] = op("T")  # application, répétable
 tgt.fields["rhoCp"] = op(3.0 * mf.X + mf.Y.square())  # toute expression source
 ```
 
-Cette séparation a des conséquences directes sur les coûts. Dans un couplage
+Dans un couplage
 où les maillages de deux codes ne bougent pas, la géométrie d'intersection
 est acquittée une fois pour toutes, et chaque échange se réduit à l'application
 d'une matrice constante. Lorsque les maillages bougent de façon arbitraire,
 comme en mécanique des fluides à maillage mobile, le coût de préparation reste
-le coût dominant et doit être assumé ; la bibliothèque ne le dissimule pas.
+le coût dominant et doit être assumé.
 Les cellules cibles non recouvertes reçoivent une valeur par défaut explicite,
 zéro, ou `NaN` si l'on veut rendre les trous visibles. Le transfert conservatif
 descend aussi du volume vers la surface, la ligne et le point dans le même
@@ -667,20 +664,14 @@ fields)` importe le maillage, ses groupes et ses champs de cellules ou de
 nœuds. Ces conversions sont installées quand meshio, medcoupling et pyvista
 sont présents, au travers de l'extra `mefikit[io]`.
 
-Cette prise en charge bornée et explicite des formats est cohérente avec le
-positionnement de la première partie : mefikit manipule les maillages et les
-champs dans les formats des chaînes existantes, sans imposer le sien.
-
 # Génie logiciel : Rust, interfaces, diffusion et fiabilité
 
 ## Libre, architecture en couches et règles vérifiées automatiquement
 
 Mefikit est un logiciel libre, publié sous licence MIT ou Apache 2.0 au choix
 de l'utilisateur, développé publiquement sur GitHub, comme MEDCoupling dans
-l'écosystème SALOME. Une bibliothèque d'infrastructure, destinée à être
-partagée par de nombreux codes pendant de longues années, doit pouvoir être
-auditée, reprise et redistribuée sans
-dépendance à un éditeur unique. La licence permissive adoptée autorise
+l'écosystème SALOME. Une infrastructure partagée par de nombreux codes doit
+rester auditable et redistribuable sans dépendance à un éditeur unique. La licence permissive adoptée autorise
 l'usage industriel comme la redistribution, et le développement ouvert rend
 le code, les tests et l'historique des décisions inspectables par tous les
 utilisateurs. La bibliothèque est maintenue avec des versions numérotées, un
@@ -791,11 +782,8 @@ proposition de code aux bancs d'essai publiés.
 
 ![Chaîne de validation d'une proposition de code : compilateur et clippy pour la cohérence, tests pour le fonctionnement, recoupement numérique pour la justesse des valeurs, bancs d'essai pour les performances.](figs/schema_validation.png){#fig:validation}
 
-Côté langage, les garanties suivantes tiennent à la compilation.
-
-Le choix de Rust apporte des garanties qui portent directement sur les
-propriétés critiques d'une bibliothèque de calcul. Son système de propriété et
-d'emprunts interdit à la compilation les erreurs de gestion mémoire (accès
+En Rust, le système de propriété et d'emprunts interdit à la compilation les
+erreurs de gestion mémoire (accès
 après libération, doubles libérations, dépassements), sans ramasse-miettes
 ni pauses imprévisibles. Le même système garantit l'absence de compétition de
 données entre threads : un programme accepté peut partager des données entre
@@ -812,8 +800,7 @@ ne remplacent pas les tests numériques, qui restent indispensables, mais elles
 ## Développement par IA
 
 Le projet a été développé, pour une part croissante, par IA avec des modèles
-de langage. Ce constat illustre un second bénéfice de l'environnement Rust :
-le compilateur statue de façon déterministe et rapide. Chaque
+de langage. Le compilateur Rust statue de façon déterministe et rapide : chaque
 proposition de code y est statuée en quelques secondes, l'erreur y est
 localisée dans le type ou l'emprunt fautif, et l'analyse statique signale les
 motifs suspects avant l'exécution. Les erreurs les plus fréquentes des
@@ -827,8 +814,8 @@ tests Python, puis, là où ni les uns ni les autres ne suffisent, le
 recoupement avec les résultats de MEDCoupling sur géométries identiques et
 avec des solutions analytiques, qui établissent la justesse des valeurs
 calculées là où le compilateur ne garantit que la cohérence structurelle.
-Le développement par IA a ses limites, précisément identifiées dans la
-pratique. Il excelle à produire des variantes d'algorithmes connus, à écrire
+Le développement par IA a ses limites. Il excelle à produire des variantes
+d'algorithmes connus, à écrire
 les tests qui les entourent et à appliquer les raffinements que la compilation
 suggère ; il reste faible à inventer les invariants
 géométriques d'une opération nouvelle, qu'il s'agisse des conditions sous
