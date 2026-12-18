@@ -25,8 +25,7 @@ propres à chaque application. Deuxièmement, les choix structurants de mefikit
 tiennent à la représentation par blocs, aux expressions symboliques et aux
 sélections composables, ainsi qu'aux opérateurs de transfert préparés une
 fois puis appliqués à volonté. Ils répondent à des besoins récurrents et
-mesurables. Troisièmement, Rust
-apporte, au-delà de la vitesse d'exécution,
+mesurables. Troisièmement, Rust apporte, au-delà de la vitesse d'exécution,
 une discipline de compilation et un écosystème de diffusion (Cargo, Maturin)
 qui réduisent durablement le coût de maintenance du projet, y compris lorsque
 le projet est développé par IA avec des modèles de langage. Chacun de ces points
@@ -88,7 +87,9 @@ conservatif entre deux tels maillages y est nettement plus lente que les autres
 opérations, alors même qu'elle conditionne les couplages répétés. Rust a ici
 un avantage structurel : l'absence de compétition de données entre threads est
 garantie à la compilation, ce qui rend la parallélisation des parcours lourds
-sûre par construction. La deuxième limite est l'ergonomie. MEDCoupling a
+sûre par construction.
+
+La deuxième limite est l'ergonomie. MEDCoupling a
 accumulé ses fonctionnalités au fil de l'eau, souvent pour un besoin
 particulier : la couverture n'est pas uniforme selon les concepts et les cas,
 et quelques algorithmes ne donnent pas des résultats satisfaisants partout.
@@ -98,8 +99,10 @@ faible, code verbeux. Mefikit part de la philosophie inverse : l'utilisateur
 manipule des expressions composables, pas des tableaux d'indices, et la
 bibliothèque interprète ces expressions en code natif, en parallélisant les
 filtres sélectifs quand c'est utile. Les tableaux d'indices restent accessibles
-quand on en a besoin, mais ce n'est pas le mode par défaut. La troisième est la facilité d'évolution et de
-diffusion : les progrès substantiels accomplis dans les dernières années en
+quand on en a besoin, mais ce n'est pas le mode par défaut.
+
+La troisième limite est la facilité d'évolution et de diffusion. Les progrès
+substantiels accomplis dans les dernières années en
 génie logiciel : les registres de paquets centralisés, l'intégration continue
 générée, l'analyse statique systématique et les constructions reproductibles
 bénéficient directement à un projet écrit en Rust, alors qu'ils sont plus
@@ -189,15 +192,13 @@ cette hypothèse, et la couverture des champs lus est contrôlée avant traiteme
 La préparation d'un modèle commence par la construction : grilles cartésiennes
 en un appel, extrusions droites ou courbes d'une base bidimensionnelle vers le
 volume, assemblage de blocs explicites à partir de coordonnées et de
-connectivités fournies par un générateur externe. L'extrusion peut suivre uneconnectivités fournies par un générateur externe. L'extrusion décline en trois
+connectivités fournies par un générateur externe. L'extrusion décline en trois
 saveurs : `extrude` empile les copies de la base le long d'un axe existant,
 `extrude_parallel` balaye le long d'une ligne 3D quelconque en gardant des
 couches parallèles, et `extrude_curv` suit une courbe, ce qui convient aux
 tuyaux ou aux pales. Dans tous les cas, chaque bloc monte d'une dimension :
 un `VERTEX` devient un `SEG2`, un `SEG2` un `QUAD4`, un `QUAD4` un `HEX8`.
-L'extrusion peut suivre une
-trajectoire courbe, comme le montre la figure \ref{fig:extrusion}, construite en balayant
-une base bidimensionnelle le long d'un arc.
+La figure \ref{fig:extrusion} montre une extrusion parallèle suivant un arc.
 
 ![Extrusion courbe d'une base bidimensionnelle le long d'une trajectoire circulaire. Le volume obtenu est directement utilisable comme maillage tridimensionnel.](figs/extrusion_courbe.png){#fig:extrusion}
 
@@ -263,7 +264,7 @@ plutôt que traité approximativement. La frontière entre ce qui est traité
 exactement et ce qui est refusé est délibérée, et elle s'applique aussi à la
 superposition de surfaces en trois dimensions, qui imprime deux surfaces
 coïncidentes l'une dans l'autre pour les rendre mutuellement conformes sur
-leur recouvrement. La coupe par un plan ou par une droite complète cetleur recouvrement. Deux limites connues de l'empreinte : une courbe fermée
+leur recouvrement. Deux limites connues de l'empreinte : une courbe fermée
 strictement intérieure à une cellule est ignorée, car le modèle ne contient
 pas d'éléments à trou, et les découpeurs 1D (segments ou polylignes) ne doivent
 pas se croiser entre eux. La coupe par un plan ou par une droite complète cet
@@ -297,20 +298,12 @@ combine recherche géométrique et réécriture de connectivités.
 
 ## Champs, expressions, sélections et groupes : interroger et transformer les données
 
-La gestion des champs repose sur un système d'expressions symboliques. Un
-champ se décrit par une formule combinant des champs nommés, des constantes
-et des primitives géométriques : `X`, `Y`, `Z` pour les composantes du centre
-des nœuds d'une cellule, `M` pour sa mesure, longueur, aire ou volume selon
-sa dimension, `C` pour le centre complet, ou `Normal` pour la normale des
-entités de dimension inférieure plongées dans l'espace. Ces formules forment
-un arbre que la bibliothèque interprète ; elles expriment les opérations
-arithmétiques usuelles, les fonctions élémentaires, le produit scalaire et
-matriciel, et la composition libre. Construire une expression ne calcule rien :
-elle compose l'arbre. L'évaluation est déclenchée par l'affectation à
-`mesh.fields[...]`, qui évalue l'arbre sur le maillage et stocke le champ
-résultant, ou explicitement par `mesh.eval(...)`, qui retourne les tableaux
-sans les stocker. L'exemple suivant prépare d'abord l'expression, puis
-l'affecte :
+La gestion des champs repose sur un système d'expressions symboliques.
+Construire une expression ne calcule rien : elle compose l'arbre. L'évaluation
+est déclenchée par l'affectation à `mesh.fields[...]`, qui évalue l'arbre sur
+le maillage et stocke le champ résultant, ou explicitement par
+`mesh.eval(...)`, qui retourne les tableaux sans les stocker. L'exemple
+suivant prépare d'abord l'expression, puis l'affecte :
 
 ```python
 import numpy as np
@@ -329,6 +322,15 @@ visualisé sur la figure \ref{fig:champ-cube}, varie linéairement le long
 de `x` :
 
 ![Champ de température `T = 1 + 2x` évalué sur une grille cartésienne et stocké dans le maillage.](figs/champ_cube.png){#fig:champ-cube}
+
+Une expression combine des champs nommés, des constantes et des primitives
+géométriques : `X`, `Y`, `Z` pour les composantes du centre des nœuds d'une
+cellule, `M` pour sa mesure, longueur, aire ou volume selon sa dimension,
+`C` pour le centre complet, ou `Normal` pour la normale des entités de
+dimension inférieure plongées dans l'espace. Ces formules forment un arbre
+interprété par la bibliothèque ; elles expriment les opérations
+arithmétiques usuelles, les fonctions élémentaires, le produit scalaire et
+matriciel, et la composition libre.
 
 Cette séparation entre description et évaluation a deux conséquences. D'une
 part, une même expression peut être préparée une fois puis évaluée sur
@@ -498,8 +500,8 @@ comme en mécanique des fluides à maillage mobile, le coût de préparation res
 le coût dominant et doit être assumé ; la bibliothèque ne le dissimule pas.
 Les cellules cibles non recouvertes reçoivent une valeur par défaut explicite,
 zéro, ou `NaN` si l'on veut rendre les trous visibles. Le transfert conservatif
-descend aussi du volume vers la
-surface, la ligne et le point dans le même espace, avec la mesure
+descend aussi du volume vers la surface, la ligne et le point dans le même
+espace, avec la mesure
 d'intersection appropriée à chaque dimension cible. La coupe oblique de la
 figure \ref{fig:coupe} illustre ce dernier usage : le plan de coupe, maillage
 polygonal plongé en trois dimensions, porte le champ température transféré
@@ -649,9 +651,9 @@ auditée, reprise et redistribuée sans
 dépendance à un éditeur unique. La licence permissive adoptée autorise
 l'usage industriel comme la redistribution, et le développement ouvert rend
 le code, les tests et l'historique des décisions inspectables par tous les
-utilisateurs. C'est dans ce cadre que la bibliothèque est maintenue :
-versions numérotées, journal des changements tenu automatiquement à chaque
-version, documentation et exemples publics.
+utilisateurs. La bibliothèque est maintenue avec des versions numérotées, un
+journal des changements tenu automatiquement à chaque version, une
+documentation et des exemples publics.
 
 ## Un cœur Rust, des interfaces fines et une couche Python idiomatique
 
@@ -671,7 +673,7 @@ au cœur et à la diffusion.
 ![Organisation logicielle de mefikit : un cœur Rust unique en bas, utilisé depuis Python, C++ ou Rust au travers des canaux de diffusion PyPI, Spack et crates.io et des interfaces fines propres à chaque langage.](figs/schema_architecture.png){#fig:architecture}
 
 La couche Python est idiomatique, au sens où elle épouse les usages de
-l'écosystème scientifique plutôt que de les transposer depuis C++ : les champs
+l'écosystème scientifique, sans transposer les usages de C++ : les champs
 et les groupes sont des collections nommées accessibles par crochets, les
 expressions de champs se composent avec les opérateurs usuels et s'évaluent
 à l'affectation, les sélections se combinent par les opérateurs ensemblistes,
@@ -688,19 +690,13 @@ peuvent aussi utiliser directement la bibliothèque Rust.
 
 ## Interopérabilité avec l'écosystème scientifique
 
-L'intégration dans un environnement logiciel hétérogène repose sur la
-diversité des formats et des conversions en mémoire, détaillées dans la
-partie précédente. Un maillage mefikit se convertit en une ligne vers
-MEDCoupling avec `to_mc()`, vers PyVista pour la visualisation et les coupes,
-ou vers meshio pour les formats que ni l'un ni l'autre ne couvrent ; les
-coordonnées, connectivités et valeurs de champs circulent sous forme de
-tableaux NumPy. Un code peut produire ses
-résultats dans mefikit et les poursuivre dans l'outil de son choix, et
-réciproquement importer des données produites ailleurs. Cette organisation permet une adoption sans point de bascule : un
-programme scientifique utilise l'interface Python, un outil de
-pré-traitement consomme les mêmes algorithmes depuis C++, un code de simulation
-remplace ses utilitaires internes par le cœur Rust ou par son interface C++,
-en conservant ses propres conversions vers ses structures internes.
+Les conversions avec PyVista, meshio et MEDCoupling sont détaillées en fin de
+partie 2, dans la section entrées-sorties. Elles permettent une adoption sans
+point de bascule : un programme scientifique utilise l'interface Python, un
+outil de pré-traitement consomme les mêmes algorithmes depuis C++, un code de
+simulation remplace ses utilitaires internes par le cœur Rust ou par son
+interface C++, en conservant ses propres conversions vers ses structures
+internes.
 
 ## Diffusion automatisée : crates.io, PyPI, wheels et documentation
 
@@ -747,8 +743,7 @@ après libération, doubles libérations, dépassements), sans ramasse-miettes
 ni pauses imprévisibles. Le même système garantit l'absence de compétition de
 données entre threads : un programme accepté peut partager des données entre
 threads, travailler en parallèle, sans qu'aucune écriture concurrente
-ne corrompe silencieusement un résultat, propriété décisive pour les parcours
-parallèles sur de grands maillages. Le code sûr de Rust ne peut pas
+ne corrompe silencieusement un résultat. Le code sûr de Rust ne peut pas
 produire de comportement indéfini : les débordements, les accès invalides et
 les lectures non initialisées sont rejetés à la compilation ou convertis en
 erreurs contrôlées à l'exécution. Enfin, le système de types exprime les
@@ -790,22 +785,11 @@ compilateur le renvoie aussitôt.
 
 # Conclusion et perspectives
 
-Mefikit reprend progressivement le rôle de MEDCoupling dans les chaînes de
-simulation, à toutes les étapes (préparation, couplage, post-traitement),
-sans se substituer aux solveurs ni aux générateurs de maillages. Ses apports
-combinent une représentation
-des maillages par blocs qui traite à l'égal éléments réguliers, polyèdres et
-dimensions mélangées ; des champs décrits par des expressions symboliques,
-évaluées à l'affectation ou à la demande, plutôt que par des tableaux manipulés
-à la main ; des sélections composables et des groupes qui font d'une question
-régionale une expression plutôt qu'un programme ; et des opérateurs de transfert
-et de gradient dont la préparation géométrique, coûteuse, est acquittée une
-fois et réutilisée pour chaque champ et chaque pas de temps. À ces choix de
-conception s'ajoutent des extensions que l'outil de référence ne couvre pas au
-même niveau : l'empreinte sur éléments quadratiques à arcs exacts, la couture
-d'interfaces non conformes, les coupes obliques et le transfert conservatif
-descendant en dimension, chacune bornée par des conditions de validité
-explicites.
+Mefikit vise à reprendre progressivement le rôle de MEDCoupling dans les
+chaînes de simulation, à toutes les étapes, sans se substituer aux solveurs ni
+aux générateurs de maillages. Les parties précédentes en ont détaillé les
+mécanismes. Restent les acquis déjà en service et les perspectives
+d'intégration.
 
 ## Acquis présents
 
@@ -813,7 +797,8 @@ Les maillages polyédriques sont représentés et
 traités nativement, et c'est sur eux que l'avance de performance est la plus
 nette. Les intersections quadratiques sont exactes, arcs de cercle compris,
 dans l'empreinte de maillages bidimensionnels. Certains algorithmes lourds
-sont déjà parallélisés en fil sûr, et le transfert conservatif existe en
+sont déjà parallélisés entre threads sans risque de compétition de données,
+et le transfert conservatif existe en
 version distribuée pour le calcul réparti. La diffusion automatisée est en
 service : une centaine de configurations de paquets binaires en une vingtaine
 de minutes, le package Rust sur crates.io, la documentation en ligne. La
@@ -823,8 +808,8 @@ repérables dans la documentation publiée avec le projet.
 
 ## Perspectives
 
-Les perspectives portent sur l'intégration et sur l'extension du périmètre,
-plutôt que sur ces acquis. La première est l'intégration dans les codes
+Les perspectives portent sur l'intégration et sur l'extension du périmètre.
+La première est l'intégration dans les codes
 existants : le code de simulation TRUST, au travers de l'interface C++ et de
 son empaquetage Spack, les chaînes de pré-traitement de neutronique, et à terme
 la plateforme SALOME, dont mefikit partagerait alors le format MED natif tout
