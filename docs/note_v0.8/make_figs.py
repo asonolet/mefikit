@@ -12,6 +12,9 @@ Produces, next to this script in ``figs/``:
 - ``familles_elements.png``: element families encountered in simulation chains.
 - ``schema_publication.png``: commit to publication release chain.
 - ``schema_validation.png``: validation funnel, what each stage settles.
+- ``performances_operations.png``: speed ratios for mesh operations.
+- ``performances_transferts.png``: conservative transfer ratios and polyhedral
+  preparation scaling (data from tests/bench_vs_medcoupling.py).
 
 Only matplotlib (and its bundled DejaVu fonts) is required.
 """
@@ -598,6 +601,104 @@ def schema_validation():
     print("wrote", OUT / "schema_validation.png")
 
 
+def performances_operations():
+    ops = [
+        "Fusion de nœuds",
+        "Descente dimensionnelle",
+        "Superposition 2D",
+        "Fissuration",
+    ]
+    ratios = [1.2, 2.1, 7.3, 8.8]
+    fig, ax = plt.subplots(figsize=(8.5, 3.3), dpi=200)
+    y = np.arange(len(ops))
+    ax.barh(y, ratios, height=0.55, color=STEEL)
+    ax.set_yticks(y, ops)
+    ax.invert_yaxis()
+    for yi, r in zip(y, ratios):
+        label = f"{r:g}".replace(".", ",") + "×"
+        ax.text(r + 0.18, yi, label, va="center", fontsize=10.5, color=NAVY)
+    ax.axvline(1.0, color=GREY, linestyle="--", linewidth=1)
+    ax.set_xlim(0, 10)
+    ax.set_xlabel("Rapport des temps MEDCoupling / mefikit (×)")
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(
+        OUT / "performances_operations.png", bbox_inches="tight", facecolor="white"
+    )
+    plt.close(fig)
+    print("wrote", OUT / "performances_operations.png")
+
+
+def performances_transferts():
+    cases = ["2D", "3D structuré", "3D polyédrique"]
+    prep = [1.5, 2.8, 18.6]
+    apply = [5.7, 27.1, 28.6]
+    cells = ["100", "200", "400"]
+    poly_factors = [42, 64, 73]
+
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(11, 4.2), dpi=200, gridspec_kw={"width_ratios": [1.35, 1]}
+    )
+
+    y = np.arange(len(cases))
+    h = 0.36
+    ax1.barh(
+        y - h / 2, prep, height=h, color=LIGHT, edgecolor=STEEL, label="Préparation"
+    )
+    ax1.barh(y + h / 2, apply, height=h, color=STEEL, label="Application")
+    ax1.set_yticks(y, cases)
+    ax1.invert_yaxis()
+    for yi, v in zip(y - h / 2, prep):
+        ax1.text(
+            v + 0.4,
+            yi,
+            f"{v:g}".replace(".", ",") + "×",
+            va="center",
+            fontsize=10,
+            color=NAVY,
+        )
+    for yi, v in zip(y + h / 2, apply):
+        ax1.text(
+            v + 0.4,
+            yi,
+            f"{v:g}".replace(".", ",") + "×",
+            va="center",
+            fontsize=10,
+            color=NAVY,
+        )
+    ax1.axvline(1.0, color=GREY, linestyle="--", linewidth=1)
+    ax1.set_xlim(0, 34)
+    ax1.set_xlabel("Rapport des temps MEDCoupling / mefikit (×)")
+    ax1.legend(frameon=False, loc="upper right")
+    ax1.set_title(
+        "Transferts conservatifs par dimension", loc="left", color=NAVY, fontsize=11.5
+    )
+    for side in ("top", "right"):
+        ax1.spines[side].set_visible(False)
+
+    x = np.arange(len(cells))
+    ax2.bar(x, poly_factors, width=0.55, color=ACCENT)
+    ax2.set_xticks(x, cells)
+    ax2.set_ylim(0, 85)
+    for xi, f in zip(x, poly_factors):
+        ax2.text(xi, f + 2, f"{f}×", ha="center", fontsize=10.5, color=NAVY)
+    ax2.set_xlabel("Nombre de cellules")
+    ax2.set_ylabel("Rapport des temps (×)")
+    ax2.set_title(
+        "Préparation polyédrique selon la taille", loc="left", color=NAVY, fontsize=11.5
+    )
+    for side in ("top", "right"):
+        ax2.spines[side].set_visible(False)
+
+    fig.tight_layout()
+    fig.savefig(
+        OUT / "performances_transferts.png", bbox_inches="tight", facecolor="white"
+    )
+    plt.close(fig)
+    print("wrote", OUT / "performances_transferts.png")
+
+
 if __name__ == "__main__":
     transfer_schema()
     architecture_schema()
@@ -605,5 +706,7 @@ if __name__ == "__main__":
     familles_elements()
     schema_publication()
     schema_validation()
+    performances_operations()
+    performances_transferts()
     print("wrote", OUT / "schema_transfert.png")
     print("wrote", OUT / "schema_architecture.png")

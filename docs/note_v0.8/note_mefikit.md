@@ -101,9 +101,9 @@ de calcul du département en fait une dépendance structurante : beaucoup
 d'outils supposent qu'elle est disponible, et ses fichiers `.med` sont
 un langage d'échange commun (dont les évolutions ne se font pas sans poser
 problème). Mefikit lit et écrit les mêmes fichiers et peut convertir ses
-maillages vers MEDCoupling en mémoire. Il ajoute à côté une implémentation dont
-on maîtrise entièrement le code. Le remplacement progressif d'un tel outil se
-justifie par des besoins précis : les langages, les outillages et les pratiques
+maillages vers MEDCoupling en mémoire. Mefikit en propose une implémentation
+dont on maîtrise entièrement le code. Le remplacement progressif d'un tel outil
+se justifie par des besoins précis : les langages, les outillages et les pratiques
 ont changé en vingt ans, certains algorithmes présentent des faiblesses
 structurelles et certaines méthodes aux performances limitées demandaient à
 être challengées.
@@ -219,13 +219,13 @@ cette hypothèse, et la couverture des champs lus est contrôlée avant traiteme
 La préparation d'un modèle commence par la construction : grilles cartésiennes,
 extrusions droites ou courbes d'une base bidimensionnelle vers le volume,
 assemblage manuel de blocs à partir de coordonnées et de connectivités
-fournies. L'extrusion décline en trois saveurs : `extrude` empile les copies
+fournies. L'extrusion décline en trois variantes : `extrude` empile les copies
 de la base le long d'un axe existant, `extrude_parallel` balaye le long d'une
 ligne 3D quelconque en gardant des couches parallèles, et `extrude_curv` suit
 une courbe, ce qui convient aux tuyaux ou aux pales. Dans tous les cas, chaque
 bloc monte d'une dimension : un `VERTEX` devient un `SEG2`, un `SEG2` un
 `QUAD4`, un `QUAD4` un `HEX8`. La figure \ref{fig:extrusion} montre une
-extrusion courbe, une base bidimensionnelle balayée le long d'un demi-cercle.
+extrusion courbe : une base bidimensionnelle balayée le long d'un demi-cercle.
 
 ![Extrusion courbe d'une base bidimensionnelle le long d'une trajectoire circulaire. Le volume obtenu est directement utilisable comme maillage tridimensionnel.](figs/extrusion_courbe.png){#fig:extrusion}
 
@@ -255,13 +255,12 @@ modifient le maillage au lieu d'en retourner un nouveau.
 La couture rend conformes des blocs maillés
 indépendamment, en découpant les faces d'interface pour les faire coïncider
 avec celles de leurs voisines, y compris lorsque les discrétisations
-diffèrent. Sur un maillage déjà assemblé, `conformize` fait le même travail
-d'empreinte des interfaces non conformes, tandis que `is_conform` contrôle un
-maillage et renvoie un rapport détaillant les défauts et leur localisation
-(faces non conformes, nœuds confondus, cellules qui se chevauchent). Trois
-blocs ainsi recollés forment un seul maillage polyédrique conforme, dont les
-faces d'interface ont été découpées pour coïncider avec celles de leurs
-voisines (figure \ref{fig:couture}) :
+diffèrent. Sur un maillage déjà assemblé, `conformize` effectue la
+conformisation des maillages 3D : les parties qui se touchent par leurs
+propres copies de nœuds voient leurs interfaces non conformes découpées de la
+même manière. Trois blocs ainsi recollés forment un seul maillage polyédrique
+conforme, dont les faces d'interface ont été découpées pour coïncider avec
+celles de leurs voisines (figure \ref{fig:couture}) :
 
 ![Couture de trois blocs maillés indépendamment. Les faces d'interface sont découpées pour rendre l'assemblage conforme, et le résultat est un maillage polyédrique unique.](figs/couture.png){#fig:couture}
 
@@ -325,13 +324,17 @@ coordonnées en gardant connectivités et champs.
 
 ![Colonne de trois cubes obtenue par duplication transformée d'un bloc hexaédrique : chaque copie est tournée de 45 degrés et décalée en hauteur.](figs/transformation.png){#fig:transformation}
 
-Sur ces opérations de préparation, les mesures comparatives à MEDCoupling
-(voir le protocole en fin de partie) donnent, en monothread et sur géométries
-identiques, des facteurs de vitesse de 1,2 pour la fusion de nœuds, 2,1 pour
-la descente dimensionnelle, 7,3 pour la superposition bidimensionnelle et
-8,8 pour la fissuration. L'écart le plus modeste concerne la fusion de nœuds,
-opération déjà très efficace des deux côtés. Il croît dès que l'opération
-combine recherche géométrique et réécriture de connectivités.
+Sur ces opérations de préparation, les mesures comparatives à MEDCoupling 9.15,
+version publiée sur PyPI (voir le protocole en fin de partie), donnent, en
+monothread et sur géométries identiques, des facteurs de vitesse de 1,2 pour
+la fusion de nœuds, 2,1 pour la descente dimensionnelle, 7,3 pour la
+superposition bidimensionnelle et 8,8 pour la fissuration. La figure
+\ref{fig:performances-operations} les rassemble. L'écart le plus modeste
+concerne la fusion de nœuds, opération déjà très efficace des deux côtés. Il
+croît dès que l'opération combine recherche géométrique et réécriture de
+connectivités.
+
+![Rapport des temps MEDCoupling 9.15 / mefikit pour quatre opérations de maillage, en monothread et sur géométries identiques. Au-dessus de 1, mefikit est plus rapide.](figs/performances_operations.png){#fig:performances-operations}
 
 ## Champs, expressions, sélections et groupes : interroger et transformer les données
 
@@ -576,23 +579,30 @@ enchaîne préparation et application en un appel ; pour des champs répétés,
 l'objet préparé `DistributedConservativeP0` se conserve et se réapplique, en
 boucle temporelle par exemple.
 
-Les rapports de performance des transferts conservatifs, établis en monothread
-sur géométries identiques avec recoupement systématique des résultats
-(valeurs concordantes à $10^{-12}$ près, masses analytiques retrouvées),
-sont de 1,5 en préparation et 5,7 en application en bidimensionnel, de 2,8 et
-27 en tridimensionnel structuré, et de 19 et 29 sur maillages polyédriques.
-Sur ces derniers, la préparation croît fortement avec la taille : dans le
-balayage dédié de la documentation, elle est 42 fois plus rapide à 100
-cellules et 73 fois plus rapide à 400 cellules, l'écart grandissant avec le
-nombre de cellules. Les temps d'application, inférieurs à la milliseconde dans
-ces exemples, doivent être lus avec prudence. Ils confirment surtout la
-séparation entre préparation et application, la seconde étant presque gratuite
-une fois la matrice assemblée. La figure \ref{fig:performances}
-rassemble ces facteurs. Les mesures brutes et le protocole complet
-sont dans la documentation comparative, reproductibles par les bancs d'essai
-fournis avec le projet.
+Mefikit n'a pas de dépendance binaire à MPI, ce qui préserve sa portabilité.
+En Python, le transfert distribué s'appuie sur `mpi4py` ; dans TRUST, la couche
+distribuée est implémentée directement dans le code de simulation. Le cœur
+mefikit n'utilise que du multithread par bloc, sans MPI. Les responsabilités
+restent ainsi séparées : mefikit fournit les opérateurs locaux et leur
+préparation, le code appelant organise les échanges.
 
-![Rapport des temps MEDCoupling / mefikit par opération, sur géométries identiques et résultats recoupés. Au-dessus de 1, mefikit est plus rapide. L'écart est maximal sur les transferts conservatifs, notamment polyédriques.](figs/performances_ratio.png){#fig:performances}
+Les rapports de performance des transferts conservatifs face à MEDCoupling
+9.15, établis en monothread sur géométries identiques avec recoupement
+systématique des résultats (valeurs concordantes à $10^{-12}$ près, masses
+analytiques retrouvées), sont de 1,5 en préparation et 5,7 en application en
+bidimensionnel, de 2,8 et 27 en tridimensionnel structuré, et de 19 et 29 sur
+maillages polyédriques. Sur ces derniers, la préparation croît fortement avec
+la taille : dans le balayage dédié de la documentation, elle est 42 fois plus
+rapide à 100 cellules et 73 fois plus rapide à 400 cellules, l'écart
+grandissant avec le nombre de cellules. Les temps d'application, inférieurs à
+la milliseconde dans ces exemples, doivent être lus avec prudence. Ils
+confirment surtout la séparation entre préparation et application, la seconde
+étant presque gratuite une fois la matrice assemblée. La figure
+\ref{fig:performances-transferts} rassemble ces facteurs. Les mesures brutes
+et le protocole complet sont dans la documentation comparative, reproductibles
+par les bancs d'essai fournis avec le projet.
+
+![Rapports des temps MEDCoupling 9.15 / mefikit pour les transferts conservatifs : à gauche par dimension pour la préparation et l'application, à droite l'écart de préparation polyédrique selon la taille du maillage. Au-dessus de 1, mefikit est plus rapide.](figs/performances_transferts.png){#fig:performances-transferts}
 
 Ces chiffres proviennent d'une machine et d'une version données. Les bancs
 d'essai doivent être rejoués sur le matériel cible
