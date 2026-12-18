@@ -195,13 +195,61 @@ def transfert_surface():
     fine = sin_mesh(20)
     tr = mf.transfer.InverseDistance(coarse, fine)
     fine.fields["Measure"] = tr("Measure")
-    pl = pv.Plotter(window_size=(1200, 950))
-    pl.add_mesh(fine.to_pyvista(), scalars="Measure", smooth_shading=True)
-    # Source (coarse) mesh superimposed in black wireframe: before/after in one view.
-    pl.add_mesh(
-        coarse.to_pyvista(), style="wireframe", color="black", line_width=3, opacity=1.0
+
+    vals = np.asarray(fine.fields["Measure"].numpy(), dtype=float)
+    clim = (float(vals.min()), float(vals.max()))
+
+    def render(mesh, with_bar):
+        pl = pv.Plotter(window_size=(900, 850))
+        pl.add_mesh(
+            mesh.to_pyvista(),
+            scalars="Measure",
+            smooth_shading=True,
+            clim=clim,
+            show_scalar_bar=with_bar,
+        )
+        pl.reset_camera()
+        img = pl.screenshot()
+        pl.close()
+        return img
+
+    img_src = render(coarse, with_bar=False)
+    img_tgt = render(fine, with_bar=True)
+
+    # Side-by-side composition with a transfer arrow, as in the scheme figure.
+    fig, axes = plt.subplots(
+        1, 3, figsize=(12, 5.2), gridspec_kw={"width_ratios": [1, 0.14, 1]}
     )
-    save(pl, "transfert_surface.png")
+    axes[0].imshow(img_src)
+    axes[0].set_title("Source : surface grossière", fontsize=12)
+    axes[1].axis("off")
+    axes[2].imshow(img_tgt)
+    axes[2].set_title("Cible raffinée : champ transféré", fontsize=12)
+    for ax in (axes[0], axes[2]):
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+    axes[1].annotate(
+        "",
+        xy=(0.95, 0.5),
+        xytext=(0.05, 0.5),
+        xycoords="axes fraction",
+        arrowprops={
+            "arrowstyle": "-|>",
+            "color": "#1f3a5f",
+            "lw": 3,
+            "mutation_scale": 35,
+        },
+    )
+    axes[1].text(
+        0.5, 0.62, "transfert", ha="center", va="center", fontsize=12, color="#1f3a5f"
+    )
+    fig.tight_layout(rect=[0, 0, 1, 0.92])
+    path = OUT / "transfert_surface.png"
+    fig.savefig(path, dpi=200, facecolor="white")
+    plt.close(fig)
+    print("wrote", path)
 
 
 def coupe_oblique():
@@ -224,18 +272,22 @@ def gradient():
     gvals = np.asarray(grad.eval("f")["QUAD4"], dtype=float)
     cx = np.asarray(src.eval(mf.X)["QUAD4"]).ravel()
     cy = np.asarray(src.eval(mf.Y)["QUAD4"]).ravel()
-    step = 3
-    pts = np.c_[cx[::step], cy[::step], np.full(cx[::step].shape, 0.02)]
-    vecs = np.c_[gvals[::step, 0], gvals[::step, 1], np.zeros(pts.shape[0])]
+    step = 6  # few evaluation points: the scalar field stays visible underneath
+    side = round(np.sqrt(cx.size))
+    sel = np.s_[::step, ::step]
+    gx = cx.reshape(side, side)[sel].ravel()
+    gy = cy.reshape(side, side)[sel].ravel()
+    gv = gvals.reshape(side, side, 2)[sel].reshape(-1, 2)
+    pts = np.c_[gx, gy, np.full(gx.shape, 0.02)]
+    vecs = np.c_[gv[:, 0], gv[:, 1], np.zeros(pts.shape[0])]
     cloud = pv.PolyData(pts)
     cloud["grad"] = vecs
-    cloud["mag"] = np.linalg.norm(vecs, axis=1)
-    arrows = cloud.glyph(orient="grad", scale="grad", factor=0.035, geom=pv.Arrow())
+    arrows = cloud.glyph(orient="grad", scale="grad", factor=0.055, geom=pv.Arrow())
 
     pl = pv.Plotter(window_size=(1200, 950))
     pl.add_mesh(src.to_pyvista(), scalars="f", show_edges=False)
-    # Arrows colored by magnitude (inferno): readable on the whole viridis range.
-    pl.add_mesh(arrows, scalars="mag", cmap="inferno", show_scalar_bar=False)
+    # Fuchsia arrows: readable on the viridis field, unlike red shades.
+    pl.add_mesh(arrows, color="#ff00ff")
     save(pl, "gradient.png")
 
 

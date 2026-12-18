@@ -396,10 +396,10 @@ la cible. `MovingLeastSquares` reconstruit une tendance locale par moindres
 carrés mobiles : il lisse le champ, mais peut aussi extrapoler hors du domaine
 source. Les mêmes opérateurs travaillent entre surfaces : la figure
 \ref{fig:transfert-surface} montre un champ de mesure transféré par pondération
-inverse de la distance d'une surface courbe grossière, superposée en noir au
-résultat raffiné.
+inverse de la distance d'une surface courbe grossière (à gauche) vers sa
+version raffinée (à droite), reliées par une flèche.
 
-![Transfert d'un champ de mesure entre deux surfaces courbes, de la discrétisation grossière, superposée en noir, vers la discrétisation fine, par pondération inverse de la distance.](figs/transfert_surface.png){#fig:transfert-surface}
+![Transfert d'un champ de mesure entre deux surfaces courbes : à gauche la discrétisation grossière source, à droite la discrétisation fine portant le champ transféré par pondération inverse de la distance.](figs/transfert_surface.png){#fig:transfert-surface}
 
 Le schéma est le même pour tous les opérateurs, en deux temps. La préparation
 regroupe la recherche géométrique des voisines, les intersections de cellules
