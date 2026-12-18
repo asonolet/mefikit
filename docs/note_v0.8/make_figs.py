@@ -16,6 +16,7 @@ Produces, next to this script in ``figs/``:
 Only matplotlib (and its bundled DejaVu fonts) is required.
 """
 
+from itertools import pairwise
 from pathlib import Path
 
 import matplotlib
@@ -325,13 +326,14 @@ def chaine_simulation():
         ("2. Simulation\net couplage", "transférer les champs\nentre discrétisations"),
         ("3. Post-traitement", "sélectionner, réduire,\nextraire"),
     ]
-    xs = [0.25, 3.45, 6.65]
+    xs = [0.2, 3.55, 6.9]
+    w = 2.9
     for x, (stage, role) in zip(xs, stages):
-        box(ax, x, 2.45, 3.1, 0.8, STEEL, NAVY, stage, fs=12)
-        box(ax, x, 1.25, 3.1, 0.8, NAVY, NAVY, "mefikit : " + role, fs=10.5)
-        arrow(ax, (x + 1.55, 2.45), (x + 1.55, 2.1))
-    arrow(ax, (3.4, 2.85), (3.45, 2.85))
-    arrow(ax, (6.6, 2.85), (6.65, 2.85))
+        box(ax, x, 2.45, w, 0.8, STEEL, NAVY, stage, fs=12)
+        box(ax, x, 1.25, w, 0.8, NAVY, NAVY, "mefikit : " + role, fs=10.5)
+        arrow(ax, (x + w / 2, 2.45), (x + w / 2, 2.1))
+    for x1, x2 in pairwise(xs):
+        arrow(ax, (x1 + w + 0.05, 2.85), (x2 - 0.05, 2.85))
     fig.tight_layout()
     fig.savefig(OUT / "schema_chaine.png", bbox_inches="tight", facecolor="white")
     plt.close(fig)
