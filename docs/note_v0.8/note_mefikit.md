@@ -32,7 +32,7 @@ le projet est développé par IA avec des modèles de langage. Chacun de ces poi
 est étayé, dans la suite, par des exemples et par des mesures effectuées sur
 des géométries identiques des deux côtés.
 
-## Les trois étapes d'une chaîne de simulation
+## Les trois étapes d'une chaîne, leurs acteurs et leurs objets
 
 Une simulation numérique se déploie en trois étapes, et le maillage intervient
 à chacune d'elles sous des formes différentes. La première est la préparation
@@ -49,6 +49,32 @@ troisième est le post-traitement : extraire des régions pertinentes, calculer
 des intégrales, des moyennes ou des extrema sur des critères géométriques ou
 physiques, préparer des sous-maillages pour la visualisation ou pour un calcul
 ultérieur, et suivre l'évolution temporelle des champs.
+
+Chaque étape mobilise des outils spécialisés. Les générateurs de maillage
+externes produisent les discrétisations, les solveurs portent la physique
+discrétisée, et les environnements de pré-traitement et de post-traitement,
+SALOME en tête, assemblent les modèles et lisent les résultats. Les échanges
+entre ces outils passent par des formats établis : MED pour l'écosystème
+historique, VTK et ses variantes pour l'interopérabilité scientifique, CGNS
+pour l'aéronautique, HDF5 en substrat. La figure \ref{fig:chaine} situe
+mefikit dans cette chaîne : une même bibliothèque sert les trois étapes, sans
+remplacer aucun de ces outils.
+
+![Chaîne de simulation en trois étapes, leurs acteurs principaux, et la place transversale de mefikit qui traverse les trois étapes.](figs/schema_chaine.png){#fig:chaine}
+
+Les objets qui circulent dans cette chaîne ne se réduisent pas au maillage
+tétraédrique ou hexaédrique d'un solveur pris isolément. On y rencontre des
+grilles structurées, des maillages polyédriques issus de volumes finis centrés
+aux cellules ou de diagrammes de Voronoï, des éléments quadratiques là où les
+frontières sont courbes, et des modèles mixtes où coïncident volumes, surfaces
+de couplage et lignes de sonde. Les champs associés sont intensifs
+(température, densité) ou extensifs (masse, énergie), portés par les cellules
+ou par les nœuds, scalaires ou multi-composantes. S'y ajoutent les groupes qui
+désignent frontières et matériaux, et le découpage parallèle des domaines.
+La figure \ref{fig:familles} rappelle les familles d'éléments ainsi
+rencontrées, des arêtes aux polyèdres en passant par les éléments quadratiques.
+
+![Familles d'éléments rencontrées dans les chaînes de simulation : éléments de dimension un à trois, polygones et polyèdres à connectivité variable, et quadrilatère quadratique à bord courbe.](figs/familles_elements.png){#fig:familles}
 
 Ces trois étapes partagent les mêmes objets de travail : nœuds,
 connectivités, entités de dimensions différentes et tableaux de valeurs
@@ -119,7 +145,7 @@ par les transferts entre maillages polyédriques et l'empreinte quadratique.
 Le travail restant porte surtout sur les formats VTK et CGNS, en priorité les
 groupes et les champs aux nœuds.
 
-## Positionnement et périmètre : toutes les étapes, sans se substituer aux solveurs ni aux générateurs
+## Positionnement : une bibliothèque entre les outils, pas à leur place
 
 Mefikit s'adresse aux trois étapes de la chaîne : la préparation des maillages
 (construction, topologie, géométrie), le couplage (transferts de champs entre
@@ -127,24 +153,18 @@ discrétisations, y compris en calcul distribué) et le post-traitement
 (sélections, réductions, extractions, séries temporelles). Cette transversalité
 en borne aussi le périmètre. Aucun solveur n'y est intégré : les codes de
 calcul conservent la responsabilité de la physique discrétisée, des schémas
-et des couplages modèles. La génération de maillages tétraédriques reste aux
-générateurs dédiés ; mefikit reçoit leurs fichiers et prépare les résultats.
+et des couplages modèles. Ce n'est pas non plus un générateur de maillages :
+il reçoit les fichiers des générateurs externes et prépare leurs résultats.
 Mefikit ne choisit pas de format fédérateur et ne remplace pas les outils de
 visualisation : il lit et écrit plusieurs formats établis et propose des
 conversions en mémoire. Chaque chaîne conserve ainsi ses générateurs, ses
 solveurs et ses outils de visualisation, et utilise la bibliothèque comme un
 point de passage et de calcul plutôt que comme un guichet unique.
 
-Le périmètre fonctionnel actuel couvre la construction de grilles cartésiennes
-et les extrusions ; la topologie (descente dimensionnelle, frontières,
-voisinages, composantes connexes, fissuration, découpage, polyédrisation,
-couture d'interfaces non conformes) ; la géométrie (mesures, centres, normales,
-transformations, coupes, fusion de nœuds, accrochage, superposition booléenne
-bidimensionnelle et empreinte de maillages) ; les champs sur cellules et sur
-nœuds, scalaires, vectoriels et tensoriels, leurs expressions symboliques et
-leurs séries temporelles ; les sélections et les groupes ; les transferts de
-champs et la reconstruction de gradients ; et les entrées-sorties MED, VTK,
-VTKHDF, CGNS, JSON et YAML.
+Le périmètre fonctionnel couvre la construction, la topologie, la géométrie,
+les champs et leurs expressions, les sélections et les groupes, les transferts
+et les gradients, ainsi que les entrées-sorties MED, VTK, VTKHDF, CGNS, JSON et
+YAML. La partie suivante détaille chaque famille.
 
 ## Le modèle de données : un maillage, des blocs, des champs et des groupes
 
@@ -641,7 +661,7 @@ champs dans les formats des chaînes existantes, sans imposer le sien.
 
 # Génie logiciel : Rust, interfaces, diffusion et fiabilité
 
-## Un logiciel libre, comme son prédécesseur
+## Libre, architecture en couches et règles vérifiées automatiquement
 
 Mefikit est un logiciel libre, publié sous licence MIT ou Apache 2.0 au choix
 de l'utilisateur, développé publiquement sur GitHub, comme MEDCoupling dans
@@ -653,9 +673,12 @@ l'usage industriel comme la redistribution, et le développement ouvert rend
 le code, les tests et l'historique des décisions inspectables par tous les
 utilisateurs. La bibliothèque est maintenue avec des versions numérotées, un
 journal des changements tenu automatiquement à chaque version, une
-documentation et des exemples publics.
-
-## Un cœur Rust, des interfaces fines et une couche Python idiomatique
+documentation et des exemples publics. Le versionnement suit les conventions du
+projet : le numéro de version se déduit du type des commits (correctif,
+fonctionnalité, changement incompatible), une proposition de version
+préparée automatiquement est relue avant fusion, le journal des changements
+est généré à partir des messages de commit, et l'étiquette de version
+déclenche la diffusion décrite plus bas.
 
 L'architecture sépare nettement le cœur algorithmique de ses interfaces. Le
 cœur est la bibliothèque Rust `mefikit`, structurée en deux couches : une
@@ -672,6 +695,8 @@ au cœur et à la diffusion.
 
 ![Organisation logicielle de mefikit : un cœur Rust unique en bas, utilisé depuis Python, C++ ou Rust au travers des canaux de diffusion PyPI, Spack et crates.io et des interfaces fines propres à chaque langage.](figs/schema_architecture.png){#fig:architecture}
 
+## Interfaces, interopérabilité et diffusion automatisée
+
 La couche Python est idiomatique, au sens où elle épouse les usages de
 l'écosystème scientifique, sans transposer les usages de C++ : les champs
 et les groupes sont des collections nommées accessibles par crochets, les
@@ -686,19 +711,12 @@ groupes, séries temporelles et l'opérateur de transfert aux applications
 compilées, sans qu'elles aient à embarquer un interpréteur ; elle est
 empaquetée pour les environnements de calcul intensif par Spack, avec ses
 propres tests de construction et de consommation. Les applications natives
-peuvent aussi utiliser directement la bibliothèque Rust.
-
-## Interopérabilité avec l'écosystème scientifique
-
-Les conversions avec PyVista, meshio et MEDCoupling sont détaillées en fin de
-partie 2, dans la section entrées-sorties. Elles permettent une adoption sans
-point de bascule : un programme scientifique utilise l'interface Python, un
-outil de pré-traitement consomme les mêmes algorithmes depuis C++, un code de
-simulation remplace ses utilitaires internes par le cœur Rust ou par son
-interface C++, en conservant ses propres conversions vers ses structures
-internes.
-
-## Diffusion automatisée : crates.io, PyPI, wheels et documentation
+peuvent aussi utiliser directement la bibliothèque Rust. Cette répartition
+permet une adoption sans point de bascule : un programme scientifique utilise
+l'interface Python, un outil de pré-traitement consomme les mêmes algorithmes
+depuis C++, un code de simulation remplace ses utilitaires internes par le
+cœur Rust ou par son interface C++, en conservant ses propres conversions
+vers ses structures internes.
 
 Cargo, le gestionnaire de tâches et de dépendances du langage, concentre
 l'outillage du projet en un seul outil : compilation, résolution des
@@ -710,7 +728,11 @@ mêmes contrôles qui protègent le code : formatage, analyse statique érigée
 en erreur, compilation et tests du cœur, tests Python. La couche
 supplémentaire qui interdit au cœur de maillage de dépendre des algorithmes
 d'application est elle-même vérifiée automatiquement à chaque proposition. Le
-projet n'a pas eu à inventer cette discipline : elle vient avec le langage.
+projet n'a pas eu à inventer cette discipline : elle vient avec le langage. La
+reproductibilité tient aussi aux dépendances : versions verrouillées dans
+`Cargo.lock`, et dépendance tierce `lzma-sys` versionnée dans le dépôt,
+régénérée par script depuis une archive épinglée puis revérifiée octet par
+octet en intégration continue.
 
 La diffusion est entièrement automatisée à partir d'une étiquette de version.
 Le fichier d'intégration continue de mefikit est généré par
@@ -732,9 +754,32 @@ d'API est générée sur docs.rs, et déploie la documentation constituée des
 notebooks d'exemples sur GitHub Pages à chaque évolution. Le coût de portage
 cesse ainsi d'être proportionnel au nombre de plateformes, et la bibliothèque
 peut être livrée là où les utilisateurs se trouvent, du poste de travail au
-calculateur.
+calculateur. Les artefacts de version portent une attestation de provenance
+générée par l'intégration continue, et la publication PyPI et crates.io
+passe par des jetons à portée limitée propres à chaque registre. La figure
+\ref{fig:publication} résume cette chaîne, du commit à la publication.
 
-## Fiabilité : mémoire, threads, comportement indéfini, et développement par IA
+![Chaîne de publication de mefikit : contrôles en intégration continue, proposition de version relue, étiquette de version, puis paquets PyPI, crates.io et Spack.](figs/schema_publication.png){#fig:publication}
+
+## Tests, validation numérique et fiabilité du code sûr
+
+Les tests du cœur Rust et les tests Python des liaisons s'exécutent en
+intégration continue sur chaque proposition, avec une couverture mesurée sur
+le package `mefikit` et un seuil plancher en échec si elle passe dessous.
+La validation numérique procède par recoupement : mêmes géométries chez
+MEDCoupling et solutions analytiques (masses, aires, champs transférés)
+sont comparées avant toute mesure de performance, et les bancs d'essai
+complets sont publiés avec le projet. Un point de méthode, factuel : le
+job de benchmarks automatiques en intégration continue est pour l'instant
+commenté dans la configuration, il n'y a donc pas encore de suivi automatique
+des régressions de performance.
+
+La figure \ref{fig:validation} résume cette chaîne de validation, de la
+proposition de code aux bancs d'essai publiés.
+
+![Chaîne de validation d'une proposition de code : compilateur et clippy pour la cohérence, tests pour le fonctionnement, recoupement numérique pour la justesse des valeurs, bancs d'essai pour les performances.](figs/schema_validation.png){#fig:validation}
+
+Côté langage, les garanties suivantes tiennent à la compilation.
 
 Le choix de Rust apporte des garanties qui portent directement sur les
 propriétés critiques d'une bibliothèque de calcul. Son système de propriété et
@@ -752,7 +797,9 @@ de champs, et détecte les incohérences dès la compilation. Ces garanties
 ne remplacent pas les tests numériques, qui restent indispensables, mais elles
 éliminent toute une classe de défauts que les tests ne peuvent qu'échantillonner.
 
-Le projet a été développé, pour une part croissante, avec l'aide de modèles
+## Développement par IA
+
+Le projet a été développé, pour une part croissante, par IA avec des modèles
 de langage. Ce constat illustre un second bénéfice de l'environnement Rust :
 le compilateur statue de façon déterministe et rapide. Chaque
 proposition de code y est statuée en quelques secondes, l'erreur y est
@@ -786,8 +833,7 @@ compilateur le renvoie aussitôt.
 # Conclusion et perspectives
 
 Mefikit vise à reprendre progressivement le rôle de MEDCoupling dans les
-chaînes de simulation, à toutes les étapes, sans se substituer aux solveurs ni
-aux générateurs de maillages. Les parties précédentes en ont détaillé les
+chaînes de simulation, à toutes les étapes, sans se substituer aux solveurs. Les parties précédentes en ont détaillé les
 mécanismes. Restent les acquis déjà en service et les perspectives
 d'intégration.
 
@@ -819,8 +865,7 @@ existant est une première brique, à étendre aux autres opérations lourdes et
 aux entrées-sorties parallèles à mesure que les cas réels l'exigeront. La
 troisième est l'enrichissement fonctionnel là où le besoin se fera sentir :
 des outils de contrôle de la qualité des maillages (mesures de déformation des
-cellules, critères de validité, diagnostics) et, à plus long terme, la
-génération de maillages tétraédriques, aujourd'hui hors périmètre. La
+cellules, critères de validité, diagnostics). La
 quatrième est la poursuite des formats VTK et CGNS, notamment pour les
 groupes et les champs aux nœuds, au rythme des applications migrées.
 

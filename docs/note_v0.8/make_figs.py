@@ -8,6 +8,10 @@ Produces, next to this script in ``figs/``:
 
 - ``schema_transfert.png``: prepare once / apply many times transfer scheme.
 - ``schema_architecture.png``: core, bindings and distribution scheme.
+- ``schema_chaine.png``: simulation chain, actors and mefikit transverse band.
+- ``familles_elements.png``: element families encountered in simulation chains.
+- ``schema_publication.png``: commit to publication release chain.
+- ``schema_validation.png``: validation funnel, what each stage settles.
 
 Only matplotlib (and its bundled DejaVu fonts) is required.
 """
@@ -18,7 +22,9 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Rectangle
+from matplotlib.patches import Polygon as MplPolygon
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "figs"
@@ -308,8 +314,320 @@ def architecture_schema():
     plt.close(fig)
 
 
+def chaine_simulation():
+    fig, ax = plt.subplots(figsize=(10, 4.6), dpi=200)
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 4.6)
+    ax.axis("off")
+
+    stages = [
+        (
+            "1. Préparation\ndu maillage",
+            "Générateurs externes\nSALOME (pré-traitement)",
+        ),
+        ("2. Simulation\net couplage", "Solveurs\ncodes de simulation"),
+        ("3. Post-traitement", "Analyse\nvisualisation"),
+    ]
+    xs = [0.25, 3.45, 6.65]
+    for x, (stage, actors) in zip(xs, stages):
+        box(ax, x, 3.45, 3.1, 0.75, STEEL, NAVY, stage, fs=12)
+        box(ax, x, 2.35, 3.1, 0.75, LIGHT, STEEL, actors, color=NAVY, fs=10.5)
+        arrow(ax, (x + 1.55, 3.45), (x + 1.55, 3.15), color=GREY, lw=1.2)
+    arrow(ax, (3.4, 3.82), (3.45, 3.82))
+    arrow(ax, (6.6, 3.82), (6.65, 3.82))
+
+    ax.text(
+        5.0,
+        1.95,
+        "Formats d'échange : MED (MEDfichier) · VTK · CGNS · HDF5",
+        ha="center",
+        va="center",
+        fontsize=11,
+        color=GREY,
+    )
+    for x in xs:
+        arrow(ax, (x + 1.55, 2.35), (x + 1.55, 2.05), color=GREY, lw=1.2)
+    box(
+        ax,
+        0.9,
+        0.65,
+        8.2,
+        0.75,
+        NAVY,
+        NAVY,
+        "mefikit : construire, transformer, sélectionner, transférer — sur les trois étapes",
+        fs=11.5,
+    )
+    fig.tight_layout()
+    fig.savefig(OUT / "schema_chaine.png", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print("wrote", OUT / "schema_chaine.png")
+
+
+def familles_elements():
+    fig, axes = plt.subplots(2, 4, figsize=(10, 5.0))
+    for ax in axes.ravel():
+        ax.set_xlim(-1.25, 1.25)
+        ax.set_ylim(-1.25, 1.25)
+        ax.set_aspect("equal")
+        ax.axis("off")
+
+    def base(ax, label):
+        ax.set_title(label, fontsize=11, color=NAVY, pad=2)
+        for s in ax.spines.values():
+            s.set_visible(False)
+
+    # SEG2: segment with 2 nodes
+    ax = axes[0, 0]
+    ax.plot([-0.8, 0.8], [0, 0], color=STEEL, lw=2.5)
+    ax.plot([-0.8, 0.8], [0, 0], "o", color=NAVY, ms=7)
+    base(ax, "SEG2 — arête")
+
+    # TRI3
+    ax = axes[0, 1]
+    ax.add_patch(
+        MplPolygon(
+            [[-0.8, -0.6], [0.8, -0.6], [0, 0.8]],
+            closed=True,
+            facecolor=LIGHT,
+            edgecolor=STEEL,
+            lw=1.8,
+        )
+    )
+    ax.plot([-0.8, 0.8, 0, -0.8], [-0.6, -0.6, 0.8, -0.6], "o", color=NAVY, ms=5)
+    base(ax, "TRI3 — triangle")
+
+    # QUAD4
+    ax = axes[0, 2]
+    sq = [[-0.75, -0.75], [0.75, -0.75], [0.75, 0.75], [-0.75, 0.75]]
+    ax.add_patch(MplPolygon(sq, closed=True, facecolor=LIGHT, edgecolor=STEEL, lw=1.8))
+    ax.plot([p[0] for p in sq], [p[1] for p in sq], "o", color=NAVY, ms=5)
+    base(ax, "QUAD4 — quadrilatère")
+
+    # HEX8: projected cube (front and back faces joined by edges)
+    ax = axes[0, 3]
+    front = [(-0.55, -0.7), (0.55, -0.7), (0.55, 0.4), (-0.55, 0.4)]
+    back = [(-0.15, -0.3), (0.95, -0.3), (0.95, 0.8), (-0.15, 0.8)]
+    for poly in (front, back):
+        xs_ = [q[0] for q in poly] + [poly[0][0]]
+        ys_ = [q[1] for q in poly] + [poly[0][1]]
+        ax.plot(xs_, ys_, color=STEEL, lw=1.8)
+        ax.add_patch(
+            MplPolygon(poly, closed=True, facecolor=LIGHT, edgecolor="none", alpha=0.55)
+        )
+    for a, b in zip(front, back):
+        ax.plot([a[0], b[0]], [a[1], b[1]], color=STEEL, lw=1.8)
+    pts = front + back
+    ax.plot([q[0] for q in pts], [q[1] for q in pts], "o", color=NAVY, ms=5)
+    base(ax, "HEX8 — hexaèdre")
+
+    # TET4: triangle with apex
+    ax = axes[1, 0]
+    tri = [[-0.8, -0.6], [0.8, -0.6], [0, 0.75]]
+    apex = [0.15, -0.05]
+    ax.add_patch(MplPolygon(tri, closed=True, facecolor=LIGHT, edgecolor=STEEL, lw=1.8))
+    for q in tri:
+        ax.plot([q[0], apex[0]], [q[1], apex[1]], color=STEEL, lw=1.4)
+    ax.plot(
+        [q[0] for q in tri] + [apex[0]],
+        [q[1] for q in tri] + [apex[1]],
+        "o",
+        color=NAVY,
+        ms=5,
+    )
+    base(ax, "TET4 — tétraèdre")
+
+    # PGON: hexagon (variable nodes)
+    ax = axes[1, 1]
+    ang = np.linspace(0, 2 * np.pi, 7)[:-1] + 0.3
+    hexpts = np.c_[0.85 * np.cos(ang), 0.85 * np.sin(ang)]
+    ax.add_patch(
+        MplPolygon(hexpts, closed=True, facecolor=LIGHT, edgecolor=STEEL, lw=1.8)
+    )
+    ax.plot(hexpts[:, 0], hexpts[:, 1], "o", color=NAVY, ms=5)
+    base(ax, "PGON — polygone")
+
+    # PHED: hexagon with inner vertex (polyhedron sketch)
+    ax = axes[1, 2]
+    ax.add_patch(
+        MplPolygon(hexpts, closed=True, facecolor=LIGHT, edgecolor=STEEL, lw=1.8)
+    )
+    center = np.array([0.05, 0.1])
+    for q in hexpts:
+        ax.plot([q[0], center[0]], [q[1], center[1]], color=STEEL, lw=1.2)
+    ax.plot(
+        np.r_[hexpts[:, 0], center[0]],
+        np.r_[hexpts[:, 1], center[1]],
+        "o",
+        color=NAVY,
+        ms=5,
+    )
+    base(ax, "PHED — polyèdre")
+
+    # QUAD8: square with bulging mid-side nodes (quadratic Bezier edges)
+    ax = axes[1, 3]
+    corners = [
+        np.array([-0.7, -0.7]),
+        np.array([0.7, -0.7]),
+        np.array([0.7, 0.7]),
+        np.array([-0.7, 0.7]),
+    ]
+    mids = [
+        np.array([0.0, -1.0]),
+        np.array([1.0, 0.0]),
+        np.array([0.0, 1.0]),
+        np.array([-1.0, 0.0]),
+    ]
+
+    def arc(p0, pm, p1, npts=30):
+        # Circular arc through p0, pm, p1 (mid-side node lies on the arc).
+        d = 2.0 * (
+            p0[0] * (pm[1] - p1[1]) + pm[0] * (p1[1] - p0[1]) + p1[0] * (p0[1] - pm[1])
+        )
+        c = np.array(
+            [
+                (
+                    (p0[0] ** 2 + p0[1] ** 2) * (pm[1] - p1[1])
+                    + (pm[0] ** 2 + pm[1] ** 2) * (p1[1] - p0[1])
+                    + (p1[0] ** 2 + p1[1] ** 2) * (p0[1] - pm[1])
+                )
+                / d,
+                (
+                    (p0[0] ** 2 + p0[1] ** 2) * (p1[0] - pm[0])
+                    + (pm[0] ** 2 + pm[1] ** 2) * (p0[0] - p1[0])
+                    + (p1[0] ** 2 + p1[1] ** 2) * (pm[0] - p0[0])
+                )
+                / d,
+            ]
+        )
+        a0 = np.arctan2(*(p0 - c)[::-1])
+        am = np.arctan2(*(pm - c)[::-1])
+        a1 = np.arctan2(*(p1 - c)[::-1])
+        if (am - a0) % (2 * np.pi) <= (a1 - a0) % (2 * np.pi):
+            angs = a0 + np.linspace(0, (a1 - a0) % (2 * np.pi), npts)
+        else:
+            angs = a0 - np.linspace(0, (a0 - a1) % (2 * np.pi), npts)
+        return c + np.linalg.norm(p0 - c) * np.c_[np.cos(angs), np.sin(angs)]
+
+    loop = []
+    for i in range(4):
+        loop.append(arc(corners[i], mids[i], corners[(i + 1) % 4])[:-1])
+    ax.add_patch(
+        MplPolygon(
+            np.vstack(loop),
+            closed=True,
+            facecolor="#fbe3cf",
+            edgecolor="#c96a1e",
+            lw=1.8,
+        )
+    )
+    allpts = corners + mids
+    ax.plot([q[0] for q in allpts], [q[1] for q in allpts], "o", color=NAVY, ms=5)
+    base(ax, "QUAD8 — quadratique")
+
+    fig.tight_layout()
+    fig.savefig(OUT / "familles_elements.png", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print("wrote", OUT / "familles_elements.png")
+
+
+def schema_publication():
+    fig, ax = plt.subplots(figsize=(10, 4.4), dpi=200)
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 4.4)
+    ax.axis("off")
+
+    steps = [
+        (0.25, "Commit", 1.9),
+        (2.4, "CI : formatage,\nclippy, tests, couverture", 2.3),
+        (5.0, "PR de version\nrelue", 1.9),
+        (7.15, "Étiquette\nvX.Y.Z", 1.9),
+    ]
+    for x, label, w in steps:
+        box(ax, x, 3.15, w, 0.8, STEEL, NAVY, label, fs=11)
+    for x1, x2 in [(2.2, 2.4), (4.75, 5.0), (6.95, 7.15)]:
+        arrow(ax, (x1, 3.55), (x2, 3.55))
+
+    dests = [
+        (0.25, "PyPI\nwheels automatiques"),
+        (2.6, "crates.io + docs.rs\npackage Rust"),
+        (5.35, "Spack\népingle vérifiée"),
+        (7.5, "Documentation\nGitHub Pages"),
+    ]
+    for x, label in dests:
+        box(ax, x, 1.55, 2.25, 0.8, "#e8eef4", GREY, label, color=NAVY, fs=10.5)
+        arrow(ax, (8.1, 3.15), (x + 1.12, 2.4), color=GREY, lw=1.2)
+    ax.text(
+        5.0,
+        0.85,
+        "Artefacts attestés, publication par jetons à portée limitée propre à chaque registre.",
+        ha="center",
+        va="center",
+        fontsize=10.5,
+        color=GREY,
+    )
+    fig.tight_layout()
+    fig.savefig(OUT / "schema_publication.png", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print("wrote", OUT / "schema_publication.png")
+
+
+def schema_validation():
+    fig, ax = plt.subplots(figsize=(10, 5.0), dpi=200)
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 5.0)
+    ax.axis("off")
+
+    rows = [
+        ("Proposition de code", "le compilateur statue en quelques secondes"),
+        ("Compilateur + clippy", "cohérence : types, emprunts, motifs suspects"),
+        ("Tests Rust et Python", "fonctionnement et cas limites"),
+        (
+            "Recoupement numérique",
+            "justesse des valeurs calculées (MEDCoupling, analytique)",
+        ),
+        ("Bancs d'essai publiés", "performances mesurées, géométries identiques"),
+    ]
+    widths = [5.6, 5.0, 4.4, 3.8, 3.2]
+    y = 4.25
+    for (label, note), w in zip(rows, widths):
+        x = (10 - w) / 2 - 1.2
+        box(
+            ax,
+            x,
+            y - 0.62,
+            w,
+            0.62,
+            LIGHT if y > 2 else STEEL,
+            STEEL,
+            label,
+            color=NAVY if y > 2 else "white",
+            fs=11,
+        )
+        ax.text(
+            x + w + 0.25,
+            y - 0.31,
+            note,
+            ha="left",
+            va="center",
+            fontsize=10.5,
+            color=GREY,
+        )
+        if y > 1.3:
+            arrow(ax, (5 - 1.2, y - 0.62), (5 - 1.2, y - 0.9), color=GREY, lw=1.2)
+        y -= 0.92
+    fig.tight_layout()
+    fig.savefig(OUT / "schema_validation.png", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print("wrote", OUT / "schema_validation.png")
+
+
 if __name__ == "__main__":
     transfer_schema()
     architecture_schema()
+    chaine_simulation()
+    familles_elements()
+    schema_publication()
+    schema_validation()
     print("wrote", OUT / "schema_transfert.png")
     print("wrote", OUT / "schema_architecture.png")
