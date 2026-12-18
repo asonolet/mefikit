@@ -191,6 +191,7 @@ de longue vie relèvent du premier cas [8].
 | Aspect | Fortran | C | C++ | Rust |
 |---|---|---|---|---|
 | Performance des boucles | référence | référence | référence | au niveau mesuré (partie suivante) |
+| Débogage et profilage | gdb, Valgrind | gdb, Valgrind, perf | gdb, Valgrind, perf, sanitizers | gdb, Valgrind, perf ; sanitizers en nightly |
 | Sûreté mémoire | partielle (bornes optionnelles) | non garantie | non garantie | garantie dans le code sûr, à la compilation |
 | Compétition de données | non vérifiée | non vérifiée | non vérifiée | rejetée à la compilation (`Send`/`Sync`) |
 | Construction et dépendances | par projet | par projet | par projet (CMake et autres) | un outil unique : Cargo |
@@ -693,7 +694,7 @@ sur toute une application HPC, et que `cutile-rs`, `cuda-oxide` et
 `std::offload` sont plus jeunes. Les deux écosystèmes coexistent, et
 l'écosystème Rust GPU progresse rapidement.
 
-# Intelligence artificielle et développement en Rust
+# Développement assisté par IA
 
 ## Le compilateur, premier filtre des propositions automatiques
 
@@ -745,6 +746,25 @@ spécifications et des diffs restent indispensables [33]. Le compilateur
 garantit la cohérence du code. La justesse des résultats reste l'affaire
 des tests.
 
+Deux propriétés structurelles renforcent la boucle. La première est
+l'uniformité du corpus public : disposition Cargo unique, formatage
+`rustfmt` appliqué partout, `clippy` dans les intégrations continues,
+documentation générée : les modèles voient un code Rust plus homogène
+que celui des écosystèmes sans discipline d'outillage, et reproduisent
+des motifs idiomatiques, y compris les idiomes de gestion d'erreur. La
+seconde est la verbosité même de Rust : ce qu'un brouillon automatique
+laisse volontiers implicite (qui possède la donnée, quelle durée de vie
+a la référence, quel cas d'erreur est retourné, quel partage entre fils
+est permis) doit être écrit explicitement, et le compilateur le renvoie
+aussitôt s'il manque ou se contredit. L'assistance automatisée excelle
+alors à produire des variantes d'algorithmes connus, les tests qui les
+entourent, les refactorisations suggérées par la compilation ; elle reste
+faible à inventer les invariants d'une opération nouvelle (conditions
+sous lesquelles une intersection est exacte, un recouvrement conforme,
+une reconstruction stable au bord) et à arbitrer les compromis
+d'interface. Ces décisions demeurent humaines, et le langage les rend
+visibles plutôt que latentes.
+
 ## Traduire du C vers Rust avec des agents
 
 Le programme TRACTOR de la DARPA (« Translating All C to Rust », lancé en
@@ -791,27 +811,6 @@ sans message d'erreur. Le contexte qui pousse ces programmes est aussi
 défensif : lors de l'AI Cyber Challenge de la DARPA (2025), des systèmes
 autonomes ont trouvé 86 pour cent des failles plantées sur 54 millions de
 lignes de code et en ont corrigé 68 pour cent [53].
-
-## Un corpus uniforme et une verbosité qui force l'explicite
-
-Deux propriétés structurelles renforcent la boucle. La première est
-l'uniformité du corpus public : disposition Cargo unique, formatage
-`rustfmt` appliqué partout, `clippy` dans les intégrations continues,
-documentation générée : les modèles voient un code Rust plus homogène
-que celui des écosystèmes sans discipline d'outillage, et reproduisent
-des motifs idiomatiques, y compris les idiomes de gestion d'erreur. La
-seconde est la verbosité même de Rust : ce qu'un brouillon automatique
-laisse volontiers implicite (qui possède la donnée, quelle durée de vie
-a la référence, quel cas d'erreur est retourné, quel partage entre fils
-est permis) doit être écrit explicitement, et le compilateur le renvoie
-aussitôt s'il manque ou se contredit. L'assistance automatisée excelle
-alors à produire des variantes d'algorithmes connus, les tests qui les
-entourent, les refactorisations suggérées par la compilation ; elle reste
-faible à inventer les invariants d'une opération nouvelle (conditions
-sous lesquelles une intersection est exacte, un recouvrement conforme,
-une reconstruction stable au bord) et à arbitrer les compromis
-d'interface. Ces décisions demeurent humaines, et le langage les rend
-visibles plutôt que latentes.
 
 ## Exemple mefikit : un projet mixte, cœur manuel et fonctionnalités assistées
 
