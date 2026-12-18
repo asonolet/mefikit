@@ -89,7 +89,8 @@ réécritures Rust en 2025 et les porte avec un support de quinze ans en
 version LTS [39]. Microsoft présente à RustConf 2026 des preuves
 d'équivalence automatisées, avec SAW et Z3, qui valident des réécritures
 de code C++ en Rust avant leur mise en service [47]. Firefox intègre des
-crates Rust par FFI dans un navigateur C++ mature [45]. Le fil BorrowSanitizer
+crates Rust par FFI (interface d'appel vers un autre langage) dans un
+navigateur C++ mature [45]. Le fil BorrowSanitizer
 de la même conférence part du constat que Rust entre dans des applications
 C++ critiques du noyau Linux à Chromium [48].
 
@@ -127,17 +128,11 @@ La quatrième est la baisse de la barrière d'entrée : formations dédiées
 développement assisté où le compilateur statue sur les propositions [33].
 La cinquième est la baisse du coût de migration. Le programme TRACTOR de
 la DARPA finance depuis 2024 la traduction automatique de C ancien vers
-Rust [50]. Son premier rapport d'évaluation, mené par le MIT Lincoln
-Laboratory et publié en octobre 2026, mesure six équipes sur 150 tests et
-deux projets réels : jusqu'à 98,7 pour cent de tests réussis, 17,8 pour
-cent d'échec en moyenne, et 4 pour cent de surcoût médian pour l'équipe la
-plus rapide [51]. La méthode nous concerne directement : traduire en
-gardant des tests, comparer les résultats avant et après sur les mêmes
-entrées, et garder une revue
-humaine là où les tests ne suffisent pas. Microsoft décrit la même
-trajectoire en production : entre janvier 2025 et février 2026, ses agents
-sont passés de code Rust qui ne compile pas à la modernisation de grandes
-bases C et C++ avec une automatisation significative [52].
+Rust [50], et son premier rapport d'évaluation indépendant mesure six
+équipes sur 150 tests [51]. La méthode nous concerne directement : traduire
+en gardant des tests, comparer les résultats avant et après sur les mêmes
+entrées, et garder une revue humaine là où les tests ne suffisent pas ;
+Microsoft décrit la même trajectoire en production [52].
 Il y a dix ans, les briques manquaient encore pour brancher un outil de
 calcul sur MPI, BLAS et Python de façon durable. Elles existent, et les
 centres les testent. C'est ce croisement qui explique l'arrivée de Rust en
@@ -206,7 +201,8 @@ de longue vie relèvent du premier cas [8].
 
 ## Sûreté mémoire et concurrence sans compétition de données
 
-Le système de propriété et d'emprunts de Rust interdit à la compilation
+Le système de propriété et d'emprunts de Rust (qui vérifie quel code possède
+et peut lire ou modifier chaque donnée) interdit à la compilation
 les accès après libération, les doubles libérations et les dépassements
 de tableaux, sans ramasse-miettes et sans pause imprévisible : le coût
 des vérifications strictement nécessaires est nul à l'exécution, parce
@@ -386,8 +382,9 @@ par `#[derive(Equivalence)]`), sur OpenMPI, MPICH et MS-MPI, avec génération
 des bindings adaptée à chaque implémentation [17]. Ses limites actuelles
 sont explicites : la communication unilatérale (RMA) et les entrées-sorties
 parallèles MPI ne sont pas encore exposées côté Rust. Au-dessus de MPI,
-deux travaux montrent la direction. Lamellar, runtime PGAS et de tâches
-écrit en Rust au Pacific Northwest National Laboratory, présente des
+deux travaux montrent la direction. Lamellar, runtime PGAS (mémoire globale
+partitionnée) et de tâches écrit en Rust au Pacific Northwest National
+Laboratory, présente des
 performances comparables aux implémentations C, C++ et Chapel sur un
 sous-ensemble de la suite BALE. Le code `unsafe` est confiné au runtime
 et les applications utilisent des tableaux distribués en Rust sûr
@@ -409,7 +406,11 @@ fois, fige la chaîne de production par `rust-toolchain.toml`, et la même
 commande `cargo test` statue partout. Le même code source, avec les mêmes
 versions de dépendances verrouillées et le même compilateur épinglé, donne
 le même résultat sur un poste de travail et sur un calculateur. C'est la
-reproductibilité, et elle facilite les comparaisons entre machines. La publication sur crates.io génère
+reproductibilité, et elle facilite les comparaisons entre machines. Elle ne
+garantit pas un résultat identique au bit près : comme en C++ ou Fortran,
+si l'ordre des additions change avec le découpage parallèle, les derniers
+chiffres peuvent différer ; le même code, les mêmes versions et le même
+découpage donnent le même résultat. La publication sur crates.io génère
 la documentation sur docs.rs ; la publication Python par Maturin produit,
 d'après la configuration d'intégration continue de mefikit, de l'ordre
 d'une centaine de configurations binaires (plateformes croisées avec les
@@ -455,7 +456,7 @@ NPB-Rust [2], HPCCG en Rust [9] et le module Open MPI en Rust [7] en
 marquent les jalons publics. La figure \ref{fig:rust-timeline} situe ces
 étapes entre 2021 et 2026.
 
-![Jalons publics de Rust pour le calcul scientifique, 2021-2026 : études comparatives, formation, runtimes et benchmarks, puis atelier dédié et RustConf 2026.](figs/rust_timeline.png){#fig:rust-timeline}
+![Jalons publics de Rust pour le calcul scientifique, 2021-2026 : études comparatives, formation, runtimes et benchmarks, traduction assistée et sécurité, atelier dédié et RustConf 2026.](figs/rust_timeline.png){#fig:rust-timeline}
 
 Mefikit, bibliothèque de maillages portée par le laboratoire, s'inscrit dans ce
 paysage comme un exemple de projet complet : cœur Rust écrit à la main,
@@ -600,7 +601,8 @@ d'un backend du compilateur. Plusieurs projets la structurent.
 CubeCL (Tracel, le projet derrière le framework d'apprentissage Burn)
 définit un DSL embarqué par macro `#[cube]` : la fonction Rust est
 réécrite en une représentation intermédiaire propre, spécialisée à la
-compilation par `comptime` aux formes réelles et autotunée au premier
+compilation par `comptime` (valeurs calculées à la compilation) aux formes
+réelles et autotunée au premier
 lancement, puis abaissée vers CUDA, ROCm/HIP, Metal, SPIR-V/Vulkan, WGSL
 ou un runtime CPU [22]. L'API publique est encore en alpha (ruptures
 possibles entre versions mineures), mais le système est exploité en
@@ -682,6 +684,27 @@ par le mapping dispositif, `dyn Trait` non supporté [24].
 | Portabilité GPU | Vulkan, Metal, DX12, WebGPU, CUDA | multi-fabricants (CubeCL) ou NVIDIA (cutile, cuda-oxide) | NVIDIA, AMD, Intel via LLVM Offload |
 | Contrôle des threads | dans le langage de kernel | implicite (tuiles) ou explicite (SIMT) | implicite, par le compilateur |
 | Maturité | production (Firefox, Servo, Deno) | Burn en production ; cutile-rs utilisé par Grout et mistral.rs, API encore précoce | finition en cours, stabilisation non demandée |
+
+## Portabilité : Kokkos, SYCL, OpenMP et les briques Rust
+
+Les couches de portabilité historiques du HPC, OpenMP, SYCL et Kokkos,
+restent des références : Kokkos fournit des espaces d'exécution et de
+mémoire, et des motifs parallèles portables sur CPU et GPU, avec un long
+historique sur calculateurs et une gouvernance HPSF [16]. Pour un code C++
+existant, les adopter est souvent la voie la plus directe. Côté Rust, les
+recoupements sont réels et les briques progressent : Rayon pour le CPU,
+`rsmpi` pour le distribué, `wgpu`, CubeCL, `cutile-rs`, `cuda-oxide` et
+`std::offload` pour le GPU. CubeCL vise comme Kokkos la performance
+portable multi-backend, avec spécialisation à la compilation et autotuning ;
+il est utilisé en production par Burn ainsi que dans Grout et mistral.rs
+[22][23][30]. `cutile-rs` et `cuda-oxide` ouvrent la voie NVIDIA [23], et
+`std::offload` celle d'un déportement par le compilateur [24]. Les périmètres
+et la maturité diffèrent : Kokkos est une bibliothèque HPC complète,
+éprouvée à grande échelle, tandis que CubeCL est un langage de noyaux et un
+runtime JIT encore en alpha, davantage centré sur les noyaux de calcul que
+sur toute une application HPC, et que `cutile-rs`, `cuda-oxide` et
+`std::offload` sont plus jeunes. Les deux écosystèmes coexistent, et
+l'écosystème Rust GPU progresse rapidement.
 
 # Intelligence artificielle et développement en Rust
 

@@ -186,17 +186,21 @@ def timeline():
     events = [
         (2021, "Étude N-corps C/Rust (CLEI)\nperformance et effort", 1),
         (2023, "EPCC : CFD Rust vs C/Fortran\nmodule Open MPI en Rust (SC-W)", -1),
-        (2024, "Formation IN2P3 Rust numérique\nLamellar (PNNL, SC24)", 1),
-        (2025, "NPB-Rust (arXiv)\nredémarrage Rust CUDA", -1),
+        (
+            2024,
+            "Formation IN2P3 Rust numérique\nLamellar (PNNL, SC24)\nTRACTOR (DARPA)",
+            1,
+        ),
+        (2025, "NPB-Rust (arXiv)\nredémarrage Rust CUDA\nAIxCC (DARPA)", -1),
         (
             2026,
-            "Atelier Scientific Computing in Rust\nNVIDIA CUDA Rust, RustConf Montréal",
+            "Atelier Scientific Computing in Rust\nNVIDIA CUDA Rust, RustConf Montréal\nRapport TRACTOR (MIT LL)",
             1,
         ),
     ]
-    fig, ax = plt.subplots(figsize=(11, 4.6), dpi=200)
+    fig, ax = plt.subplots(figsize=(11, 5.1), dpi=200)
     ax.set_xlim(2020.6, 2026.6)
-    ax.set_ylim(-2.2, 2.2)
+    ax.set_ylim(-2.4, 2.4)
     ax.axis("off")
     ax.axhline(0, color=NAVY, lw=2.4)
     for year, label, side in events:
