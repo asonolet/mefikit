@@ -780,9 +780,7 @@ le package `mefikit` et un seuil plancher en échec si elle passe dessous.
 La validation numérique procède par recoupement : mêmes géométries chez
 MEDCoupling et solutions analytiques (masses, aires, champs transférés)
 sont comparées avant toute mesure de performance, et les bancs d'essai
-complets sont publiés avec le projet. Le job de benchmarks automatiques en
-intégration continue est pour l'instant commenté dans la configuration : il
-n'y a pas encore de suivi automatique des régressions de performance.
+complets sont publiés avec le projet.
 
 La figure \ref{fig:validation} résume cette chaîne de validation, de la
 proposition de code aux bancs d'essai publiés.
