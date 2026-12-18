@@ -807,35 +807,34 @@ que les tests ne peuvent qu'échantillonner.
 ## Développement par IA
 
 Le développement par IA, avec des modèles de langage, occupe une part
-croissante du projet. Le compilateur Rust statue de façon déterministe et
-rapide : chaque
-proposition de code y est statuée en quelques secondes, l'erreur y est
-localisée dans le type ou l'emprunt fautif, et l'analyse statique signale les
-motifs suspects avant l'exécution. Les erreurs les plus fréquentes des
-brouillons automatiques (variable non définie, type confondu entre indice et
-valeur, accès concurrent à une donnée mutée) sont celles
-que le système de types et l'emprunt rejettent à la compilation, avec un
-message exploitable par le modèle lui-même pour corriger sa proposition
-suivante. La boucle de développement qui en résulte est courte et vérifiable :
-compilateur, analyse statique érigée en erreur, suite de tests du cœur et
-tests Python, puis, là où ni les uns ni les autres ne suffisent, le
-recoupement avec les résultats de MEDCoupling sur géométries identiques et
-avec des solutions analytiques, qui établissent la justesse des valeurs
-calculées là où le compilateur ne garantit que la cohérence structurelle.
-Le développement par IA a ses limites. Il excelle à produire des variantes
-d'algorithmes connus, à écrire
-les tests qui les entourent et à appliquer les raffinements que la compilation
-suggère ; il reste faible à inventer les invariants
-géométriques d'une opération nouvelle, qu'il s'agisse des conditions sous
-lesquelles une intersection est exacte, un recouvrement conforme ou une
-reconstruction stable au bord, et à décider des compromis d'interface. Ces
-décisions demeurent humaines. En revanche, lorsque la conception est
-arrêtée, le coût de mise en
-œuvre vérifiée d'un algorithme déjà borné est sensiblement réduit, et le
-langage y contribue par sa verbosité même. Ce que Rust exige d'explicite est
-ce qu'un brouillon automatique a tendance à laisser implicite :
-la propriété des données, les cas d'erreur, la vivacité des références, que le
-compilateur rappelle aussitôt.
+croissante du projet, et il marche bien. Le compilateur Rust y joue un rôle
+central : il répond en quelques secondes, de façon déterministe, et désigne la
+ligne, le type ou l'emprunt en cause. Les erreurs les plus fréquentes des
+propositions générées (variable non définie, confusion entre indice et valeur,
+écriture concurrente sur une donnée partagée) sont aussi celles que le système
+de types et le contrôle d'emprunts rejettent dès la compilation. Le message
+d'erreur est assez précis pour que le modèle corrige sa proposition à
+l'itération suivante.
+
+La boucle de travail est donc courte : compiler, passer l'analyse statique (les
+avertissements de clippy sont traités comme des erreurs), exécuter les tests
+du cœur et les tests Python. Là où ces contrôles ne suffisent pas, la
+validation numérique tranche : les résultats sont recoupés avec MEDCoupling
+sur des géométries identiques et avec des solutions analytiques. Le
+compilateur garantit la cohérence du code, le recoupement garantit la justesse
+des valeurs.
+
+Le développement par IA a aussi ses limites, bien identifiées en pratique. Il
+décline bien les algorithmes connus, écrit les tests correspondants et applique
+les corrections suggérées par le compilateur. En revanche, il ne sait pas
+inventer les invariants géométriques d'une opération nouvelle (conditions
+d'exactitude d'une intersection, critères de conformité d'un recouvrement,
+stabilité d'une reconstruction au bord) ni arbitrer les compromis d'interface :
+ces décisions restent humaines. Une fois la conception fixée, le coût de mise
+en œuvre vérifiée d'un algorithme déjà spécifié diminue sensiblement. Rust y contribue par sa rigueur : propriété des données, cas
+d'erreur et durée de vie des références doivent être explicites, alors qu'une
+proposition automatique les laisse souvent implicites. Le compilateur le
+signale immédiatement.
 
 # Conclusion et perspectives
 
