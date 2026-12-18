@@ -74,36 +74,15 @@ def champ_cube():
 
 
 def extrusion_courbe():
-    x, y = np.meshgrid(np.linspace(0.0, 1.0, 5), np.linspace(0.0, 1.0, 5))
-    coords = np.c_[x.flatten(), y.flatten()]
-    conn = np.array(
-        [
-            [0, 1],
-            [1, 6],
-            [6, 5],
-            [5, 0],
-            [6, 7],
-            [7, 12],
-            [12, 11],
-            [11, 6],
-            [12, 17],
-            [17, 16],
-            [16, 11],
-        ],
-        dtype=np.uintp,
-    )
-    base = mf.UMesh(coords)
-    base.add_regular_block("VERTEX", np.arange(13, 22, dtype=np.uintp)[..., np.newaxis])
-    base.add_regular_block("SEG2", conn)
-    base.add_regular_block("QUAD4", np.array([[3, 4, 9, 8]], dtype=np.uintp))
-
-    n = 50
+    # Curvilinear sweep (extrude_curv): a 2D base is swept along a half-circle.
+    base = mf.build_cmesh([0.0, 1.0], [0.0, 1.0])
+    n = 20
     line = np.c_[
-        np.sin(np.linspace(0.0, np.pi, n)),
+        np.zeros(n),
         np.cos(np.linspace(0.0, np.pi, n)),
-        np.linspace(0.0, 4.0, n),
+        np.sin(np.linspace(0.0, np.pi, n)),
     ]
-    extruded = base.extrude_parallel(line)
+    extruded = base.extrude_curv(line)
     pl = pv.Plotter(window_size=(1200, 950))
     pl.add_mesh(extruded.to_pyvista(dim="all"), show_edges=True, color=FILL)
     save(pl, "extrusion_courbe.png")

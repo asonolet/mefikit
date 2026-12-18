@@ -105,8 +105,8 @@ maillages vers MEDCoupling en mémoire. Il ajoute à côté une implémentation 
 on maîtrise entièrement le code. Le remplacement progressif d'un tel outil se
 justifie par des besoins précis : les langages, les outillages et les pratiques
 ont changé en vingt ans, certains algorithmes présentent des faiblesses
-structurelles et certaines méthodes aux performances limitantes demandaient à
-être challengée.
+structurelles et certaines méthodes aux performances limitées demandaient à
+être challengées.
 
 Trois limites ont motivé le projet. La première est la performance sur les
 maillages réels, en particulier les maillages polyédriques issus de générateurs
@@ -116,7 +116,7 @@ opérations, alors même qu'elle conditionne les couplages répétés. Rust a ic
 un avantage structurel : l'absence de compétition de données entre threads est
 garantie à la compilation, ce qui rend la parallélisation des parcours lourds
 sûre par construction. La remise à plat de MEDCoupling a permis aussi de
-développer un nouvel algorithme de couplage conservatif, plus adapté au cas
+développer un nouvel algorithme de couplage conservatif, plus adapté aux cas
 polyédriques.
 
 La deuxième limite est l'ergonomie. MEDCoupling a
@@ -126,10 +126,10 @@ et quelques algorithmes géométriques ne donnent pas des résultats robustes.
 Son API C++ est très large, seulement documentée par la Doxygen, mal
 adaptée aux utilisateurs Python : découvrabilité
 faible, code verbeux. Mefikit part de la philosophie inverse : l'utilisateur
-manipule des objets de haut niveau, comme des expressions composables, pas des tableaux d'indices, et la
-bibliothèque interprète ces expressions en code natif, en parallélisant les
-filtres sélectifs quand c'est utile. Les tableaux d'indices restent accessibles
-si besoin, mais ce n'est pas le mode par défaut.
+manipule des objets de haut niveau, comme des expressions composables, pas des
+tableaux d'indices, et la bibliothèque interprète ces expressions en code
+natif, en parallélisant les filtres sélectifs quand c'est utile. Les tableaux
+d'indices restent accessibles si besoin, mais ce n'est pas le mode par défaut.
 
 La troisième limite est la facilité d'évolution et de diffusion. Les progrès
 substantiels accomplis dans les dernières années en
@@ -141,11 +141,11 @@ procédures de construction maison propres à chaque plateforme. Ajouter une op�
 nouvelle, la tester et la livrer sur de nombreuses machines doit coûter peu,
 faute de quoi une bibliothèque vieillit avec ses utilisateurs.
 
-La version 0.8, désormais publiée, ajoute notamment les champs aux nœuds et
+La version 0.8 ajoute notamment les champs aux nœuds et
 porte mefikit à un niveau de maturité comparable à celui de MEDCoupling sur le
 socle commun : lecture et écriture MED, topologie, géométrie et transferts
-conservatifs. Sur plusieurs algorithmes, mefikit est même devant en terme de
-fonctionnalité, comme concernant l'empreinte quadratique ou les opérations
+conservatifs. Sur plusieurs algorithmes, mefikit est même devant en termes de
+fonctionnalité, comme pour l'empreinte quadratique ou les opérations
 booléennes de maillages bidimensionnels. Le travail restant porte surtout sur
 la meilleure prise en charge des formats VTK et CGNS, sur l'intégration au C++
 et dans un contexte HPC.
@@ -155,11 +155,13 @@ et dans un contexte HPC.
 Mefikit s'adresse aux trois étapes de la chaîne : la préparation des maillages
 (construction, topologie, géométrie), le couplage (transferts de champs entre
 discrétisations, y compris en calcul distribué) et le post-traitement
-(sélections, réductions, extractions, gestion de séries temporelles). Cette transversalité
-en borne aussi le périmètre. Aucun solveur n'y est intégré : les codes de
-calcul conservent la responsabilité de la physique discrétisée, des schémas numériques
-et de l'orchestration des couplages. Ce n'est pas non plus un générateur de maillages tetraèdriques :
-il peut générer des maillages réguliers (hexas) par blocs, ou il reçoit les fichiers des générateurs externes (smesh).
+(sélections, réductions, extractions, gestion de séries temporelles). Cette
+transversalité en borne aussi le périmètre. Aucun solveur n'y est intégré : les
+codes de calcul conservent la responsabilité de la physique discrétisée, des
+schémas numériques et de l'orchestration des couplages. Ce n'est pas non plus
+un générateur de maillages tétraédriques : il peut générer des maillages
+réguliers (hexaèdres) par blocs, ou recevoir les fichiers des générateurs
+externes (smesh).
 Mefikit ne choisit pas de format fédérateur et ne remplace pas les outils de
 visualisation : il lit et écrit plusieurs formats établis et propose des
 conversions en mémoire. Chaque chaîne conserve ainsi ses générateurs, ses
@@ -214,16 +216,16 @@ cette hypothèse, et la couverture des champs lus est contrôlée avant traiteme
 
 ## Construction, topologie et géométrie : préparer et réparer les maillages
 
-La préparation d'un modèle commence par la construction : grilles cartésiennes
-, extrusions droites ou courbes d'une base bidimensionnelle vers le
-volume, assemblage manuel de blocs à partir de coordonnées et de
-connectivités fournies. L'extrusion décline en trois
-saveurs : `extrude` empile les copies de la base le long d'un axe existant,
-`extrude_parallel` balaye le long d'une ligne 3D quelconque en gardant des
-couches parallèles, et `extrude_curv` suit une courbe, ce qui convient aux
-tuyaux ou aux pales. Dans tous les cas, chaque bloc monte d'une dimension :
-un `VERTEX` devient un `SEG2`, un `SEG2` un `QUAD4`, un `QUAD4` un `HEX8`.
-La figure \ref{fig:extrusion} montre une extrusion parallèle suivant un arc.
+La préparation d'un modèle commence par la construction : grilles cartésiennes,
+extrusions droites ou courbes d'une base bidimensionnelle vers le volume,
+assemblage manuel de blocs à partir de coordonnées et de connectivités
+fournies. L'extrusion décline en trois saveurs : `extrude` empile les copies
+de la base le long d'un axe existant, `extrude_parallel` balaye le long d'une
+ligne 3D quelconque en gardant des couches parallèles, et `extrude_curv` suit
+une courbe, ce qui convient aux tuyaux ou aux pales. Dans tous les cas, chaque
+bloc monte d'une dimension : un `VERTEX` devient un `SEG2`, un `SEG2` un
+`QUAD4`, un `QUAD4` un `HEX8`. La figure \ref{fig:extrusion} montre une
+extrusion courbe, une base bidimensionnelle balayée le long d'un demi-cercle.
 
 ![Extrusion courbe d'une base bidimensionnelle le long d'une trajectoire circulaire. Le volume obtenu est directement utilisable comme maillage tridimensionnel.](figs/extrusion_courbe.png){#fig:extrusion}
 
@@ -253,9 +255,13 @@ modifient le maillage au lieu d'en retourner un nouveau.
 La couture rend conformes des blocs maillés
 indépendamment, en découpant les faces d'interface pour les faire coïncider
 avec celles de leurs voisines, y compris lorsque les discrétisations
-diffèrent. Trois blocs ainsi recollés forment un seul maillage polyédrique
-conforme, dont les faces d'interface ont été découpées pour coïncider avec
-celles de leurs voisines (figure \ref{fig:couture}) :
+diffèrent. Sur un maillage déjà assemblé, `conformize` fait le même travail
+d'empreinte des interfaces non conformes, tandis que `is_conform` contrôle un
+maillage et renvoie un rapport détaillant les défauts et leur localisation
+(faces non conformes, nœuds confondus, cellules qui se chevauchent). Trois
+blocs ainsi recollés forment un seul maillage polyédrique conforme, dont les
+faces d'interface ont été découpées pour coïncider avec celles de leurs
+voisines (figure \ref{fig:couture}) :
 
 ![Couture de trois blocs maillés indépendamment. Les faces d'interface sont découpées pour rendre l'assemblage conforme, et le résultat est un maillage polyédrique unique.](figs/couture.png){#fig:couture}
 
@@ -268,11 +274,12 @@ illustre ces cinq résultats sur deux grilles décalées.
 
 ![Superposition de deux grilles bidimensionnelles décalées : union, intersection, différence, différence symétrique et empreinte dans les deux sens. L'empreinte conserve le domaine tout en raffinant la discrétisation.](figs/overlay_booleens.png){#fig:superposition}
 
-L'empreinte a été étendue aux éléments quadratiques. Le bord d'un élément quadratique (`TRI6`, `TRI7`,
-`QUAD8`, `QUAD9`, `QPOLY`) est un arc de cercle passant par ses extrémités et
-son nœud médian. L'intersection d'arcs est calculée exactement, et les
-morceaux produits ont de nouveaux nœuds médians recalculés sur les cercles
-d'origine. La surface courbe est donc conservée à une tolérance près. La figure \ref{fig:empreinte} montre une cellule
+L'empreinte a été étendue aux éléments quadratiques. Le bord d'un élément
+quadratique (`TRI6`, `TRI7`, `QUAD8`, `QUAD9`, `QPOLY`) est un arc de cercle
+passant par ses extrémités et son nœud médian. L'intersection d'arcs est
+calculée exactement, et les morceaux produits ont de nouveaux nœuds médians
+recalculés sur les cercles d'origine. La surface courbe est donc conservée à
+une tolérance près. La figure \ref{fig:empreinte} montre une cellule
 quadratique découpée par un rectangle : les morceaux produits suivent les arcs
 du bord d'origine, et la surface exacte est conservée.
 
@@ -385,7 +392,7 @@ les autres cellules gardant leurs valeurs d'origine.
 
 ![Réécriture locale d'un champ : la région centrale, délimitée par une sélection, a été remplacée par sa moyenne régionale, le reste du maillage conservant le champ initial.](figs/champ_regional.png){#fig:champ-regional}
 
-Les champs ne sont pas que scalaires. Un champ vectoriel ou tensoriel
+Les champs ne sont pas tous scalaires. Un champ vectoriel ou tensoriel
 s'exprime avec les mêmes opérateurs : produit scalaire et matriciel par
 `(f @ g)` ou `f.dot(g)`, extraction d'une composante par indexation. Les
 normales des éléments de surface s'obtiennent par la primitive `Normal` (et
@@ -440,8 +447,8 @@ opposés (figure \ref{fig:selection}), extraits en sous-maillage :
 
 Les analyses régionales deviennent alors directes. Calculer le volume total des
 cellules chaudes et leur température moyenne, ou isoler une région sphérique
-pour l'extraire en maillage autonome, devient une question posée au maillage
-plutôt qu'un programme de filtrage de tableaux. L'exemple complet des «
+pour l'extraire en maillage autonome, revient à poser une question au maillage
+plutôt qu'à écrire un programme de filtrage de tableaux. L'exemple complet des «
 bulles » de la documentation applique ce principe à un cas complet : quinze sphères
 sont réunies en une sélection, stockées dans un groupe, fissurées hors de la
 matrice, séparées en
@@ -543,9 +550,8 @@ mobiles : l'opérateur est préparé une fois sur les centres sources, puis
 appliqué à tout champ scalaire, sur les cellules sources, sur un maillage
 cible ou en des points arbitraires, et ses composantes entrent dans le langage
 d'expressions ordinaire. Une reconstruction de degré un reproduit exactement
-les champs affines, vérifié à la précision machine dans la documentation,
-tandis que la qualité sur champ lisse dépend du nombre de voisines et du
-noyau de distance, meilleurs à l'intérieur du domaine qu'au bord. Le nombre de voisines `k` et le noyau de distance (`Constant`,
+les champs affines, vérifié à la précision machine dans la documentation.
+Le nombre de voisines `k` et le noyau de distance (`Constant`,
 `InverseDistance`, `CompactSupport`, `Gaussian`) règlent le compromis entre
 fidélité locale et lissage : un petit `k` suit mieux un champ lisse, un grand
 `k` lisse davantage mais dégrade le bord, où toutes les voisines sont d'un
@@ -560,7 +566,7 @@ flèches suivent la direction du gradient analytique sur la grille régulière.
 ![Gradient reconstruit par moindres carrés mobiles sur les centres sources d'une grille régulière, superposé au champ scalaire d'origine.](figs/gradient.png){#fig:gradient}
 
 Le transfert conservatif distribué prolonge la liste : le
-maillage parallèle est découpé par processus et où seuls les échanges
+maillage parallèle est découpé par processus, et seuls les échanges
 effectivement nécessaires transitent entre processus. L'opérateur reste
 préparé une fois et appliqué localement ; son extension parallèle ne change
 ni l'interface ni le résultat, vérifié identique au calcul séquentiel.
@@ -671,8 +677,9 @@ sont présents, au travers de l'extra `mefikit[io]`.
 Mefikit est un logiciel libre, publié sous licence MIT ou Apache 2.0 au choix
 de l'utilisateur, développé publiquement sur GitHub, comme MEDCoupling dans
 l'écosystème SALOME. Une infrastructure partagée par de nombreux codes doit
-rester auditable et redistribuable sans dépendance à un éditeur unique. La licence permissive adoptée autorise
-l'usage industriel comme la redistribution, et le développement ouvert rend
+rester auditable et redistribuable sans dépendance à un éditeur unique. La
+licence permissive adoptée autorise l'usage industriel comme la redistribution,
+et le développement ouvert rend
 le code, les tests et l'historique des décisions inspectables par tous les
 utilisateurs. La bibliothèque est maintenue avec des versions numérotées, un
 journal des changements tenu automatiquement à chaque version, une
@@ -772,10 +779,9 @@ le package `mefikit` et un seuil plancher en échec si elle passe dessous.
 La validation numérique procède par recoupement : mêmes géométries chez
 MEDCoupling et solutions analytiques (masses, aires, champs transférés)
 sont comparées avant toute mesure de performance, et les bancs d'essai
-complets sont publiés avec le projet. Un point de méthode, factuel : le
-job de benchmarks automatiques en intégration continue est pour l'instant
-commenté dans la configuration, il n'y a donc pas encore de suivi automatique
-des régressions de performance.
+complets sont publiés avec le projet. Le job de benchmarks automatiques en
+intégration continue est pour l'instant commenté dans la configuration : il
+n'y a pas encore de suivi automatique des régressions de performance.
 
 La figure \ref{fig:validation} résume cette chaîne de validation, de la
 proposition de code aux bancs d'essai publiés.
@@ -832,9 +838,9 @@ compilateur le renvoie aussitôt.
 # Conclusion et perspectives
 
 Mefikit vise à reprendre progressivement le rôle de MEDCoupling dans les
-chaînes de simulation, à toutes les étapes, sans se substituer aux solveurs. Les parties précédentes en ont détaillé les
-mécanismes. Restent les acquis déjà en service et les perspectives
-d'intégration.
+chaînes de simulation, à toutes les étapes, sans se substituer aux solveurs.
+Les parties précédentes en ont détaillé les mécanismes. Restent les acquis déjà
+en service et les perspectives d'intégration.
 
 ## Acquis présents
 
@@ -846,8 +852,8 @@ sont déjà parallélisés entre threads sans risque de compétition de données
 et le transfert conservatif existe en
 version distribuée pour le calcul réparti. La diffusion automatisée est en
 service : une centaine de configurations de paquets binaires en une vingtaine
-de minutes, le package Rust sur crates.io, la documentation en ligne. La
-couche Python idiomatique et les conversions vers MEDCoupling,
+de minutes, le package Rust sur crates.io, la documentation en ligne. S'y
+ajoutent la couche Python idiomatique et les conversions vers MEDCoupling,
 PyVista et meshio. Tous ces points ont été mesurés ou vérifiés sur des cas
 repérables dans la documentation publiée avec le projet.
 
