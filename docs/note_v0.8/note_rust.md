@@ -131,11 +131,9 @@ Rust [50]. Son premier rapport d'évaluation, mené par le MIT Lincoln
 Laboratory et publié en octobre 2026, mesure six équipes sur 150 tests et
 deux projets réels : jusqu'à 98,7 pour cent de tests réussis, 17,8 pour
 cent d'échec en moyenne, et 4 pour cent de surcoût médian pour l'équipe la
-plus rapide [51]. Ces programmes visent d'abord des logiciels critiques
-exposés, comme des systèmes d'exploitation ou des bibliothèques de
-cryptographie. Nos codes de simulation le sont moins. Mais la méthode nous
-concerne directement : traduire en gardant des tests, comparer les
-résultats avant et après sur les mêmes entrées, et garder une revue
+plus rapide [51]. La méthode nous concerne directement : traduire en
+gardant des tests, comparer les résultats avant et après sur les mêmes
+entrées, et garder une revue
 humaine là où les tests ne suffisent pas. Microsoft décrit la même
 trajectoire en production : entre janvier 2025 et février 2026, ses agents
 sont passés de code Rust qui ne compile pas à la modernisation de grandes
@@ -159,9 +157,8 @@ Trois classes de défauts et de maintenance reviennent sans cesse. La première 
 la sûreté mémoire, c'est-à-dire l'absence d'erreurs d'accès à la mémoire.
 Une synthèse Google de 2024 estime qu'environ 70 pour cent des
 vulnérabilités graves des grands codebases C et C++ sont de telles
-erreurs [4]. Pour nos codes de simulation, l'enjeu n'est pas d'abord la
-sécurité réseau : nos logiciels ne sont guère exposés. L'enjeu est la
-fiabilité des résultats. Dépassements de tableaux, lectures après
+erreurs [4]. Pour nos codes de simulation, l'enjeu est la fiabilité des
+résultats. Dépassements de tableaux, lectures après
 libération et écritures concurrentes produisent des résultats faux ou des
 heures de calculateur perdues, et les tests ne peuvent que les
 échantillonner.
@@ -777,15 +774,13 @@ extraient des spécifications formelles vérifiées avec Verus. La leçon est
 directe pour nous : ce qui rend une traduction crédible, ce n'est pas la
 vitesse de génération, ce sont les tests conservés, les comparaisons avant
 et après, et les preuves là où elles existent. Pour un code de simulation,
-l'enjeu premier n'est pas l'exposition réseau de la DARPA. C'est un code
-traduit qui produit les mêmes résultats, plus facile à relire et à faire
-évoluer, avec moins d'erreurs d'accès à la mémoire qui faussent un calcul
+le bénéfice est un code traduit qui produit les mêmes résultats, plus
+facile à relire et à faire évoluer, avec moins d'erreurs d'accès à la
+mémoire qui faussent un calcul
 sans message d'erreur. Le contexte qui pousse ces programmes est aussi
 défensif : lors de l'AI Cyber Challenge de la DARPA (2025), des systèmes
 autonomes ont trouvé 86 pour cent des failles plantées sur 54 millions de
-lignes de code et en ont corrigé 68 pour cent [53]. Nos codes ne sont pas
-les cibles de ces programmes, mais ils bénéficient des mêmes outils de
-traduction et de vérification.
+lignes de code et en ont corrigé 68 pour cent [53].
 
 ## Un corpus uniforme et une verbosité qui force l'explicite
 
