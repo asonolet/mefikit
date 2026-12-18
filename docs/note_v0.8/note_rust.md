@@ -29,8 +29,9 @@ La thèse défendue tient en trois points. Premièrement, Rust atteint le
 niveau de performance de C, Fortran et C++ sur les noyaux mesurés, tout en
 garantissant à la compilation l'absence d'erreurs de mémoire et de
 compétition de données dans le code sûr : les études de l'EPCC sur un
-modèle de mécanique des fluides [1], la suite NPB portée en Rust [2] et
-les travaux sur l'infrastructure MPI aboutissent à ce constat.
+modèle de mécanique des fluides [1], la suite de benchmarks NAS Parallel
+Benchmarks (NPB) portée en Rust [2] et les travaux sur l'infrastructure
+MPI aboutissent à ce constat.
 Deuxièmement, l'essentiel du gain pour un outil de calcul ne se situe pas
 dans les boucles, mais dans le génie logiciel : un outil unique pour la
 construction, les dépendances, les tests, l'analyse statique et la
@@ -73,8 +74,9 @@ longue vie.
 ## Fortran, C et C++ : références établies et coût de maintenance
 
 Fortran reste excellent pour le calcul numérique tabulaire : la suite NPB
-en témoigne. Son noyau FT exploite le type complexe natif, absent de C++
-et de Rust [2]. C et C++ portent l'essentiel des
+en témoigne ; l'un de ses noyaux, consacré aux transformées de Fourier
+complexes, exploite le type complexe natif, absent de C++ et de Rust [2].
+C et C++ portent l'essentiel des
 bibliothèques d'infrastructure du calcul haute performance, de MPI aux
 solveurs creux. Les codes existants, leurs résultats validés et
 l'expertise de leurs équipes constituent un actif qu'aucun langage ne
@@ -240,15 +242,11 @@ signes portés par le type, sans conversions implicites. Le rapport
 technique de l'EPCC, centre de calcul d'Édimbourg, rend compte d'un
 modèle de mécanique des fluides réimplémenté en Rust, C et Fortran, en
 sériel et en parallèle, sur plusieurs tailles : en sériel, Rust est aussi
-performant que C et Fortran [1]. La suite de benchmarks NAS Parallel
-Benchmarks portée en Rust (NPB-Rust) donne, en séquentiel, un temps
-global 1,23 pour cent plus lent que Fortran et 5,59 pour cent plus rapide
-que C++. Les écarts par noyau sont contrastés : de $-30$ pour cent
-sur CG face à C++ à $+18$ pour cent sur FT face à Fortran, noyau à
-transformées de Fourier complexes où le type complexe natif de Fortran
-explique l'écart [2]. La figure \ref{fig:rust-npb} rassemble ces écarts.
-
-![NPB-Rust, version séquentielle : écarts relatifs de temps d'exécution par noyau, Rust face à Fortran et face à C++, d'après Martins et al. [2]. La plupart des écarts restent à quelques pour cent ; CG et LU favorisent nettement Rust face à C++, FT favorise Fortran.](figs/rust_npb.png){#fig:rust-npb}
+performant que C et Fortran [1]. Sa version portée en Rust, NPB-Rust,
+donne en séquentiel un temps global 1,23 pour cent plus lent que Fortran et
+5,59 pour cent plus rapide que C++ [2]. Les écarts varient selon les
+noyaux ; le type complexe natif de Fortran explique notamment l'écart sur le
+noyau de transformées de Fourier complexes.
 
 Les autres études convergent. L'étude N-corps de Costanzo et al. conclut
 que Rust maintient une performance acceptable tout en réduisant l'effort
@@ -385,9 +383,9 @@ sont explicites : la communication unilatérale (RMA) et les entrées-sorties
 parallèles MPI ne sont pas encore exposées côté Rust. Au-dessus de MPI,
 deux travaux montrent la direction. Lamellar, runtime PGAS (mémoire globale
 partitionnée) et de tâches écrit en Rust au Pacific Northwest National
-Laboratory, présente des
-performances comparables aux implémentations C, C++ et Chapel sur un
-sous-ensemble de la suite BALE. Le code `unsafe` est confiné au runtime
+Laboratory, présente des performances comparables aux implémentations en
+C et C++ et à celles du langage parallèle Chapel, sur plusieurs noyaux de
+communication et de calcul distribué. Le code `unsafe` est confiné au runtime
 et les applications utilisent des tableaux distribués en Rust sûr
 [6] ; le module de mémoire partagée d'Open MPI réécrit en Rust [7] montre
 que même l'infrastructure MPI elle-même est un candidat naturel. Le NERSC,
