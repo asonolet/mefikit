@@ -121,8 +121,10 @@ polyédriques.
 
 La deuxième limite est l'ergonomie. MEDCoupling a
 accumulé ses fonctionnalités au fil de l'eau, souvent pour un besoin
-particulier : la couverture n'est pas uniforme selon les concepts et les cas,
-et quelques algorithmes géométriques ne donnent pas des résultats robustes.
+particulier : la couverture n'est pas uniforme selon les concepts et les cas
+(la superposition bidimensionnelle repose sur `Intersect2DMeshes`, la frontière
+interne sur `buildInnerBoundaryAlongM1Group`), et quelques algorithmes
+géométriques ne donnent pas des résultats robustes.
 Son API C++ est très large, seulement documentée par la Doxygen, mal adaptée
 aux utilisateurs Python, dont la découvrabilité est faible et le code verbeux.
 Mefikit part de la philosophie inverse : l'utilisateur manipule des expressions
@@ -138,8 +140,8 @@ coûteux à mobiliser dans un environnement historiquement fondé sur C++ et des
 procédures de construction maison propres à chaque plateforme. Ajouter une opération
 nouvelle, la tester et la livrer sur de nombreuses machines doit coûter peu.
 
-La version 0.8 ajoute notamment les champs aux nœuds et
-porte mefikit à un niveau de maturité comparable à celui de MEDCoupling sur le
+La version 0.8 ajoute notamment les champs aux nœuds et porte mefikit à un
+niveau comparable à celui de MEDCoupling en complétude et en performance sur le
 socle commun : lecture et écriture MED, topologie, géométrie et transferts
 conservatifs. Sur plusieurs algorithmes, mefikit est même devant en termes de
 fonctionnalité, comme pour l'empreinte quadratique ou les opérations
