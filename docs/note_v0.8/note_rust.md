@@ -122,7 +122,10 @@ d'interface : les réécritures d'utilitaires système d'Ubuntu 25.10,
 `coreutils` (uutils) et `sudo` (sudo-rs), en sont un exemple industriel
 livré avec un support de quinze ans [39]. Les deux voies ne s'opposent
 pas : la première s'applique à chaud sur un code existant, la seconde
-repense le cœur et son interface.
+repense le cœur et son interface. La figure \ref{fig:rust-migration} les
+résume et indique, pour chacune, les catégories de code concernées.
+
+![Deux voies de portage d'un code C++ : à gauche la migration par les coutures, qui remplace des composants et conserve l'interopérabilité à chaque frontière interne ; à droite la réécriture complète, qui rassemble le cœur en Rust et limite l'interopérabilité aux interfaces extérieures.](figs/rust_schema_migration.png){#fig:rust-migration}
 
 Deux projets documentent la seconde voie à grande échelle. Le programme
 TRACTOR de la DARPA finance depuis 2024 la traduction automatique de C
@@ -367,7 +370,10 @@ PyO3 avec Maturin produit les extensions Python distribuées en wheels
 binaires. La discipline qui rend l'ensemble tenable est celle que mefikit
 applique : le cœur contient toute la logique, les bindings ne convertissent
 que les types et traduisent les erreurs. Validation, invariants et règles
-de repli vivent une seule fois.
+de repli vivent une seule fois. La figure \ref{fig:rust-interop} résume
+ces interfaces autour du cœur Rust.
+
+![Interfaces d'un cœur Rust : Python par PyO3 et Maturin, C et Fortran par l'ABI C et bindgen, C++ par cxx ; conversions et copies aux frontières.](figs/rust_schema_interop.png){#fig:rust-interop}
 
 RustConf 2026 a aussi traité cette couture : Divya
 Chakarwarti (Google) y présente les motifs de conception qui transforment

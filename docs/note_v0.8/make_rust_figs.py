@@ -11,6 +11,10 @@ Produces, next to this script in ``figs/``:
   reaction-diffusion kernel, 1024x1024 grid, 100 steps.
 - ``rust_timeline.png``: milestones 2021-2026 (studies, training, runtimes,
   RustConf 2026).
+- ``rust_schema_interop.png``: interfaces around a Rust core (Python/PyO3,
+  C/bindgen, C++/cxx).
+- ``rust_schema_migration.png``: the two migration paths (incremental by
+  seams vs complete rewrite) with the corresponding code categories.
 - ``rust_schema_gpu.png``: the three ways of programming GPUs from Rust.
 - ``rust_schema_boucle_ia.png``: AI-assisted development loop with the Rust
   compiler as a fast checker.
@@ -82,6 +86,14 @@ def arrow(ax, xy1, xy2, label=None, lx=0, ly=0, color=NAVY, lw=1.6):
             fontsize=10,
             color=color,
         )
+
+
+def bi_arrow(ax, xy1, xy2, color=NAVY, lw=1.6):
+    ax.add_patch(
+        FancyArrowPatch(
+            xy1, xy2, arrowstyle="<|-|>", mutation_scale=16, color=color, lw=lw
+        )
+    )
 
 
 # --------------------------------------------------------------------------
@@ -356,8 +368,216 @@ def schema_boucle_ia():
     print("wrote", OUT / "rust_schema_boucle_ia.png")
 
 
+# --------------------------------------------------------------------------
+# Interoperability: interfaces around a Rust core
+# --------------------------------------------------------------------------
+def schema_interop():
+    fig, ax = plt.subplots(figsize=(11, 5.2), dpi=200)
+    ax.set_xlim(0, 11)
+    ax.set_ylim(0, 5.2)
+    ax.axis("off")
+
+    box(
+        ax,
+        7.6,
+        0.75,
+        3.1,
+        3.85,
+        NAVY,
+        NAVY,
+        "Cœur Rust\nalgorithmes,\ndonnées,\nvalidation",
+        fs=12,
+    )
+    box(
+        ax,
+        0.3,
+        3.95,
+        3.0,
+        0.8,
+        STEEL,
+        NAVY,
+        "Python\n(NumPy, PyVista, notebooks)",
+        fs=10,
+    )
+    box(
+        ax,
+        0.3,
+        2.4,
+        3.0,
+        0.8,
+        STEEL,
+        NAVY,
+        "C et Fortran\n(bibliothèques existantes)",
+        fs=10,
+    )
+    box(
+        ax,
+        0.3,
+        0.85,
+        3.0,
+        0.8,
+        STEEL,
+        NAVY,
+        "C++\n(solveurs, codes de simulation)",
+        fs=10,
+    )
+
+    bi_arrow(ax, (3.4, 4.35), (7.5, 4.35))
+    bi_arrow(ax, (3.4, 2.8), (7.5, 2.8))
+    bi_arrow(ax, (3.4, 1.25), (7.5, 1.25))
+
+    ax.text(
+        5.45,
+        4.68,
+        "PyO3 + Maturin (wheels)\ncopie des tableaux à la frontière",
+        ha="center",
+        va="center",
+        fontsize=9.5,
+        color=NAVY,
+    )
+    ax.text(
+        5.45,
+        3.13,
+        "ABI C stable\nbindgen (en-têtes C)",
+        ha="center",
+        va="center",
+        fontsize=9.5,
+        color=NAVY,
+    )
+    ax.text(
+        5.45,
+        1.58,
+        "cxx\ninterface vérifiée des deux côtés",
+        ha="center",
+        va="center",
+        fontsize=9.5,
+        color=NAVY,
+    )
+    ax.text(
+        5.5,
+        0.22,
+        "Le cœur reste en Rust ; conversions et copies seulement aux frontières (ex. tableaux NumPy).",
+        ha="center",
+        fontsize=10.5,
+        color=GREY,
+    )
+    fig.tight_layout()
+    fig.savefig(OUT / "rust_schema_interop.png", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print("wrote", OUT / "rust_schema_interop.png")
+
+
+# --------------------------------------------------------------------------
+# Migration: progressive by seams vs complete rewrite
+# --------------------------------------------------------------------------
+def schema_migration():
+    fig, ax = plt.subplots(figsize=(11.5, 5.25), dpi=200)
+    ax.set_xlim(0, 11.5)
+    ax.set_ylim(0.55, 5.7)
+    ax.axis("off")
+
+    box(ax, 0.3, 5.05, 5.3, 0.55, STEEL, NAVY, "Migration par les coutures", fs=11.5)
+    box(ax, 5.9, 5.05, 5.3, 0.55, NAVY, NAVY, "Réécriture complète", fs=11.5)
+
+    # Left mini-schema: C++ code with one Rust component replaced behind a seam.
+    box(ax, 0.5, 3.9, 1.9, 0.85, LIGHT, STEEL, "Code C++\nexistant", color=NAVY, fs=10)
+    box(ax, 3.5, 3.9, 1.9, 0.85, LIGHT, STEEL, "Composant\nRust", color=NAVY, fs=10)
+    bi_arrow(ax, (2.48, 4.32), (3.42, 4.32), color=ACCENT)
+    ax.text(
+        2.95,
+        3.52,
+        "interopérabilité à chaque couture",
+        ha="center",
+        fontsize=9.2,
+        color="#8a4712",
+    )
+
+    # Right mini-schema: one Rust core, only external interfaces at the edge.
+    box(ax, 5.95, 3.9, 1.1, 0.85, LIGHT, STEEL, "Python", color=NAVY, fs=9.5)
+    box(
+        ax,
+        7.5,
+        3.85,
+        2.0,
+        0.95,
+        NAVY,
+        NAVY,
+        "Cœur\nRust",
+        fs=10.5,
+    )
+    box(ax, 10.0, 3.9, 1.1, 0.85, LIGHT, STEEL, "C++ /\nFortran", color=NAVY, fs=9)
+    bi_arrow(ax, (7.12, 4.32), (7.46, 4.32), color=ACCENT)
+    bi_arrow(ax, (9.54, 4.32), (9.94, 4.32), color=ACCENT)
+    ax.text(
+        8.55,
+        3.52,
+        "interopérabilité aux interfaces extérieures",
+        ha="center",
+        fontsize=9.2,
+        color="#8a4712",
+    )
+
+    left_lines = [
+        "• Production : oui, continuité de service",
+        "• Taille : grande base C++ existante",
+        "• Dépendances : nombreuses, à conserver",
+        "• Interfaces : stables, à préserver",
+        "• Interopérabilité : à chaque couture C++/Rust",
+        "• Rythme : remplacement composant par composant",
+        "• Validation : tests d'équivalence à chaque étape",
+    ]
+    right_lines = [
+        "• Production : code neuf, prototype ou migration planifiée",
+        "• Taille : base petite à moyenne, ou composant autonome",
+        "• Dépendances : limitées ou isolables",
+        "• Interfaces : extérieures, à repenser",
+        "• Interopérabilité : aux seules interfaces extérieures",
+        "• Rythme : bascule complète du cœur",
+        "• Validation : comparaison avant/après, spécifications",
+    ]
+    for x, lines in ((0.3, left_lines), (5.9, right_lines)):
+        ax.add_patch(
+            FancyBboxPatch(
+                (x, 1.25),
+                5.3,
+                2.05,
+                boxstyle="round,pad=0.02,rounding_size=0.04",
+                facecolor="#edf2f7",
+                edgecolor=STEEL,
+                linewidth=1.4,
+            )
+        )
+        ax.text(
+            x + 0.18,
+            3.12,
+            "\n".join(lines),
+            ha="left",
+            va="top",
+            fontsize=9.5,
+            color=NAVY,
+            linespacing=1.55,
+        )
+
+    ax.text(
+        5.75,
+        0.85,
+        "Les deux voies gardent l'interopérabilité aux frontières ; le choix dépend de la production, de la taille et des dépendances.",
+        ha="center",
+        fontsize=10.5,
+        color=GREY,
+    )
+    fig.tight_layout()
+    fig.savefig(
+        OUT / "rust_schema_migration.png", bbox_inches="tight", facecolor="white"
+    )
+    plt.close(fig)
+    print("wrote", OUT / "rust_schema_migration.png")
+
+
 if __name__ == "__main__":
     rayon_scaling()
     timeline()
+    schema_interop()
+    schema_migration()
     schema_gpu()
     schema_boucle_ia()
