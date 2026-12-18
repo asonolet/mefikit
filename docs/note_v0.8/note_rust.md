@@ -35,7 +35,7 @@ Deuxièmement, l'essentiel du gain pour un outil de calcul ne se situe pas
 dans les boucles, mais dans le génie logiciel : un outil unique pour la
 construction, les dépendances, les tests, l'analyse statique et la
 documentation, des interfaces fines vers Python et C++, et un écosystème
-parallèle (Rayon et les fils scopés en mémoire partagée, MPI en mémoire
+parallèle (Rayon et les threads scopés en mémoire partagée, MPI en mémoire
 distribuée), déjà utilisable et mesuré. Troisièmement, ces propriétés se
 renforcent mutuellement avec le développement assisté par modèle de
 langage : le compilateur Rust fournit à l'outil de génération un oracle
@@ -70,7 +70,7 @@ calculateurs. C'est cette cohérence entre les trois couches, plus encore
 que la performance des boucles, qui distingue Rust pour les outils de
 longue vie.
 
-## Fortran, C et C++ : des références établies, un coût de maintenance réel
+## Fortran, C et C++ : références établies et coût de maintenance
 
 Fortran reste excellent pour le calcul numérique tabulaire : la suite NPB
 en témoigne. Son noyau FT exploite le type complexe natif, absent de C++
@@ -102,7 +102,7 @@ utilisateurs. C'est sur ces trois classes (mémoire, concurrence,
 maintenance) que Rust change la donne, sans rien céder sur
 les boucles.
 
-## Migrer du C et du C++ vers Rust
+## Migrer vers Rust : coutures et réécriture
 
 RustConf 2026 a consacré un fil de sessions à la migration de code C ou
 C++ vers Rust. Un atelier, « C-to-Rust, Beyond the Basics », y était
@@ -149,8 +149,7 @@ vulnérabilités de sûreté mémoire environ mille fois inférieure en Rust
 qu'en C et C++, des changements quatre fois moins souvent annulés après
 mise en production, et des revues de code raccourcies d'environ un quart
 [4]. Canonical a remplacé des utilitaires système d'Ubuntu par des
-réécritures Rust en 2025 et les porte avec un support de quinze ans en
-version LTS [39]. Firefox intègre des crates Rust par FFI (interface
+réécritures Rust [39]. Firefox intègre des crates Rust par FFI (interface
 d'appel vers un autre langage) dans un navigateur C++ mature [45]. Le fil
 BorrowSanitizer de la même conférence part du constat que Rust entre dans
 des applications C++ critiques du noyau Linux à Chromium [48].
@@ -182,7 +181,7 @@ calcul sur MPI, BLAS et Python de façon durable. Elles existent, et les
 centres les testent. C'est ce croisement qui explique l'arrivée de Rust en
 HPC à ce moment précis.
 
-## Positionnement : un cœur Rust branché sur les bibliothèques établies
+## Positionnement : un cœur Rust, des interfaces vers l'existant
 
 Rust ne remplace ni les solveurs, ni les générateurs de maillages, ni les
 bibliothèques d'algèbre linéaire éprouvées, ni les implémentations MPI.
@@ -200,19 +199,9 @@ un langage compilé sûr et concurrent, là où Julia vise le prototypage
 performant ; le choix dépend du projet, et les projets d'infrastructure
 de longue vie relèvent du premier cas [8].
 
-| Aspect | Fortran | C | C++ | Rust |
-|---|---|---|---|---|
-| Performance des boucles | référence | référence | référence | au niveau mesuré (partie suivante) |
-| Débogage et profilage | gdb, Valgrind | gdb, Valgrind, perf | gdb, Valgrind, perf, sanitizers | gdb, Valgrind, perf ; sanitizers en nightly |
-| Sûreté mémoire | partielle (bornes optionnelles) | non garantie | non garantie | garantie dans le code sûr, à la compilation |
-| Compétition de données | non vérifiée | non vérifiée | non vérifiée | rejetée à la compilation (`Send`/`Sync`) |
-| Construction et dépendances | par projet | par projet | par projet (CMake et autres) | un outil unique : Cargo |
-| Diffusion Python / HPC | bindings ad hoc | bindings ad hoc | bindings ad hoc | PyO3/Maturin (wheels), Spack, crates.io |
-| Parallèle mémoire partagée | OpenMP | OpenMP, pthreads | OpenMP, threads | bibliothèque standard, Rayon |
-
 # Avantages de Rust pour le calcul scientifique
 
-## Sûreté mémoire et concurrence sans compétition de données
+## Sûreté mémoire et concurrence
 
 Le système de propriété et d'emprunts de Rust (qui vérifie quel code possède
 et peut lire ou modifier chaque donnée) interdit à la compilation
@@ -221,7 +210,7 @@ de tableaux, sans ramasse-miettes et sans pause imprévisible : le coût
 des vérifications strictement nécessaires est nul à l'exécution, parce
 qu'elles ont été acquittées une fois par le compilateur. Le même système
 garantit l'absence de compétition de données : un programme accepté peut
-partager des données entre fils d'exécution, et le compilateur refuse
+partager des données entre threads d'exécution, et le compilateur refuse
 toute écriture concurrente non synchronisée. Pour un parcours parallèle
 sur un grand maillage ou un grand tableau, l'absence de compétition de
 données n'est donc plus une discipline de relecture. C'est une propriété
@@ -281,10 +270,10 @@ sur cette suite, tout en étant compétitif sur la plupart des noyaux [2].
 Ce sont des coûts d'implémentation identifiés et corrigeables, au même
 titre que les écarts entre compilateurs C++ sur un noyau donné.
 
-## Multithreading : Rayon, fils scopés et vectorisation
+## Parallélisme en mémoire partagée : Rayon, threads scopés et vectorisation
 
-La bibliothèque standard fournit les fils d'exécution et, depuis Rust
-1.63, les fils scopés, qui empruntent des données locales avec vérification
+La bibliothèque standard fournit les threads d'exécution et, depuis Rust
+1.63, les threads scopés, qui empruntent des données locales avec vérification
 des emprunts. Sur cette base, Rayon met en œuvre un ordonnanceur à vol de
 travail (*work stealing*) : les itérateurs parallèles `par_iter` se
 découpent dynamiquement, ce qui traite proprement les charges irrégulières
@@ -307,21 +296,20 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 ```
 
 La figure \ref{fig:rust-rayon} donne des mesures effectuées pour cette note
-sur une station de travail (Intel i5-8365U, 4 cœurs physiques et 8 fils
-logiques, médiane de trois exécutions, compilation release). Un produit
-matriciel dense $1024^3$ en ordre i-k-j, lignes distribuées par
-`chunks_mut`, est accéléré d'un facteur 4,0 dès 4 fils, le plafond physique
-de la machine. Un noyau de réaction-diffusion de Gray-Scott sur grille
-$1024 \times 1024$ (deux champs, 100 pas, même idiome) atteint un facteur
-2,3 à 8 fils et sature plus tôt, parce qu'il est borné par la bande
-passante mémoire. Le scaling suit donc les cœurs physiques quand le
-calcul est borné par les opérations, et la bande passante quand il est
-borné par les données. À RustConf 2026, le retour d'expérience d'Eric Karl
+sur une station de travail (Intel i5-8365U, 4 cœurs, 1 à 4 threads,
+médiane de trois exécutions, compilation release). Un produit matriciel
+dense $1024^3$ en ordre i-k-j, lignes distribuées par `chunks_mut`, est
+accéléré d'un facteur 4,4 à 4 threads. Un noyau de réaction-diffusion de
+Gray-Scott sur grille $1024 \times 1024$ (deux champs, 100 pas, même
+idiome) atteint un facteur 2,0 à 4 threads et sature plus tôt, parce qu'il
+est borné par la bande passante mémoire. Le scaling suit donc les cœurs
+quand le calcul est borné par les opérations, et la bande passante quand
+il est borné par les données. À RustConf 2026, le retour d'expérience d'Eric Karl
 sur un pipeline d'imagerie médicale porté de Python à Rust illustre le
 même écosystème en production, avec Tokio pour l'asynchrone, Rayon pour
 le CPU et le GPU pour l'inférence [35].
 
-![Scaling Rayon mesuré pour cette note (station i5-8365U, 4 cœurs / 8 fils, médiane de trois exécutions). Le GEMM dense suit les cœurs physiques jusqu'à 4 fils (facteur 4,0) ; le noyau Gray-Scott, borné par la bande passante, sature à 2,3. Protocole et code dans `make_rust_figs.py`.](figs/rust_rayon_scaling.png){#fig:rust-rayon}
+![Scaling Rayon mesuré pour cette note (station i5-8365U, 4 cœurs, 1 à 4 threads, médiane de trois exécutions). Le GEMM dense suit les cœurs jusqu'à 4 threads (facteur 4,4) ; le noyau Gray-Scott, borné par la bande passante, sature à 2,0. Protocole et code dans `make_rust_figs.py`.](figs/rust_rayon_scaling.png){#fig:rust-rayon}
 
 Côté vectorisation, le compilateur vectorise les boucles d'itérateurs
 simples comme en C++, et l'explicitation de l'aliasing par `&`/`&mut`
@@ -358,7 +346,7 @@ Julia, et un dépôt petsc-rs expérimental existe sous l'organisation
 PETSc du GitLab depuis 2021 [49]. Il n'est pas question de réécrire PETSc
 en Rust.
 
-## Interopérabilité : C, C++, Fortran et Python depuis le même cœur
+## Interopérabilité : C, C++, Fortran et Python
 
 Un outil de calcul ne vit jamais seul : il est lu depuis Python dans le
 pré-traitement, lié dans un code C++ de simulation, et alimenté par des
@@ -386,7 +374,7 @@ Les traitements internes opèrent sur des vues. Le coût est circonscrit
 aux échanges avec l'extérieur, là où l'alternative C++ historique paie le
 même prix en procédures de construction multiplateformes.
 
-## MPI, PGAS et calcul distribué
+## Calcul distribué : MPI et PGAS
 
 Les briques de base du calcul distribué existent en Rust. La crate
 `rsmpi` expose MPI 3.1 depuis Rust (communications point à point et
@@ -407,7 +395,7 @@ l'un des grands centres américains, documente depuis 2025 l'usage de Rust
 pour ses utilisateurs HPC (modules, documentation et écosystème curaté
 pour des chercheurs familiers de C++, OpenMP et MPI mais non de Rust [40]).
 
-## Génie logiciel modernisé : un seul outil, de Cargo aux wheels
+## Génie logiciel : un seul outil, de Cargo aux wheels
 
 Le gain le plus durable tient à l'outillage. Cargo est à la fois le
 compilateur pilote, le gestionnaire de dépendances résolues dans un
@@ -431,10 +419,7 @@ versions de CPython) en une vingtaine de minutes, avec publication
 automatisée sur PyPI ; l'empaquetage Spack sert les environnements de
 calcul intensif. Lorsque la matrice doit évoluer, on régénère le fichier
 d'intégration continue et l'on relance : le coût de portage cesse d'être
-proportionnel au nombre de plateformes. La keynote de RustConf 2026 de
-Jon Seager illustre la même mécanique à grande échelle : Ubuntu 25.10 a
-remplacé des utilitaires système par des réécritures Rust, et Ubuntu
-26.04 LTS les porte avec un engagement de support de quinze ans [39].
+proportionnel au nombre de plateformes.
 
 L'écosystème dépasse le HPC : Polars, moteur de requêtes sur DataFrames
 écrit en Rust et exposé en Python et en Rust, exécute ses requêtes en
@@ -443,7 +428,7 @@ disque quand les données dépassent la mémoire [20]. Burn et Candle
 fournissent des frameworks d'apprentissage et d'inférence en Rust, avec
 des backends GPU ; GeoRust (`geo`, GeoArrow) couvre la donnée géospatiale.
 
-## De la station de travail au calculateur HPC
+## Portabilité : un seul code, de la station au calculateur HPC
 
 La même source sert les deux mondes. Sur la station : `cargo test`, les
 wheels Python pour les notebooks et le pré-traitement, la compilation
@@ -563,7 +548,7 @@ ont été livrés en 2025 [25]. `rust-gpu`, enfin, compile Rust vers SPIR-V
 pour Vulkan, en nightly épinglée [25]. La session de Christian Legnitto à
 RustConf 2026, « Making GPUs Feel Native in Rust », pose la question
 suivante : faire du GPU une cible ordinaire du compilateur, où le code
-Rust habituel (fils, SIMD) tourne sans bibliothèque spéciale. Il en
+Rust habituel (threads, SIMD) tourne sans bibliothèque spéciale. Il en
 présente un prototype [31].
 
 ## Voie 3 : `std::offload` et LLVM Offload, le déportement par le compilateur
@@ -690,7 +675,7 @@ que celui des écosystèmes sans discipline d'outillage, et reproduisent
 des motifs idiomatiques, y compris les idiomes de gestion d'erreur. La
 seconde est la verbosité même de Rust : ce qu'un brouillon automatique
 laisse volontiers implicite (qui possède la donnée, quelle durée de vie
-a la référence, quel cas d'erreur est retourné, quel partage entre fils
+a la référence, quel cas d'erreur est retourné, quel partage entre threads
 est permis) doit être écrit explicitement, et le compilateur le renvoie
 aussitôt s'il manque ou se contredit. L'assistance automatisée excelle
 alors à produire des variantes d'algorithmes connus, les tests qui les
@@ -785,7 +770,7 @@ les noyaux des suites publiques : l'EPCC [1], NPB-Rust [2], l'étude
 N-corps [3] et HPCCG [9] convergent, avec des écarts par noyau de l'ordre
 de quelques pour cent et des explications identifiées lorsqu'ils
 s'écartent. Le parallélisme en mémoire partagée est utilisable et sûr par
-construction (fils scopés et Rayon), avec un scaling mesuré qui suit les
+construction (threads scopés et Rayon), avec un scaling mesuré qui suit les
 cœurs physiques sur le calcul borné par les opérations
 (figure \ref{fig:rust-rayon}). En mémoire distribuée existent déjà
 `rsmpi` [17], un runtime PGAS en Rust sûr [6] et la preuve qu'un

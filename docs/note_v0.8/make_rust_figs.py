@@ -21,7 +21,7 @@ Only matplotlib (and its bundled DejaVu fonts) is required. The Rayon scaling
 numbers were measured with two small standalone programs (dense GEMM in
 i-k-j order with rows distributed by ``par_chunks_mut``, and a two-field
 Gray-Scott stencil with disjoint mutable row chunks) on an Intel i5-8365U
-(4 physical cores, 8 logical threads).
+(4 cores, 1 to 4 threads).
 """
 
 from pathlib import Path
@@ -126,9 +126,9 @@ def npb_rust():
 # 3) Rayon scaling measured on this workstation (see module docstring)
 # --------------------------------------------------------------------------
 def rayon_scaling():
-    threads = np.array([1, 2, 4, 8])
-    gemm_t = np.array([0.5778, 0.3094, 0.1433, 0.1448])  # median of 3 runs
-    gs_t = np.array([1.1401, 0.5899, 0.5073, 0.4908])
+    threads = np.array([1, 2, 3, 4])
+    gemm_t = np.array([0.6875, 0.3694, 0.2147, 0.1551])  # median of 3 runs
+    gs_t = np.array([1.0931, 0.5936, 0.5716, 0.5559])
     gemm_sp = gemm_t[0] / gemm_t
     gs_sp = gs_t[0] / gs_t
     fig, ax = plt.subplots(figsize=(8.5, 4.8), dpi=200)
@@ -163,11 +163,11 @@ def rayon_scaling():
             color="#8a4712",
             weight="bold",
         )
-    ax.set_xscale("log", base=2)
+    ax.set_xlim(0.7, 4.3)
     ax.set_xticks(threads, threads)
-    ax.set_xlabel("Fils d'exécution (pool Rayon)", fontsize=11)
-    ax.set_ylabel("Accélération vs 1 fil", fontsize=11)
-    ax.set_ylim(0, 9)
+    ax.set_xlabel("Threads d'exécution (pool Rayon)", fontsize=11)
+    ax.set_ylabel("Accélération vs 1 thread", fontsize=11)
+    ax.set_ylim(0, 5.5)
     ax.legend(fontsize=10, frameon=False, loc="upper left")
     ax.spines[["top", "right"]].set_visible(False)
     ax.grid(axis="y", color="#d5dee8", lw=0.8)
