@@ -6,6 +6,9 @@ Run with the repository environment, from this directory or anywhere:
 
 Produces, next to this script in ``figs/``:
 
+- ``rust_npb.png``: NPB-Rust sequential relative time differences vs Fortran
+  and C++ per kernel (Martins et al., 2025, Table II), with plain-language
+  kernel labels.
 - ``rust_rayon_scaling.png``: measured Rayon scaling on this workstation
   (median of 3 runs, release build): dense GEMM 1024^3 and a Gray-Scott
   reaction-diffusion kernel, 1024x1024 grid, 100 steps.
@@ -82,6 +85,48 @@ def arrow(ax, xy1, xy2, label=None, lx=0, ly=0, color=NAVY, lw=1.6):
             fontsize=10,
             color=color,
         )
+
+
+# --------------------------------------------------------------------------
+# NPB-Rust: sequential relative differences (Martins et al., Table II)
+# --------------------------------------------------------------------------
+def npb_rust():
+    kernels = [
+        "Calculs\nindépendants\n(EP)",
+        "Gradient\nconjugué\n(CG)",
+        "Transformée\nde Fourier\n(FT)",
+        "Tri\nd'entiers\n(IS)",
+        "Multigrille\n(MG)",
+        "Tridiagonal\npar blocs\n(BT)",
+        "Pentadiagonal\n(SP)",
+        "Gauss-Seidel\n(LU)",
+    ]
+    # Relative execution-time difference of Rust vs Fortran / vs C++ (%),
+    # Martins et al. 2025, Table II. Negative = Rust faster.
+    vs_fortran = [3.23, -2.92, 18.18, -1.62, 1.67, -7.31, 0.75, -6.54]
+    vs_cpp = [5.77, -29.92, 12.93, 0.0, -11.54, 2.44, -3.91, -19.21]
+    x = np.arange(len(kernels))
+    w = 0.38
+    fig, ax = plt.subplots(figsize=(11.5, 5.4), dpi=200)
+    ax.bar(
+        x - w / 2, vs_fortran, w, label="Rust vs Fortran", color=STEEL, edgecolor=NAVY
+    )
+    ax.bar(x + w / 2, vs_cpp, w, label="Rust vs C++", color=ACCENT, edgecolor="#8a4712")
+    ax.axhline(0, color=NAVY, lw=1.2)
+    ax.fill_between([-0.6, 7.6], -5, 5, color=LIGHT, alpha=0.45, zorder=0)
+    ax.text(7.55, 6.0, "bande ±5 % : parité", fontsize=10, color=GREY, ha="right")
+    ax.set_xticks(x, kernels, fontsize=9)
+    ax.set_xlabel("Noyaux NPB (nom courant et sigle)", fontsize=11)
+    ax.set_ylabel(
+        "Écart de temps d'exécution (%)\nnégatif = Rust plus rapide", fontsize=11
+    )
+    ax.legend(fontsize=10, frameon=False, loc="lower left")
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.tick_params(axis="y", labelsize=11)
+    fig.tight_layout()
+    fig.savefig(OUT / "rust_npb.png", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print("wrote", OUT / "rust_npb.png")
 
 
 # --------------------------------------------------------------------------
@@ -357,6 +402,7 @@ def schema_boucle_ia():
 
 
 if __name__ == "__main__":
+    npb_rust()
     rayon_scaling()
     timeline()
     schema_gpu()

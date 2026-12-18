@@ -246,7 +246,10 @@ performant que C et Fortran [1]. Sa version portée en Rust, NPB-Rust,
 donne en séquentiel un temps global 1,23 pour cent plus lent que Fortran et
 5,59 pour cent plus rapide que C++ [2]. Les écarts varient selon les
 noyaux ; le type complexe natif de Fortran explique notamment l'écart sur le
-noyau de transformées de Fourier complexes.
+noyau de transformées de Fourier complexes. La figure \ref{fig:rust-npb}
+détaille ces écarts par noyau, avec leur nom courant.
+
+![NPB-Rust, version séquentielle : écart de temps d'exécution par noyau, avec le nom courant et le sigle, Rust face à Fortran et face à C++ (négatif = Rust plus rapide). D'après Martins et al. [2].](figs/rust_npb.png){#fig:rust-npb}
 
 Les autres études convergent. L'étude N-corps de Costanzo et al. conclut
 que Rust maintient une performance acceptable tout en réduisant l'effort
