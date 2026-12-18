@@ -337,9 +337,12 @@ derrière le même trait quand les performances de BLAS/LAPACK sur la
 machine cible sont requises. La limite actuelle, documentée par une
 évaluation HPC de 2025, est l'algèbre linéaire creuse distribuée : les
 outils creux en Rust pur sont en maturation et les grands solveurs
-distribués restent à brancher par interopérabilité [11]. C'est un chantier
-identifié, pas un blocage. Il se traite exactement comme le reste du
-positionnement : par bindings, sans réécrire PETSc en Rust.
+distribués restent à brancher par interopérabilité [11]. Le chantier est
+identifié, et il avance par bindings : la roadmap de PETSc liste des
+bindings Rust parmi ses axes de développement, aux côtés de Python et
+Julia, et un dépôt petsc-rs expérimental existe sous l'organisation
+PETSc du GitLab depuis 2021 [49]. Il n'est pas question de réécrire PETSc
+en Rust.
 
 ## Interopérabilité : C, C++, Fortran et Python depuis le même cœur
 
@@ -469,8 +472,8 @@ développeurs scientifiques, lassés de l'ergonomie de C++, cherchent
 l'ergonomie, la maintenabilité et la performance à la fois [12]. Cette
 formation s'inscrit dans l'école d'été Gray-Scott du LAPP (IN2P3/CNRS) et
 du HLRS, reconduite en 2025 sur place et en ligne, dont l'édition 2026
-(EuroCC France) place Rust dans la liste des langages enseignés aux côtés
-de C++17/20, CUDA, Fortran, Python et Julia, et des outils de profilage
+(hub principal au LAPP, EuroCC France) enseigne Rust aux côtés de
+C++17/20, CUDA, Fortran, Python et Julia, et des outils de profilage
 habituels du HPC [13].
 
 La deuxième forme est le code de recherche. Philippe Helluy (IRMA,
@@ -800,7 +803,7 @@ publiés [14] et de bibliothèques partagées en développement, dont mefikit.
 
 Les perspectives portent sur la maturation des briques restantes plutôt que
 sur les acquis. La première est un chantier identifié par les évaluations
-HPC [11][17] : l'algèbre creuse distribuée et les fonctionnalités MPI
+HPC [11][17][49] : l'algèbre creuse distribuée et les fonctionnalités MPI
 avancées (communications unilatérales, entrées-sorties parallèles). La
 deuxième est la stabilisation de
 `std::offload` et de `std::autodiff`, et la convergence des projets GPU
@@ -991,3 +994,8 @@ Proofs with SAW and Z3*. RustConf 2026.
 
 [48] McCormack, I. *BorrowSanitizer: Securing Rust Across Foreign Function
 Boundaries*. RustConf 2026.
+
+[49] PETSc Development Team. *PETSc Roadmap* (documentation, release
+3.26 : « Enhanced language bindings » dont « Rust bindings »).
+petsc.org/release/community/roadmap ; dépôt petsc/petsc-rs, GitLab
+(interface Rust expérimentale, créé en 2021).
