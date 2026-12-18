@@ -315,49 +315,23 @@ def architecture_schema():
 
 
 def chaine_simulation():
-    fig, ax = plt.subplots(figsize=(10, 4.6), dpi=200)
+    fig, ax = plt.subplots(figsize=(10, 3.6), dpi=200)
     ax.set_xlim(0, 10)
-    ax.set_ylim(0, 4.6)
+    ax.set_ylim(0, 3.6)
     ax.axis("off")
 
     stages = [
-        (
-            "1. Préparation\ndu maillage",
-            "Générateurs externes\nSALOME (pré-traitement)",
-        ),
-        ("2. Simulation\net couplage", "Solveurs\ncodes de simulation"),
-        ("3. Post-traitement", "Analyse\nvisualisation"),
+        ("1. Préparation\ndu maillage", "construire, transformer,\nréparer"),
+        ("2. Simulation\net couplage", "transférer les champs\nentre discrétisations"),
+        ("3. Post-traitement", "sélectionner, réduire,\nextraire"),
     ]
     xs = [0.25, 3.45, 6.65]
-    for x, (stage, actors) in zip(xs, stages):
-        box(ax, x, 3.45, 3.1, 0.75, STEEL, NAVY, stage, fs=12)
-        box(ax, x, 2.35, 3.1, 0.75, LIGHT, STEEL, actors, color=NAVY, fs=10.5)
-        arrow(ax, (x + 1.55, 3.45), (x + 1.55, 3.15), color=GREY, lw=1.2)
-    arrow(ax, (3.4, 3.82), (3.45, 3.82))
-    arrow(ax, (6.6, 3.82), (6.65, 3.82))
-
-    ax.text(
-        5.0,
-        1.95,
-        "Formats d'échange : MED (MEDfichier) · VTK · CGNS · HDF5",
-        ha="center",
-        va="center",
-        fontsize=11,
-        color=GREY,
-    )
-    for x in xs:
-        arrow(ax, (x + 1.55, 2.35), (x + 1.55, 2.05), color=GREY, lw=1.2)
-    box(
-        ax,
-        0.9,
-        0.65,
-        8.2,
-        0.75,
-        NAVY,
-        NAVY,
-        "mefikit : construire, transformer, sélectionner, transférer — sur les trois étapes",
-        fs=11.5,
-    )
+    for x, (stage, role) in zip(xs, stages):
+        box(ax, x, 2.45, 3.1, 0.8, STEEL, NAVY, stage, fs=12)
+        box(ax, x, 1.25, 3.1, 0.8, NAVY, NAVY, "mefikit : " + role, fs=10.5)
+        arrow(ax, (x + 1.55, 2.45), (x + 1.55, 2.1))
+    arrow(ax, (3.4, 2.85), (3.45, 2.85))
+    arrow(ax, (6.6, 2.85), (6.65, 2.85))
     fig.tight_layout()
     fig.savefig(OUT / "schema_chaine.png", bbox_inches="tight", facecolor="white")
     plt.close(fig)

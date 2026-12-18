@@ -60,7 +60,7 @@ pour l'aéronautique, HDF5 en substrat. La figure \ref{fig:chaine} situe
 mefikit dans cette chaîne : une même bibliothèque sert les trois étapes, sans
 remplacer aucun de ces outils.
 
-![Chaîne de simulation en trois étapes, leurs acteurs principaux, et la place transversale de mefikit qui traverse les trois étapes.](figs/schema_chaine.png){#fig:chaine}
+![Chaîne de simulation en trois étapes, et le rôle de mefikit à chacune d'elles.](figs/schema_chaine.png){#fig:chaine}
 
 Les objets qui circulent dans cette chaîne ne se réduisent pas au maillage
 tétraédrique ou hexaédrique d'un solveur pris isolément. On y rencontre des
