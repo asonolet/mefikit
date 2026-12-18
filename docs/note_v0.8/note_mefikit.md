@@ -26,7 +26,7 @@ tiennent à la représentation par blocs, aux expressions symboliques et aux
 sélections composables, ainsi qu'aux opérateurs de transfert préparés une
 fois puis appliqués à volonté. Ils répondent à des besoins récurrents et
 mesurables. Troisièmement, Rust apporte, au-delà de la vitesse d'exécution,
-une discipline de compilation et un écosystème de diffusion (Cargo, Maturin)
+une discipline de compilation et des outils de diffusion (Cargo, Maturin)
 qui réduisent durablement le coût de maintenance du projet, y compris lorsque
 le projet est développé par IA avec des modèles de langage. Chacun de ces points
 est étayé, dans la suite, par des exemples et par des mesures effectuées sur
@@ -40,7 +40,7 @@ du maillage : il faut produire ou recevoir une discrétisation du domaine,
 lui adjoindre des frontières et des groupes pour les conditions aux limites
 et les matériaux, réparer ses interfaces lorsque des blocs ont été maillés
 indépendamment, le découper en domaines ou en extraire des régions. La
-deuxième est la simulation elle-même, et plus précisément le couplage entre
+deuxième est la simulation elle-même, et en particulier le couplage entre
 codes ou entre discrétisations : un champ calculé sur un maillage volumique
 doit rejoindre une surface d'interface, un maillage de neutronique ou une
 partition parallèle, avec des propriétés précises selon la grandeur
@@ -54,7 +54,7 @@ Chaque étape mobilise des outils spécialisés. Les générateurs de maillage
 externes produisent les discrétisations, les solveurs portent la physique
 discrétisée, et les environnements de pré-traitement et de post-traitement,
 SALOME en tête, assemblent les modèles et lisent les résultats. Les échanges
-entre ces outils passent par des formats établis : MED pour l'écosystème
+entre ces outils passent par des formats établis : MED pour la chaîne
 historique, VTK et ses variantes pour l'interopérabilité scientifique, CGNS
 pour l'aéronautique, HDF5 en substrat. La figure \ref{fig:chaine} situe
 mefikit dans cette chaîne : une même bibliothèque sert les trois étapes, sans
@@ -82,8 +82,8 @@ attachés à ces entités. Elles partagent aussi des besoins communs aux
 disciplines du département. Elles diffèrent par l'opération dominante :
 modifier en amont, transporter pendant le calcul, interroger en aval. Une
 bibliothèque transversale doit donc
-traiter ensemble la topologie, la géométrie et les valeurs, et non seulement
-convertir des fichiers d'un format à un autre. Chaque code qui réimplémente
+traiter ensemble la topologie, la géométrie et les valeurs. Convertir des
+fichiers d'un format à un autre ne suffit pas. Chaque code qui réimplémente
 ses utilitaires de maillage disperse les efforts, fait diverger les
 comportements aux interfaces et répète les mêmes corrections géométriques
 d'application en application. Une bibliothèque commune, testée une fois,
@@ -123,13 +123,11 @@ La deuxième limite est l'ergonomie. MEDCoupling a
 accumulé ses fonctionnalités au fil de l'eau, souvent pour un besoin
 particulier : la couverture n'est pas uniforme selon les concepts et les cas,
 et quelques algorithmes géométriques ne donnent pas des résultats robustes.
-Son API C++ est très large, seulement documentée par la Doxygen, mal
-adaptée aux utilisateurs Python : découvrabilité
-faible, code verbeux. Mefikit part de la philosophie inverse : l'utilisateur
-manipule des objets de haut niveau, comme des expressions composables, pas des
-tableaux d'indices, et la bibliothèque interprète ces expressions en code
-natif, en parallélisant les filtres sélectifs quand c'est utile. Les tableaux
-d'indices restent accessibles si besoin, mais ce n'est pas le mode par défaut.
+Son API C++ est très large, seulement documentée par la Doxygen, mal adaptée
+aux utilisateurs Python, dont la découvrabilité est faible et le code verbeux.
+Mefikit part de la philosophie inverse : l'utilisateur manipule des expressions
+composables plutôt que des tableaux d'indices. Ceux-ci restent accessibles si
+besoin.
 
 La troisième limite est la facilité d'évolution et de diffusion. Les progrès
 substantiels accomplis dans les dernières années en
@@ -138,8 +136,7 @@ l'analyse statique systématique et les constructions reproductibles
 bénéficient directement à un projet écrit en Rust, alors qu'ils sont plus
 coûteux à mobiliser dans un environnement historiquement fondé sur C++ et des
 procédures de construction maison propres à chaque plateforme. Ajouter une opération
-nouvelle, la tester et la livrer sur de nombreuses machines doit coûter peu,
-faute de quoi une bibliothèque vieillit avec ses utilisateurs.
+nouvelle, la tester et la livrer sur de nombreuses machines doit coûter peu.
 
 La version 0.8 ajoute notamment les champs aux nœuds et
 porte mefikit à un niveau de maturité comparable à celui de MEDCoupling sur le
@@ -147,8 +144,7 @@ socle commun : lecture et écriture MED, topologie, géométrie et transferts
 conservatifs. Sur plusieurs algorithmes, mefikit est même devant en termes de
 fonctionnalité, comme pour l'empreinte quadratique ou les opérations
 booléennes de maillages bidimensionnels. Le travail restant porte surtout sur
-la meilleure prise en charge des formats VTK et CGNS, sur l'intégration au C++
-et dans un contexte HPC.
+les formats VTK et CGNS, l'intégration au C++ et le contexte HPC.
 
 ## Positionnement : une bibliothèque entre les outils, pas à leur place
 
@@ -233,7 +229,7 @@ Sur cette base s'appliquent les opérations de structure. La descente dimensionn
 cellule en ses sous-entités : les volumes donnent leurs faces, les faces
 leurs arêtes, en une seule traversée ou par étapes successives. La frontière
 ne conserve que les
-entités extérieures, non partagées, c'est-à-dire précisément celles qui portent
+entités extérieures, non partagées, c'est-à-dire celles qui portent
 des conditions aux limites ou des flux. Deux cellules sont voisines
 lorsqu'elles partagent une sous-entité, et cette notion fonde à la fois les
 composantes connexes, qui isolent les parties du domaine séparées les unes des
@@ -290,18 +286,16 @@ droites, et un élément quadratique passé à un booléen est refusé explicite
 plutôt que traité approximativement. La superposition de surfaces en trois
 dimensions suit la même règle : elle imprime deux surfaces
 coïncidentes l'une dans l'autre pour les rendre mutuellement conformes sur
-leur recouvrement. Deux limites connues de l'empreinte : une courbe fermée
+leur recouvrement. L'empreinte a deux limites connues : une courbe fermée
 strictement intérieure à une cellule est ignorée, car le modèle ne contient
 pas d'éléments à trou, et les découpeurs 1D (segments ou polylignes) ne doivent
 pas se croiser entre eux. La coupe par un plan ou par une droite complète cet
 arsenal : couper un volume par un plan oblique produit un maillage surfacique
-polygonal plongé dans l'espace, et les champs peuvent ensuite y être transférés. S'y
-ajoutent les transformations géométriques, translations, rotations, réflexions
-et compositions.
-
-Les transformations géométriques sont simples à composer. `translate`,
-`rotate`, `mirror` et `scale` retournent un nouveau maillage sans modifier
-la source, champs et groupes compris. Deux transformations se composent avec
+polygonal plongé dans l'espace, et les champs peuvent ensuite y être
+transférés. Les transformations géométriques, translations, rotations,
+réflexions et compositions, sont simples à composer. `translate`, `rotate`,
+`mirror` et `scale` retournent un nouveau maillage sans modifier la source,
+champs et groupes compris. Deux transformations se composent avec
 `@` ou avec `.then()`, et `duplicate` produit une série de copies
 transformées, comme dans l'exemple suivant qui empile trois cubes tournés :
 
@@ -367,8 +361,7 @@ Une expression combine des champs nommés, des constantes et des primitives
 géométriques : `X`, `Y`, `Z` pour les composantes du centre des nœuds d'une
 cellule, `M` pour sa mesure, longueur, aire ou volume selon sa dimension,
 `C` pour le centre complet, ou `Normal` pour la normale des entités de
-dimension inférieure plongées dans l'espace. Ces formules forment un arbre
-interprété par la bibliothèque. Elles expriment les opérations
+dimension inférieure plongées dans l'espace. Elles expriment les opérations
 arithmétiques usuelles, les fonctions élémentaires, le produit scalaire et
 matriciel, et la composition libre.
 
@@ -400,7 +393,7 @@ s'exprime avec les mêmes opérateurs : produit scalaire et matriciel par
 `(f @ g)` ou `f.dot(g)`, extraction d'une composante par indexation. Les
 normales des éléments de surface s'obtiennent par la primitive `Normal` (et
 ses composantes `Nx`, `Ny`, `Nz`) une fois les frontières ajoutées au maillage
-par `boundaries_update()`. À la lecture, chaque champ stocké se réduit en une
+par `boundaries_update()`. À la lecture, chaque champ stocké s'obtient en une
 ligne (`min`, `max`, `mean`, `sum`) sur tout le maillage, ou sur une sélection,
 et s'exporte en tableaux NumPy par type d'élément, avec contrôle de couverture
 à l'import : un champ doit couvrir toutes les entités de sa dimension. Dans
@@ -451,13 +444,12 @@ opposés (figure \ref{fig:selection}), extraits en sous-maillage :
 Les analyses régionales deviennent alors directes. Calculer le volume total des
 cellules chaudes et leur température moyenne, ou isoler une région sphérique
 pour l'extraire en maillage autonome, revient à poser une question au maillage
-plutôt qu'à écrire un programme de filtrage de tableaux. L'exemple complet des «
-bulles » de la documentation applique ce principe à un cas complet : quinze sphères
-sont réunies en une sélection, stockées dans un groupe, fissurées hors de la
-matrice, séparées en
-composantes connexes, chaque composante correspondant à une bulle,
-éventuellement en amas, et leurs volumes sont comparés à la valeur analytique
-des sphères.
+plutôt qu'à écrire un programme de filtrage de tableaux. L'exemple des
+« bulles » de la documentation en donne une application : quinze sphères sont
+réunies en une sélection, stockées dans un groupe, fissurées hors de la
+matrice, séparées en composantes connexes, chaque composante correspondant à
+une bulle, éventuellement en amas, et leurs volumes sont comparés à la valeur
+analytique des sphères.
 Aucune copie du maillage n'est fabriquée pour répondre à une question
 régionale ; seule l'extraction matérialise le sous-ensemble. La figure
 \ref{fig:bulles} montre ces bulles isolées, colorées par composante connexe
@@ -570,7 +562,7 @@ flèches suivent la direction du gradient analytique sur la grille régulière.
 
 Le transfert conservatif distribué prolonge la liste : le
 maillage parallèle est découpé par processus, et seuls les échanges
-effectivement nécessaires transitent entre processus. L'opérateur reste
+effectivement nécessaires sont communiqués. L'opérateur reste
 préparé une fois et appliqué localement ; son extension parallèle ne change
 ni l'interface ni le résultat, vérifié identique au calcul séquentiel.
 
@@ -615,10 +607,10 @@ de ces parcours en toute sûreté, au-delà des rapports monothread ci-dessus.
 
 ## Entrées-sorties et interopérabilité en mémoire : formats, PyVista, meshio et séries temporelles
 
-Mefikit lit et écrit les fichiers MED, au format de la bibliothèque C
-MEDfichier, ainsi que VTK et VTU anciens, VTKHDF et CGNS fondés sur HDF5,
-ainsi que JSON et YAML, avec des règles explicites par format : champs et
-groupes sont conservés là où le format les représente. Les restrictions
+Mefikit lit et écrit les fichiers MED (format de la bibliothèque C MEDfichier),
+VTK et VTU anciens, VTKHDF et CGNS fondés sur HDF5, JSON et YAML, avec des
+règles explicites par format : champs et groupes sont conservés là où le
+format les représente. Les restrictions
 propres aux formats fondés sur HDF5 sont documentées plutôt que subies :
 champs scalaires seulement en CGNS, dimension topologique unique pour les
 champs VTKHDF, géométrie seule pour le VTK historique. Un fichier MED peut en
@@ -647,8 +639,8 @@ Nuance d'export : les pas d'un fichier MED multi-pas se lisent sélectivement
 par le conteneur `MedFile`, mais la conversion d'une `time_series` mefikit vers
 MED ne porte actuellement que sur son premier pas.
 
-L'interopérabilité en mémoire avec PyVista est directe, et c'est elle qui sert
-à afficher les maillages dans les notebooks comme dans les scripts.
+L'interopérabilité en mémoire avec PyVista est directe : elle sert à afficher
+les maillages dans les notebooks comme dans les scripts.
 `mesh.to_pyvista()` convertit chaque bloc, y compris les polyèdres, les
 polygones, les polygones quadratiques et les éléments quadratiques, en un
 `UnstructuredGrid` VTK. Par défaut, seuls les blocs de la dimension maximale
@@ -662,8 +654,8 @@ les coupes, seuils et rendus volumiques de PyVista, ou hors écran
 note) pour produire des images en batch. Aucun fichier intermédiaire n'est
 nécessaire entre le calcul mefikit et l'affichage.
 
-meshio couvre l'autre versant : les formats que mefikit ne lit pas
-nativement. `mesh.to_meshio()` convertit les blocs en un objet `meshio.Mesh`
+meshio couvre les formats que mefikit ne lit pas nativement.
+`mesh.to_meshio()` convertit les blocs en un objet `meshio.Mesh`
 (les `PGON` en cellules `polygon`, les champs de nœuds en `point_data`).
 L'utilisateur écrit ensuite dans n'importe quel format porté par meshio, par
 exemple Gmsh ou XDMF, avec
@@ -686,7 +678,7 @@ sont présents, au travers de l'extra `mefikit[io]`.
 
 Mefikit est un logiciel libre, publié sous licence MIT ou Apache 2.0 au choix
 de l'utilisateur, développé publiquement sur GitHub, comme MEDCoupling dans
-l'écosystème SALOME. Une infrastructure partagée par de nombreux codes doit
+SALOME. Une infrastructure partagée par de nombreux codes doit
 rester auditable et redistribuable sans dépendance à un éditeur unique. La
 licence permissive adoptée autorise l'usage industriel comme la redistribution,
 et le développement ouvert rend
@@ -717,8 +709,8 @@ au cœur et à la diffusion.
 
 ## Interfaces, interopérabilité et diffusion automatisée
 
-La couche Python est idiomatique, au sens où elle épouse les usages de
-l'écosystème scientifique, sans transposer les usages de C++ : les champs
+La couche Python est idiomatique, au sens où elle suit les usages scientifiques
+courants, sans transposer les usages de C++ : les champs
 et les groupes sont des collections nommées accessibles par crochets, les
 expressions de champs se composent avec les opérateurs usuels et s'évaluent
 à l'affectation, les sélections se combinent par les opérateurs ensemblistes,
@@ -738,18 +730,17 @@ depuis C++, un code de simulation remplace ses utilitaires internes par le
 cœur Rust ou par son interface C++, en conservant ses propres conversions
 vers ses structures internes.
 
-Cargo, le gestionnaire de tâches et de dépendances du langage, concentre
-l'outillage du projet en un seul outil : compilation, résolution des
-dépendances, verrouillage des versions
-par un fichier de verrouillage, les tests, l'analyse statique et la
+Cargo, le gestionnaire de tâches et de dépendances du langage, réunit
+l'outillage du projet : compilation, résolution des dépendances, verrouillage
+des versions par un fichier de verrouillage, tests, analyse statique et
 documentation. Les dépendances sont déclarées une fois, de façon
 reproductible, et l'intégration continue exécute sur chaque proposition les
 mêmes contrôles qui protègent le code : formatage, analyse statique érigée
 en erreur, compilation et tests du cœur, tests Python. La couche
 supplémentaire qui interdit au cœur de maillage de dépendre des algorithmes
-d'application est elle-même vérifiée automatiquement à chaque proposition. Le
-projet n'a pas eu à inventer cette discipline : elle vient avec le langage. La
-reproductibilité tient aussi aux dépendances : versions verrouillées dans
+d'application est elle-même vérifiée automatiquement à chaque proposition.
+Cette discipline vient avec le langage. La reproductibilité tient aussi aux
+dépendances : versions verrouillées dans
 `Cargo.lock`, et dépendance tierce `lzma-sys` versionnée dans le dépôt,
 régénérée par script depuis une archive épinglée puis revérifiée octet par
 octet en intégration continue.
@@ -773,11 +764,11 @@ automatisme publie le package Rust sur crates.io, dont la documentation
 d'API est générée sur docs.rs, et déploie la documentation constituée des
 notebooks d'exemples sur GitHub Pages à chaque évolution. Le coût de portage
 cesse ainsi d'être proportionnel au nombre de plateformes, et la bibliothèque
-peut être livrée là où les utilisateurs se trouvent, du poste de travail au
-calculateur. Les artefacts de version portent une attestation de provenance
-générée par l'intégration continue, et la publication PyPI et crates.io
-passe par des jetons à portée limitée propres à chaque registre. La figure
-\ref{fig:publication} résume cette chaîne, du commit à la publication.
+peut être livrée là où les utilisateurs se trouvent. Les artefacts de version
+portent une attestation de provenance générée par l'intégration continue, et
+la publication sur PyPI et sur crates.io passe par des jetons à portée limitée
+propres à chaque registre. La figure \ref{fig:publication} résume cette chaîne,
+du commit à la publication.
 
 ![Chaîne de publication de mefikit : contrôles en intégration continue, proposition de version relue, étiquette de version, puis paquets PyPI, crates.io et Spack.](figs/schema_publication.png){#fig:publication}
 
@@ -809,19 +800,20 @@ produire de comportement indéfini : les débordements, les accès invalides et
 les lectures non initialisées sont rejetés à la compilation ou convertis en
 erreurs contrôlées à l'exécution. Enfin, le système de types exprime les
 invariants structurels, dimension topologique, types d'éléments et familles
-de champs, et détecte les incohérences dès la compilation. Ces garanties
-ne remplacent pas les tests numériques, qui restent indispensables, mais elles
-éliminent toute une classe de défauts que les tests ne peuvent qu'échantillonner.
+de champs, et détecte les incohérences dès la compilation. Les tests numériques
+restent indispensables. Ces garanties éliminent en amont une classe de défauts
+que les tests ne peuvent qu'échantillonner.
 
 ## Développement par IA
 
-Le projet a été développé, pour une part croissante, par IA avec des modèles
-de langage. Le compilateur Rust statue de façon déterministe et rapide : chaque
+Le développement par IA, avec des modèles de langage, occupe une part
+croissante du projet. Le compilateur Rust statue de façon déterministe et
+rapide : chaque
 proposition de code y est statuée en quelques secondes, l'erreur y est
 localisée dans le type ou l'emprunt fautif, et l'analyse statique signale les
 motifs suspects avant l'exécution. Les erreurs les plus fréquentes des
 brouillons automatiques (variable non définie, type confondu entre indice et
-valeur, accès concurrent à une donnée mutée) sont précisément celles
+valeur, accès concurrent à une donnée mutée) sont celles
 que le système de types et l'emprunt rejettent à la compilation, avec un
 message exploitable par le modèle lui-même pour corriger sa proposition
 suivante. La boucle de développement qui en résulte est courte et vérifiable :
@@ -841,9 +833,9 @@ décisions demeurent humaines. En revanche, lorsque la conception est
 arrêtée, le coût de mise en
 œuvre vérifiée d'un algorithme déjà borné est sensiblement réduit, et le
 langage y contribue par sa verbosité même. Ce que Rust exige d'explicite est
-précisément ce qu'un brouillon automatique a tendance à laisser implicite :
-la propriété des données, les cas d'erreur, la vivacité des références. Le
-compilateur le renvoie aussitôt.
+ce qu'un brouillon automatique a tendance à laisser implicite :
+la propriété des données, les cas d'erreur, la vivacité des références, que le
+compilateur rappelle aussitôt.
 
 # Conclusion et perspectives
 
@@ -854,18 +846,17 @@ en service et les perspectives d'intégration.
 
 ## Acquis présents
 
-Les maillages polyédriques sont représentés et
-traités nativement, et c'est sur eux que l'avance de performance est la plus
-nette. Les intersections quadratiques sont exactes, arcs de cercle compris,
-dans l'empreinte de maillages bidimensionnels. Certains algorithmes lourds
-sont déjà parallélisés entre threads sans risque de compétition de données,
-et le transfert conservatif existe en
-version distribuée pour le calcul réparti. La diffusion automatisée est en
-service : une centaine de configurations de paquets binaires en une vingtaine
-de minutes, le package Rust sur crates.io, la documentation en ligne. S'y
+Les maillages polyédriques sont représentés et traités nativement, et l'avance
+de performance y est la plus nette. Les intersections quadratiques sont
+exactes, arcs de cercle compris, dans l'empreinte de maillages bidimensionnels.
+Certains algorithmes lourds sont déjà parallélisés entre threads sans risque
+de compétition de données, et le transfert conservatif existe en version
+distribuée pour le calcul réparti. La diffusion automatisée est en service :
+une centaine de configurations de paquets binaires en une vingtaine de
+minutes, le package Rust sur crates.io, la documentation en ligne. S'y
 ajoutent la couche Python idiomatique et les conversions vers MEDCoupling,
-PyVista et meshio. Tous ces points ont été mesurés ou vérifiés sur des cas
-repérables dans la documentation publiée avec le projet.
+PyVista et meshio. Tous ces points sont documentés et vérifiables dans la
+documentation publiée avec le projet.
 
 ## Perspectives
 
@@ -889,5 +880,4 @@ d'une infrastructure commune, maîtrisée de bout en bout, de l'algorithme à la
 diffusion, que les codes du département peuvent partager et faire évoluer
 sans réimplémenter chacun leurs propres utilitaires. Périmètre par périmètre,
 avec une équivalence mesurée à chaque substitution, mefikit peut remplacer
-durablement MEDCoupling, avec des performances meilleures,
-une gestion logicielle moderne et une interface plus simple à prendre en main.
+durablement MEDCoupling.
