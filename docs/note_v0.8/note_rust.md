@@ -23,10 +23,7 @@ du calcul scientifique. Elle s'appuie sur la littérature publiée (rapports
 de centres de calcul, études comparatives sur des noyaux et des
 pseudo-applications, revues et actes de conférences), sur des mesures
 reproductibles effectuées pour cette note, et sur des exemples de logiciels
-existants, en France comme à l'international. Une partie est consacrée au
-GPU, où trois voies distinctes se dessinent, et une dernière au
-développement assisté par intelligence artificielle, pour lequel Rust
-présente des propriétés singulières et documentées.
+existants, en France comme à l'international.
 
 La thèse défendue tient en trois points. Premièrement, Rust atteint le
 niveau de performance de C, Fortran et C++ sur les noyaux mesurés, tout en
@@ -75,17 +72,15 @@ longue vie.
 
 ## Fortran, C et C++ : des références établies, un coût de maintenance réel
 
-Il n'est pas question de contester la qualité des langages historiques.
 Fortran reste excellent pour le calcul numérique tabulaire : la suite NPB
-en témoigne, le noyau FT y exploitant notamment le type complexe natif
-absent de C++ et de Rust [2]. C et C++ portent l'essentiel des
+en témoigne. Son noyau FT exploite le type complexe natif, absent de C++
+et de Rust [2]. C et C++ portent l'essentiel des
 bibliothèques d'infrastructure du calcul haute performance, de MPI aux
 solveurs creux. Les codes existants, leurs résultats validés et
 l'expertise de leurs équipes constituent un actif qu'aucun langage ne
 remplace par simple décision.
 
-Le problème n'est pas la performance de ces langages, mais le coût
-récurrent de trois classes de défauts et de maintenance. La première est
+Trois classes de défauts et de maintenance reviennent sans cesse. La première est
 la sûreté mémoire : une synthèse Google de 2024 documente environ 70 pour
 cent des vulnérabilités graves des grands codebases C et C++ comme des
 bugs de sûreté mémoire : Chrome, Android et Microsoft convergent vers ce
@@ -301,7 +296,7 @@ applique : le cœur contient toute la logique, les bindings ne convertissent
 que les types et traduisent les erreurs. Validation, invariants et règles
 de repli vivent une seule fois.
 
-Cette couture est un sujet de premier plan à RustConf 2026 : Divya
+RustConf 2026 a aussi traité cette couture : Divya
 Chakarwarti (Google) y présente les motifs de conception qui transforment
 des API C++ en Rust idiomatique [36], David Sankel (Adobe) y présente
 Zngur, l'intégration Rust/C++ simplifiée [37], et Tomáš Šedovič y donne
@@ -316,7 +311,7 @@ même prix en procédures de construction multiplateformes.
 
 ## MPI, PGAS et calcul distribué
 
-Le calcul distribué dispose aujourd'hui des briques nécessaires. La crate
+Les briques de base du calcul distribué existent en Rust. La crate
 `rsmpi` expose MPI 3.1 depuis Rust (communications point à point et
 collectives, sous leurs formes bloquantes et non bloquantes, types dérivés
 par `#[derive(Equivalence)]`), sur OpenMPI, MPICH et MS-MPI, avec génération
@@ -367,20 +362,18 @@ l'implémentation du centre. Il n'y a ni ramasse-miettes dont les pauses
 perturberaient les mesures, ni dépendance à un interpréteur sur les
 nœuds de calcul, ni écart de sémantique entre le développement et la
 production. Pour un outil de calcul, cette continuité station-calculateur
-n'est pas un confort : c'est la condition pour qu'un même outil soit
-utilisé en préparation, en couplage et en post-traitement par les mêmes
-équipes, avec les mêmes tests.
+est nécessaire : un même outil sert alors en préparation, en couplage et
+en post-traitement, avec les mêmes tests.
 
 # Logiciels scientifiques en Rust et démarches en cours
 
 ## Exemples établis et prototypes aboutis
 
-Le paysage s'est constitué en quelques années, de l'étude comparative au
-logiciel diffusé. Polars, moteur de requêtes sur DataFrames écrit en Rust
-et exposé en Python et en Rust, exécute ses requêtes en multithread
+Les exemples se sont multipliés en quelques années, de l'étude comparative
+au logiciel diffusé. Polars, moteur de requêtes sur DataFrames écrit en
+Rust et exposé en Python et en Rust, exécute ses requêtes en multithread
 vectorisé sur le modèle colonne Arrow, avec déversement sur disque quand
-les données dépassent la mémoire [20] ; c'est aujourd'hui l'un des
-logiciels scientifiques écrits en Rust les plus diffusés. Dans
+les données dépassent la mémoire [20]. Dans
 l'apprentissage automatique, Burn et Candle fournissent des frameworks
 d'entraînement et d'inférence en Rust pur. Pour les tableaux et
 l'algèbre linéaire, `ndarray`, `faer` et `nalgebra` forment l'écosystème
@@ -396,7 +389,7 @@ marquent les jalons publics. La figure \ref{fig:rust-timeline} situe ces
 Mefikit, la bibliothèque de maillages du département, s'inscrit dans ce
 paysage comme un exemple de projet complet : cœur Rust écrit à la main,
 interface Python idiomatique distribuée en wheels, interface C++ mince
-empaquetée par Spack pour les codes de simulation (TRUST notamment), et
+empaquetée par Spack pour les codes de simulation (TRUST), et
 entrées-sorties vers les formats des chaînes existantes. Elle montre
 qu'un même cœur peut servir le prototypage Python sur station, le code
 HPC en C++ sur calculateur et la bibliothèque Rust directe, sans dupliquer
@@ -439,14 +432,14 @@ depuis 2025, IFPEN) prépare l'écosystème logiciel exascale français
 portabilité de performance) [15]. Le CEA a réaffirmé en 2025 son
 engagement dans la High Performance Software Foundation et le projet
 Kokkos pour structurer un écosystème HPC ouvert et collaboratif [16]. Ces
-programmes ne sont pas des programmes « Rust » ; ils définissent le cadre
-dans lequel la question du langage pour les nouveaux outils se pose, et
-dans lequel les équipes françaises (formation IN2P3, codes de Strasbourg
-et mefikit) font leurs démonstrations. L'adoption progresse donc par des
+programmes cadrent la question du langage pour les nouveaux outils ; ils
+ne désignent pas Rust en particulier. Les équipes françaises (formation
+IN2P3, codes de Strasbourg et mefikit) y font leurs démonstrations.
+L'adoption progresse donc par des
 résultats mesurables : des noyaux, des formations, des prototypes, puis
 des bibliothèques partagées.
 
-## RustConf 2026 et l'atelier Scientific Computing in Rust : la vitrine internationale
+## RustConf 2026 et l'atelier Scientific Computing in Rust
 
 RustConf 2026, à Montréal en septembre 2026, a montré l'état de
 l'écosystème avec une densité de sessions directement pertinentes pour le
@@ -468,9 +461,7 @@ C++/Python déjà citées [36][37][38] et la keynote d'adoption à grande
 finis 2D rapide en Rust (Commonwealth Fusion Systems), localisation
 point-dans-cellule déterministe CPU et GPU (Jaali), stockage de tableaux
 N-dimensionnels (Icechunk), comparaisons flottantes (crate `approx`)
-[28]. Plusieurs sessions du programme principal de RustConf 2026 et un
-atelier dédié suffisent à montrer que l'écosystème a dépassé le stade de
-la démonstration.
+[28].
 
 # GPU avec Rust : trois voies
 
@@ -542,7 +533,7 @@ compilation par `comptime` aux formes réelles et autotunée au premier
 lancement, puis abaissée vers CUDA, ROCm/HIP, Metal, SPIR-V/Vulkan, WGSL
 ou un runtime CPU [22]. L'API publique est encore en alpha (ruptures
 possibles entre versions mineures), mais le système est exploité en
-production par Burn, ce qui en fait une preuve en conditions réelles ; la
+production par Burn ; la
 session CubeCL de RustConf 2026 a détaillé le backend JIT CPU et ses
 choix de compilation LLVM [32]. Une branche de travail de mefikit a
 exploré cette voie pour des statistiques, un gradient et un transfert
@@ -592,8 +583,8 @@ manifeste des
 instanciations de kernels requises, compilation dispositif (NVPTX, AMDGPU,
 à terme Intel) prenant ces instanciations comme racines de monomorphisation,
 puis compilation hôte finale qui branche le lancement sur le runtime
-d'offload. Le point décisif pour Rust est l'information d'aliasing portée
-par les types : un argument `&[f32]` est transféré vers le dispositif
+d'offload. L'information d'aliasing portée par les types est l'atout de
+Rust ici : un argument `&[f32]` est transféré vers le dispositif
 sans recopie retour, un `&mut` dans les deux sens ; le compilateur
 connaît les directions de transfert sans annotation supplémentaire.
 
@@ -604,13 +595,13 @@ L'infrastructure est donc celle, éprouvée en C++ et
 Fortran, de l'offload OpenMP, portée dans `rustc` ; `std::offload` se
 combine en outre avec `std::autodiff`, autre module expérimental du même
 auteur, parce que différenciation automatique et déportement bénéficient
-tous deux de l'information d'aliasing. L'état est factuel : le côté hôte
-est abouti, le côté dispositif se termine, et le projet de finition
-2025H2-2026 ne demande pas encore la stabilisation, qui exigera des
-utilisateurs nightly et des retours [24]. C'est le propos de la session de
-Drehwald à RustConf 2026 [29] : le code sûr est rapide, et ses types font
-du compilateur un partenaire du calcul scientifique, pas seulement un
-vérificateur. Les limites actuelles sont explicites : types pris en charge
+tous deux de l'information d'aliasing. Côté hôte, le support est abouti.
+Côté dispositif, il se termine. Le projet de finition 2025H2-2026 ne
+demande pas encore la stabilisation, qui exigera des utilisateurs nightly
+et des retours [24]. C'est le propos de la session de Drehwald à RustConf
+2026 [29] : les types de Rust donnent au compilateur assez d'information
+pour participer au calcul, et pas seulement le vérifier. Les limites
+sont explicites : types pris en charge
 par le mapping dispositif, `dyn Trait` non supporté [24].
 
 | Critère | Voie 1 : kernel externe | Voie 2 : kernel Rust (DSL/backend) | Voie 3 : `std::offload` |
@@ -623,7 +614,7 @@ par le mapping dispositif, `dyn Trait` non supporté [24].
 
 # Intelligence artificielle et développement en Rust
 
-## Le compilateur comme oracle rapide et déterministe
+## Le compilateur, premier filtre des propositions automatiques
 
 Le développement assisté par modèle de langage change la nature du
 travail : la proposition coûte peu, la vérification devient le goulot.
@@ -670,7 +661,8 @@ a porté son gain propre mesuré de 7 à 9,7 face à Biopython. Une boucle
 agentique peut aussi tourner des centaines d'itérations sur la
 même erreur sans garde-fou : les arrêts durs et la revue des
 spécifications et des diffs restent indispensables [33]. Le compilateur
-est un oracle de cohérence, pas un oracle de justesse.
+garantit la cohérence du code. La justesse des résultats reste l'affaire
+des tests.
 
 ## Un corpus uniforme et une verbosité qui force l'explicite
 
@@ -715,10 +707,10 @@ structurelle des propositions, `clippy` leurs motifs, les tests Python et
 Rust leur comportement, et le recoupement avec les résultats d'outils de
 référence sur géométries identiques et avec les solutions analytiques la
 justesse des valeurs calculées. Le compilateur ne garantit que la
-cohérence. Le gain constaté n'est pas une qualité automatique supérieure :
-c'est un coût de mise en œuvre vérifiée d'un algorithme déjà borné qui
-baisse sensiblement, parce que chaque proposition est statuée en
-secondes et que l'erreur renvoyée est exploitable par le modèle lui-même.
+cohérence. Le gain constaté tient au coût de mise en œuvre vérifiée d'un
+algorithme déjà borné, qui baisse sensiblement : chaque proposition est
+statuée en secondes et l'erreur renvoyée est exploitable par le modèle
+lui-même.
 
 # Conclusion et perspectives
 
@@ -732,11 +724,11 @@ de quelques pour cent et des explications identifiées lorsqu'ils
 s'écartent. Le parallélisme en mémoire partagée est utilisable et sûr par
 construction (fils scopés et Rayon), avec un scaling mesuré qui suit les
 cœurs physiques sur le calcul borné par les opérations
-(figure \ref{fig:rust-rayon}). Le parallélisme distribué dispose de
-`rsmpi` [17], d'un runtime PGAS en Rust sûr [6] et de la preuve qu'un
+(figure \ref{fig:rust-rayon}). En mémoire distribuée existent déjà
+`rsmpi` [17], un runtime PGAS en Rust sûr [6] et la preuve qu'un
 module d'Open MPI peut être écrit en Rust à quelques pour cent près [7].
-Le GPU dispose d'une voie stable en production (WGSL via `wgpu` [21],
-kernels CUDA existants depuis un hôte Rust) et d'une deuxième voie qui
+Une voie GPU stable est en production (WGSL via `wgpu` [21], kernels
+CUDA existants depuis un hôte Rust). Une deuxième voie
 atteint la production par Burn/CubeCL [22] et par cutile-rs [23] ; la
 troisième voie, `std::offload` sur LLVM Offload, est en finition dans le
 compilateur [24]. La communauté scientifique s'est structurée (atelier
@@ -762,9 +754,9 @@ par réécriture, à l'image de l'intégration de mefikit dans TRUST. La
 quatrième, enfin, est la poursuite du développement assisté dans le
 régime décrit : conception humaine des invariants, propositions
 statuées par le compilateur, recoupement numérique systématique. À ces
-conditions (périmètre par périmètre, équivalence mesurée), Rust tient
-pour les outils de calcul scientifique le rôle qu'il a déjà pris dans les
-infrastructures. Sa performance est celle de C et Fortran. Ses défauts de
+conditions (périmètre par périmètre, équivalence mesurée), Rust peut
+servir durablement les outils de calcul scientifique. Sa performance est
+celle de C et Fortran. Ses défauts de
 mémoire et de concurrence se paient à la compilation plutôt qu'en
 production. Son outillage se paie une fois plutôt qu'à chaque plateforme.
 
