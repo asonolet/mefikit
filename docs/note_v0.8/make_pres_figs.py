@@ -843,11 +843,55 @@ def rsmpi():
     save(fig, "rust_pres_rsmpi.png")
 
 
+def tractor():
+    fig, ax = blank((11, 4.05))
+    ax.set_xlim(0, 11)
+    ax.set_ylim(0, 4.05)
+    cards = [
+        (0.3, "98,7 %", "des tests réussis\n(meilleure équipe)", NAVY),
+        (3.05, "17,8 %", "d'échecs en moyenne\nsur la batterie", STEEL),
+        (5.8, "1,56", "opération unsafe par test\n(meilleure sûreté)", GREEN),
+        (8.55, "+4 %", "de temps médian\n(plus rapide)", ACCENT),
+    ]
+    for x, big, label, color in cards:
+        box(ax, x, 1.05, 2.45, 2.05, PALE, color, "", fs=11)
+        ax.text(
+            x + 1.225,
+            2.42,
+            big,
+            ha="center",
+            va="center",
+            fontsize=26,
+            weight="bold",
+            color=color,
+        )
+        ax.text(
+            x + 1.225,
+            1.55,
+            label,
+            ha="center",
+            va="center",
+            fontsize=12.3,
+            color=NAVY,
+            linespacing=1.35,
+        )
+    ax.text(
+        5.5,
+        0.52,
+        "TRACTOR : 6 équipes, environ 150 programmes, évaluation MIT Lincoln Laboratory",
+        ha="center",
+        fontsize=12,
+        color=GREY,
+    )
+    save(fig, "rust_pres_tractor.png")
+
+
 if __name__ == "__main__":
     historique()
     trois_contraintes()
     trois_couches()
     defauts_rust()
+    tractor()
     convergences()
     surete()
     perf()

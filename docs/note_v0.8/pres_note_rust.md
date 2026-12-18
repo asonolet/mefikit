@@ -57,6 +57,17 @@ aspectratio: 169
 - Réécriture complète : cœur en Rust, interopérabilité aux interfaces extérieures
 - Retours RustConf 2026 : portages C vers Rust, atelier dédié, meetup C++/Rust
 
+## Traduction automatique : TRACTOR
+
+![Résultats de la première évaluation TRACTOR](figs/rust_pres_tractor.png){width=65%}
+
+### Enseignements
+
+- Analyse statique : code plus fidèle ; modèles de langage : Rust plus naturel mais moins fiable
+- Pipelines hybrides : aucun test échoué chez les six équipes à la fois
+- Difficultés : équivalence au-delà des tests, comportement indéfini du C, grandes bases
+- TRACTOR impose des modèles interchangeables
+
 ## Pourquoi maintenant
 
 ![Écosystème, coût à l'échelle, preuve industrielle et formation](figs/rust_pres_convergences.png){width=72%}
@@ -218,7 +229,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 - Même source, mêmes versions, même découpage donnent le même résultat (pas forcément au bit près)
 - `rust-toolchain.toml` fige la chaîne ; `cargo test` statue partout
-- Écosystème au-delà du HPC : science des données, apprentissage, géomatique
+- Écosystème au-delà du HPC : Polars, GeoRust
 
 ## Portabilité : de la station au calculateur
 
@@ -261,6 +272,32 @@ println!("rang {rank}/{size} : total = {total}");
 - Burn s'appuie sur CubeCL en production pour viser CUDA, ROCm/HIP, Metal, Vulkan/WebGPU et CPU
 - une couche Rust peut porter des noyaux GPU multi-fabricants, spécialisés et autotunés, sans CUDA C++
 
+## cutile-rs : tuilage et concurrence sûre
+
+### Ce qui est fait
+
+- modèle tuile CUDA Tile, Rust stable (1.89+), JIT vers CUDA Tile IR au premier lancement
+- ownership Rust étendu hôte/dispositif : sorties mutables partitionnées, entrées en lecture seule
+- les compétitions de données sont rejetées par construction
+
+### Statut
+
+- créé par Melih Elibol (NVIDIA), présenté à RustConf 2026 avec « Fearless Concurrency on the GPU »
+- API encore précoce ; adoption industrielle naissante
+
+## Voie 2 (suite) : compilation Rust vers GPU
+
+### cuda-oxide et rust-cuda
+
+- `cuda-oxide` (NVIDIA) : backend `rustc`, MIR vers MLIR (Pliron) puis PTX, `#[kernel]`
+- `cargo oxide run` ; GEMM en Rust pur sur GPU Blackwell
+- `rust-cuda` (Rust-GPU, redémarré en 2025) : vers NVVM IR, réutiliser des crates crates.io
+
+### rust-gpu et vision
+
+- `rust-gpu` : Rust vers SPIR-V pour Vulkan, nightly épinglée
+- Christian Legnitto (RustConf 2026) : « Making GPUs Feel Native in Rust », GPU comme cible ordinaire du compilateur
+
 # Développement assisté et perspectives
 
 ## Le compilateur comme oracle local
@@ -284,7 +321,7 @@ println!("rang {rank}/{size} : total = {total}");
 ### GPU et communauté
 
 - Voie 1 en production (`wgpu`, kernels existants)
-- Voie 2 en production (Burn/CubeCL) ; voie 3 en finition (`std::offload`)
+- Voie 2 en production (Burn/CubeCL, cutile-rs) ; voie 3 en finition (`std::offload`)
 - Atelier dédié 2026, RustConf 2026, formations IN2P3
 
 ## Perspectives
@@ -293,6 +330,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 - Algèbre linéaire creuse distribuée ; MPI avancé (RMA, E/S parallèles)
 - Stabilisation de `std::offload` et `std::autodiff`
+- Convergence des projets GPU Rust (`rust-gpu`, `rust-cuda`, `cuda-oxide`)
 - Intégration dans les codes existants : coutures Python/C++/BLAS/MPI ou réécriture testée
 
 ### Conditions de durabilité
