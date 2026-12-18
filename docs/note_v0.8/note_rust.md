@@ -96,8 +96,8 @@ C++ critiques du noyau Linux à Chromium [48].
 La migration de code C ou C++ vers Rust était un sujet récurrent de
 RustConf 2026, avec un fil complet de sessions sur ce thème. Un atelier,
 « C-to-Rust, Beyond the Basics », y était consacré [44].
-Jonas Kruckenberg y a présenté la migration de RediSearch, un codebase C
-complexe et critique, avec ses difficultés techniques et
+Jonas Kruckenberg y a présenté la migration de RediSearch, une base de
+code C complexe et critique, avec ses difficultés techniques et
 organisationnelles [43]. Amelia Payne (Microsoft Azure) y a présenté les
 preuves d'équivalence déjà citées [47]. Un meetup dédié aux traductions
 C++ vers Rust a réuni des praticiens pour coordonner leurs efforts et
@@ -111,7 +111,7 @@ prouver l'équivalence avec l'ancien code, puis étendre le périmètre. Ce
 n'est pas une obligation. Une réécriture complète, avec une interface
 repensée, est aussi une voie défendable, comme mefikit face à MEDCoupling.
 
-Cette arrivée en HPC au moment présent tient à quatre convergences. La
+Cette arrivée en HPC au moment présent tient à cinq convergences. La
 première est la maturité de l'écosystème : les crates de parallélisme, les
 bindings MPI et les outils de diffusion existent et ont été évalués par
 des tiers, EPCC [1] et NERSC [40]. La deuxième est le coût des
@@ -125,6 +125,21 @@ département de simulation.
 La quatrième est la baisse de la barrière d'entrée : formations dédiées
 [12][13], documentation des centres pour leurs utilisateurs [40], et
 développement assisté où le compilateur statue sur les propositions [33].
+La cinquième est la baisse du coût de migration. Le programme TRACTOR de
+la DARPA finance depuis 2024 la traduction automatique de C ancien vers
+Rust [50]. Son premier rapport d'évaluation, mené par le MIT Lincoln
+Laboratory et publié en octobre 2026, mesure six équipes sur 150 tests et
+deux projets réels : jusqu'à 98,7 pour cent de tests réussis, 17,8 pour
+cent d'échec en moyenne, et 4 pour cent de surcoût médian pour l'équipe la
+plus rapide [51]. Ces programmes visent d'abord des logiciels critiques
+exposés, comme des systèmes d'exploitation ou des bibliothèques de
+cryptographie. Nos codes de simulation le sont moins. Mais la méthode nous
+concerne directement : traduire en gardant des tests, comparer les
+résultats avant et après sur les mêmes entrées, et garder une revue
+humaine là où les tests ne suffisent pas. Microsoft décrit la même
+trajectoire en production : entre janvier 2025 et février 2026, ses agents
+sont passés de code Rust qui ne compile pas à la modernisation de grandes
+bases C et C++ avec une automatisation significative [52].
 Il y a dix ans, les briques manquaient encore pour brancher un outil de
 calcul sur MPI, BLAS et Python de façon durable. Elles existent, et les
 centres les testent. C'est ce croisement qui explique l'arrivée de Rust en
@@ -141,22 +156,15 @@ l'expertise de leurs équipes constituent un actif qu'aucun langage ne
 remplace par simple décision.
 
 Trois classes de défauts et de maintenance reviennent sans cesse. La première est
-la sûreté mémoire : une synthèse Google de 2024 documente environ 70 pour
-cent des vulnérabilités graves des grands codebases C et C++ comme des
-bugs de sûreté mémoire : Chrome, Android et Microsoft convergent vers ce
-plateau, de même que l'analyse des attaques réelles de Project Zero.
-Android 13, avec 1,5 million de lignes de Rust nouvellement introduites,
-n'a enregistré aucune vulnérabilité de sûreté mémoire [4].
-Les agences américaine et australienne de cybersécurité recommandent en
-conséquence les langages à sûreté mémoire par construction pour les
-nouveaux développements [5]. Dans le calcul scientifique, l'enjeu n'est
-pas la sécurité informatique au sens strict, mais le même mécanisme :
-dépassements de tableaux, lectures après libération et écritures
-concurrentes y produisent des résultats faux ou des heures de calculateur
-perdues, et les tests ne peuvent que les échantillonner
-(figure \ref{fig:rust-vuln}).
-
-![Part des vulnérabilités graves liées à la sûreté mémoire dans les grands codebases C/C++, d'après la synthèse Google de 2024 [4]. Le plateau d'environ 70 pour cent est stable d'un codebase à l'autre ; il constitue la classe de défauts que le système de propriété de Rust élimine dans le code sûr.](figs/rust_vulnerabilites_memoire.png){#fig:rust-vuln}
+la sûreté mémoire, c'est-à-dire l'absence d'erreurs d'accès à la mémoire.
+Une synthèse Google de 2024 estime qu'environ 70 pour cent des
+vulnérabilités graves des grands codebases C et C++ sont de telles
+erreurs [4]. Pour nos codes de simulation, l'enjeu n'est pas d'abord la
+sécurité réseau : nos logiciels ne sont guère exposés. L'enjeu est la
+fiabilité des résultats. Dépassements de tableaux, lectures après
+libération et écritures concurrentes produisent des résultats faux ou des
+heures de calculateur perdues, et les tests ne peuvent que les
+échantillonner.
 
 La deuxième classe est la concurrence : C et C++ laissent au programmeur
 la discipline des verrous et des partages, et OpenMP ajoute des directives
@@ -217,7 +225,7 @@ Le code `unsafe`, nécessaire aux frontières avec les bibliothèques C et
 aux allocations spécialisées, reste possible ; il est localisé,
 explicitement marqué et auditable comme tel. C'est d'ailleurs là que se
 concentrent les vulnérabilités résiduelles de l'écosystème Rust, ce que
-les études d'écosystème le montrent : la surface dangereuse
+les études d'écosystème le documentent : la surface dangereuse
 devient visible et bornée, au lieu d'être diffuse dans tout le programme. Les gains mesurés en
 production vont dans le même sens : chez Google, la part des
 vulnérabilités de sûreté mémoire dans les nouveautés d'Android est
@@ -295,7 +303,7 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 La figure \ref{fig:rust-rayon} donne des mesures effectuées pour cette note
 sur une station de travail (Intel i5-8365U, 4 cœurs physiques et 8 fils
 logiques, médiane de trois exécutions, compilation release). Un produit
-de matrices dense $1024^3$ en ordre i-k-j, lignes distribuées par
+matriciel dense $1024^3$ en ordre i-k-j, lignes distribuées par
 `chunks_mut`, est accéléré d'un facteur 4,0 dès 4 fils, le plafond physique
 de la machine. Un noyau de réaction-diffusion de Gray-Scott sur grille
 $1024 \times 1024$ (deux champs, 100 pas, même idiome) atteint un facteur
@@ -323,8 +331,8 @@ L'algèbre linéaire est le premier besoin d'un outil de calcul, et Rust y
 répond par deux voies complémentaires. La voie pur Rust d'abord : `faer`
 fournit une algèbre linéaire dense et creuse complète (décompositions
 LU, QR, Cholesky, SVD, formats creux CSC et CSR avec ordonnancements
-AMD/COLAMD), indépendante de toute bibliothèque externe, donc portable,
-cross-compilable et vérifiable par les tests du projet [18]. `nalgebra`
+AMD/COLAMD), écrite en Rust pur, sans dépendance à BLAS ou LAPACK, donc
+portable, cross-compilable et vérifiable par les tests du projet [18]. `nalgebra`
 couvre les matrices de petite taille des applications géométriques ;
 `ndarray` fournit les vues multidimensionnelles sur lesquelles la plupart
 des codes numériques se construisent, avec la multiplication BLAS en
@@ -349,7 +357,7 @@ en Rust.
 Un outil de calcul ne vit jamais seul : il est lu depuis Python dans le
 pré-traitement, lié dans un code C++ de simulation, et alimenté par des
 bibliothèques C et Fortran historiques. Rust est conçu pour ces coutures.
-L'interface avec C est l'ABI stable du langage : `bindgen` génère les
+L'interface avec C passe par l'ABI C, stable : `bindgen` génère les
 bindings depuis les en-têtes C (et, à travers eux, depuis les
 bibliothèques Fortran exposées en C), `cxx` génère les interfaces
 bidirectionnelles Rust/C++ vérifiées par les types des deux côtés, et
@@ -390,7 +398,7 @@ et les applications utilisent des tableaux distribués en Rust sûr
 que même l'infrastructure MPI elle-même est un candidat naturel. Le NERSC,
 l'un des grands centres américains, documente depuis 2025 l'usage de Rust
 pour ses utilisateurs HPC (modules, documentation et écosystème curaté
-pour des chercheurs familiers de C++, OpenMP et MPI mais non de Rust [40].
+pour des chercheurs familiers de C++, OpenMP et MPI mais non de Rust [40]).
 
 ## Génie logiciel modernisé : un seul outil, de Cargo aux wheels
 
@@ -401,7 +409,10 @@ le lanceur d'analyse statique `clippy`, le formateur `rustfmt` et le
 générateur de documentation. Il n'y a ni CMake par projet, ni procédure de
 paquet par plateforme à inventer : un projet déclare ses dépendances une
 fois, fige la chaîne de production par `rust-toolchain.toml`, et la même
-commande `cargo test` statue partout. La publication sur crates.io génère
+commande `cargo test` statue partout. Le même code source, avec les mêmes
+versions de dépendances verrouillées et le même compilateur épinglé, donne
+le même résultat sur un poste de travail et sur un calculateur. C'est la
+reproductibilité, et elle facilite les comparaisons entre machines. La publication sur crates.io génère
 la documentation sur docs.rs ; la publication Python par Maturin produit,
 d'après la configuration d'intégration continue de mefikit, de l'ordre
 d'une centaine de configurations binaires (plateformes croisées avec les
@@ -438,7 +449,7 @@ Rust et exposé en Python et en Rust, exécute ses requêtes en multithread
 vectorisé sur le modèle colonne Arrow, avec déversement sur disque quand
 les données dépassent la mémoire [20]. Dans
 l'apprentissage automatique, Burn et Candle fournissent des frameworks
-d'entraînement et d'inférence en Rust pur. Pour les tableaux et
+d'entraînement et d'inférence écrits en Rust, avec des backends GPU. Pour les tableaux et
 l'algèbre linéaire, `ndarray`, `faer` et `nalgebra` forment l'écosystème
 de base [18][19]. Pour la géométrie et les données spatiales, l'écosystème
 GeoRust (`geo`, GeoArrow) prolonge les mêmes briques vers la donnée
@@ -673,7 +684,7 @@ par le mapping dispositif, `dyn Trait` non supporté [24].
 | Chaîne de production | Rust stable | Rust stable (CubeCL, cutile) ; nightly épinglée (cuda-oxide, rust-gpu) | nightly |
 | Portabilité GPU | Vulkan, Metal, DX12, WebGPU, CUDA | multi-fabricants (CubeCL) ou NVIDIA (cutile, cuda-oxide) | NVIDIA, AMD, Intel via LLVM Offload |
 | Contrôle des threads | dans le langage de kernel | implicite (tuiles) ou explicite (SIMT) | implicite, par le compilateur |
-| Maturité | production (Firefox, Servo, Deno) | production par Burn et cutile-rs ; API alpha à précoce | finition en cours, stabilisation non demandée |
+| Maturité | production (Firefox, Servo, Deno) | Burn en production ; cutile-rs utilisé par Grout et mistral.rs, API encore précoce | finition en cours, stabilisation non demandée |
 
 # Intelligence artificielle et développement en Rust
 
@@ -727,6 +738,55 @@ spécifications et des diffs restent indispensables [33]. Le compilateur
 garantit la cohérence du code. La justesse des résultats reste l'affaire
 des tests.
 
+## Traduire du C vers Rust avec des agents
+
+Le programme TRACTOR de la DARPA (« Translating All C to Rust », lancé en
+2024) finance six équipes qui traduisent du C ancien vers Rust en combinant
+analyse de programmes et modèles de langage [50]. Le MIT Lincoln Laboratory
+évalue leurs résultats de façon indépendante, avec des batteries
+d'environ 150 programmes publiées tous les six mois et deux projets plus
+réels, une bibliothèque de bruit de Perlin et la bibliothèque
+cryptographique SPHINCS [51]. Quatre grandeurs sont mesurées : les tests
+réussis, le nombre d'opérations `unsafe` restantes, le temps d'exécution
+par rapport au C d'origine, et la qualité idiomatique du Rust produit. Sur
+la première batterie, la meilleure équipe réussit 98,7 pour cent des
+tests, la moyenne des échecs est de 17,8 pour cent, la meilleure équipe
+pour la sûreté laisse 1,56 opération `unsafe` par test, et la plus rapide
+n'ajoute que 4 pour cent de temps médian [51]. Deux enseignements reviennent.
+Les approches par analyse statique produisent du code plus fidèle, mais
+souvent plus proche du C d'origine ; les approches par modèles de langage
+produisent du Rust plus naturel, mais moins fiable fonctionnellement. Les
+pipelines hybrides combinent donc les deux. Aucun test de la batterie
+n'a échoué chez les six équipes à la fois, signe qu'une chaîne combinant
+plusieurs stratégies couvre plus de cas qu'une seule. Le rapport conclut
+que la traduction automatique est déjà faisable sur une partie non
+triviale des programmes C, mais que l'équivalence au-delà des tests, le
+comportement indéfini du C et les grandes bases restent les difficultés
+principales [51]. TRACTOR impose aussi que les modèles de langage soient
+interchangeables dans les chaînes de traduction, pour ne pas lier un outil
+de longue vie à un fournisseur ou à une version précise de modèle.
+
+Microsoft applique la même démarche en production, sur Windows et Azure.
+Entre janvier 2025 et février 2026, ses agents sont passés de code Rust qui
+ne compile pas à la modernisation de grandes bases C et C++ avec une
+automatisation significative [52]. Leur méthode n'est pas la traduction
+ligne à ligne : ils migrent fonctionnalité par fonctionnalité, comparent
+les sorties de l'ancien et du nouveau code sur les mêmes entrées, gardent
+des tests que l'agent ne voit pas pour éviter qu'il ne s'y adapte, puis
+extraient des spécifications formelles vérifiées avec Verus. La leçon est
+directe pour nous : ce qui rend une traduction crédible, ce n'est pas la
+vitesse de génération, ce sont les tests conservés, les comparaisons avant
+et après, et les preuves là où elles existent. Pour un code de simulation,
+l'enjeu premier n'est pas l'exposition réseau de la DARPA. C'est un code
+traduit qui produit les mêmes résultats, plus facile à relire et à faire
+évoluer, avec moins d'erreurs d'accès à la mémoire qui faussent un calcul
+sans message d'erreur. Le contexte qui pousse ces programmes est aussi
+défensif : lors de l'AI Cyber Challenge de la DARPA (2025), des systèmes
+autonomes ont trouvé 86 pour cent des failles plantées sur 54 millions de
+lignes de code et en ont corrigé 68 pour cent [53]. Nos codes ne sont pas
+les cibles de ces programmes, mais ils bénéficient des mêmes outils de
+traduction et de vérification.
+
 ## Un corpus uniforme et une verbosité qui force l'explicite
 
 Deux propriétés structurelles renforcent la boucle. La première est
@@ -769,8 +829,8 @@ figure \ref{fig:rust-ia} : le compilateur garantit la cohérence
 structurelle des propositions, `clippy` leurs motifs, les tests Python et
 Rust leur comportement, et le recoupement avec les résultats d'outils de
 référence sur géométries identiques et avec les solutions analytiques la
-justesse des valeurs calculées. Le compilateur ne garantit que la
-cohérence. Le gain constaté tient au coût de mise en œuvre vérifiée d'un
+justesse des valeurs calculées. Le gain constaté tient au coût de mise en
+œuvre vérifiée d'un
 algorithme déjà borné, qui baisse sensiblement : chaque proposition est
 statuée en secondes et l'erreur renvoyée est exploitable par le modèle
 lui-même.
@@ -812,8 +872,9 @@ cible ordinaire du compilateur présentée à RustConf 2026 [29][31]), avec
 en parallèle la stabilisation des API CubeCL et cutile-rs [22][23]. La
 troisième est l'intégration continue dans les codes existants : Rust aux
 coutures (Python pour le pré-traitement, C++ mince pour les solveurs
-historiques, bindings BLAS/LAPACK/MPI pour l'infrastructure) plutôt que
-par réécriture, à l'image de l'intégration de mefikit dans TRUST. La
+historiques, bindings BLAS/LAPACK/MPI pour l'infrastructure) ou par
+réécriture complète lorsque les tests et la vérification la rendent sûre,
+à l'image de l'intégration de mefikit dans TRUST. La
 quatrième, enfin, est la poursuite du développement assisté dans le
 régime décrit : conception humaine des invariants, propositions
 statuées par le compilateur, recoupement numérique systématique. À ces
@@ -999,3 +1060,18 @@ Boundaries*. RustConf 2026.
 3.26 : « Enhanced language bindings » dont « Rust bindings »).
 petsc.org/release/community/roadmap ; dépôt petsc/petsc-rs, GitLab
 (interface Rust expérimentale, créé en 2021).
+
+[50] DARPA. *TRACTOR: Translating All C to Rust*. Page programme,
+darpa.mil/program/translating-all-c-to-rust ; et *Eliminating Memory
+Safety Vulnerabilities Once and For All*, 31 juillet 2024.
+
+[51] Okhravi, H., Luther, N., McQuoid, I., Ogden, B., Mak, H., Strega, N.
+et Burow, N. (MIT Lincoln Laboratory). *First Test \& Evaluation Report
+for TRACTOR C to Rust Translators*, 13 octobre 2026.
+
+[52] Rajamani, S. et Bozarth, T. (Microsoft). *Cheap code, precious trust:
+Code modernization at scale*. Microsoft Command Line, 26 octobre 2026.
+
+[53] DARPA. *AI Cyber Challenge marks pivotal inflection point for cyber
+defense*, 8 août 2025 (86 pour cent des vulnérabilités synthétiques
+trouvées, 68 pour cent corrigées, 18 vulnérabilités réelles découvertes).

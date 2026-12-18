@@ -6,8 +6,6 @@ Run with the repository environment, from this directory or anywhere:
 
 Produces, next to this script in ``figs/``:
 
-- ``rust_vulnerabilites_memoire.png``: share of memory-safety vulnerabilities
-  in large C/C++ codebases (Google, "Secure by Design", 2024).
 - ``rust_npb.png``: NPB-Rust sequential relative time differences vs Fortran
   and C++ per kernel (Martins et al., 2025, Table II).
 - ``rust_rayon_scaling.png``: measured Rayon scaling on this workstation
@@ -91,44 +89,6 @@ def arrow(ax, xy1, xy2, label=None, lx=0, ly=0, color=NAVY, lw=1.6):
 # --------------------------------------------------------------------------
 # 1) Memory-safety vulnerabilities remain ~70% in big C/C++ codebases
 # --------------------------------------------------------------------------
-def vulnerabilites():
-    labels = ["Chrome", "Android", "Microsoft\n(CVE/an)", "Project Zero\n(zero-days)"]
-    values = [70, 70, 70, 68]
-    fig, ax = plt.subplots(figsize=(8.5, 4.4), dpi=200)
-    bars = ax.bar(labels, values, color=STEEL, edgecolor=NAVY, width=0.58)
-    for bar, v in zip(bars, values, strict=True):
-        ax.text(
-            bar.get_x() + bar.get_width() / 2,
-            v + 1.2,
-            f"~{v} %",
-            ha="center",
-            fontsize=12,
-            weight="bold",
-            color=NAVY,
-        )
-    ax.set_ylim(0, 82)
-    ax.set_ylabel(
-        "Part des vulnérabilités graves\nliée à la sûreté mémoire (%)", fontsize=11
-    )
-    ax.axhline(70, color=ACCENT, lw=1.4, ls="--")
-    ax.text(
-        3.45,
-        71.5,
-        "plateau ~70 % documenté sur plusieurs grands\ncodebases C/C++ (Google, 2024)",
-        fontsize=10,
-        color=ACCENT,
-        ha="right",
-    )
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.tick_params(labelsize=11)
-    fig.tight_layout()
-    fig.savefig(
-        OUT / "rust_vulnerabilites_memoire.png", bbox_inches="tight", facecolor="white"
-    )
-    plt.close(fig)
-    print("wrote", OUT / "rust_vulnerabilites_memoire.png")
-
-
 # --------------------------------------------------------------------------
 # 2) NPB-Rust: sequential relative differences (Martins et al., Table II)
 # --------------------------------------------------------------------------
@@ -431,7 +391,6 @@ def schema_boucle_ia():
 
 
 if __name__ == "__main__":
-    vulnerabilites()
     npb_rust()
     rayon_scaling()
     timeline()
