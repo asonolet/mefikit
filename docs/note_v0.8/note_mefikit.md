@@ -386,7 +386,7 @@ plutôt qu'à la coder par indices. La figure \ref{fig:champ-regional} montre un
 réécriture : la région centrale a reçu la moyenne régionale courante du champ,
 les autres cellules gardant leurs valeurs d'origine.
 
-![Réécriture locale d'un champ : la région centrale, délimitée par une sélection, a été remplacée par sa moyenne régionale, le reste du maillage conservant le champ initial.](figs/champ_regional.png){#fig:champ-regional}
+![Réécriture locale d'un champ : à gauche le champ initial `T = X + Y` et la zone sélectionnée en pointillés, à droite la même zone remplacée par sa moyenne régionale (1,5), le reste du maillage conservant le champ initial.](figs/champ_regional.png){#fig:champ-regional}
 
 Les champs ne sont pas tous scalaires. Un champ vectoriel ou tensoriel
 s'exprime avec les mêmes opérateurs : produit scalaire et matriciel par

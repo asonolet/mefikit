@@ -123,19 +123,61 @@ def selection_complexe():
 
 
 def champ_regional():
-    x = np.logspace(-5, 0.0, 50)
-    z = np.linspace(0.0, 0.1, 3)
-    mesh = mf.build_cmesh(x, x, z)
-    mesh.fields["Measure"] = mf.M
-    mesh.fields["Scratch"] = 0.0
-    mesh.fields["Scratch"][...] = "Measure"
-    sel = mf.sel.bbox([0.0, 0.0, 0.0], [0.3, 1.0, 0.1])
-    mesh.fields["Scratch"][sel] = mf.Field("Scratch") * 2
-    sel2 = mf.sel.sphere(center=[0.5, 0.5, 0.05], r=0.3)
-    mesh.fields["Scratch"][sel2] = mesh.select(sel2).mean("Scratch")
-    pl = pv.Plotter(window_size=(1200, 950))
-    pl.add_mesh(mesh.to_pyvista(), scalars="Scratch", smooth_shading=True)
-    save(pl, "champ_regional.png")
+    x = np.linspace(0.0, 2.0, 31)
+    y = np.linspace(0.0, 1.0, 21)
+    mesh = mf.build_cmesh(x, y)
+    mesh.fields["T"] = mf.X + mf.Y
+    region = mf.sel.rect([0.6, 0.25], [1.4, 0.75])
+    mean_t = mesh.select(region).mean("T")
+    before = mesh.fields["T"].values()["QUAD4"].reshape(20, 30).copy()
+    mesh.fields["T"][region] = mean_t
+    after = mesh.fields["T"].values()["QUAD4"].reshape(20, 30)
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), dpi=200, sharex=True, sharey=True)
+    for ax, data, title in zip(
+        axes,
+        (before, after),
+        ("Champ initial", "Après réécriture de la zone"),
+    ):
+        im = ax.pcolormesh(x, y, data, shading="flat", cmap="viridis", vmin=0, vmax=3)
+        ax.add_patch(
+            plt.Rectangle(
+                (0.6, 0.25),
+                0.8,
+                0.5,
+                fill=False,
+                edgecolor="white",
+                linewidth=2,
+                linestyle="--",
+            )
+        )
+        ax.set_aspect("equal")
+        ax.set_title(title, fontsize=12)
+        ax.set_xlabel("x")
+        ax.set_xticks([0, 1, 2])
+        ax.set_yticks([0, 0.5, 1])
+    axes[0].set_ylabel("y")
+    axes[1].text(
+        1.0,
+        0.5,
+        f"T = {mean_t:.1f}".replace(".", ","),
+        ha="center",
+        va="center",
+        color="white",
+        fontsize=12,
+        weight="bold",
+    )
+    fig.colorbar(
+        im,
+        ax=axes.ravel().tolist(),
+        orientation="horizontal",
+        fraction=0.06,
+        pad=0.17,
+        label="T",
+    )
+    fig.savefig(OUT / "champ_regional.png", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print("wrote", OUT / "champ_regional.png")
 
 
 def bulles():
