@@ -189,7 +189,13 @@ cette hypothèse, et la couverture des champs lus est contrôlée avant traiteme
 La préparation d'un modèle commence par la construction : grilles cartésiennes
 en un appel, extrusions droites ou courbes d'une base bidimensionnelle vers le
 volume, assemblage de blocs explicites à partir de coordonnées et de
-connectivités fournies par un générateur externe. L'extrusion peut suivre une
+connectivités fournies par un générateur externe. L'extrusion peut suivre uneconnectivités fournies par un générateur externe. L'extrusion décline en trois
+saveurs : `extrude` empile les copies de la base le long d'un axe existant,
+`extrude_parallel` balaye le long d'une ligne 3D quelconque en gardant des
+couches parallèles, et `extrude_curv` suit une courbe, ce qui convient aux
+tuyaux ou aux pales. Dans tous les cas, chaque bloc monte d'une dimension :
+un `VERTEX` devient un `SEG2`, un `SEG2` un `QUAD4`, un `QUAD4` un `HEX8`.
+L'extrusion peut suivre une
 trajectoire courbe, comme le montre la figure \ref{fig:extrusion}, construite en balayant
 une base bidimensionnelle le long d'un arc.
 
@@ -210,6 +216,14 @@ tableau de coordonnées, ce qui limite les copies. Le découpage régulier divis
 chaque cellule sans changer le domaine, et la conversion polyédrique permet le
 va-et-vient entre éléments réguliers et éléments à nombre variable de nœuds
 que de nombreux générateurs produisent.
+
+La descente accepte une dimension cible : `descend(target_dim=1)` donne les
+arêtes directement, sans chaîner les appels, et `boundaries` s'utilise de même
+aux arêtes et aux sommets. Les composantes connexes se règlent par `link_dim` :
+deux cellules sont collées si elles partagent un nœud (`link_dim=0`) ou une
+arête (`link_dim=1`), ce qui sépare différemment un ruban qui ne se touche
+qu'aux coins. Les variantes en place (`descend_update`, `boundaries_update`)
+modifient le maillage au lieu d'en retourner un nouveau.
 
 La préparation de modèles complexes y gagne des outils peu présents dans les
 bibliothèques généralistes. La couture rend conformes des blocs maillés
@@ -249,13 +263,29 @@ plutôt que traité approximativement. La frontière entre ce qui est traité
 exactement et ce qui est refusé est délibérée, et elle s'applique aussi à la
 superposition de surfaces en trois dimensions, qui imprime deux surfaces
 coïncidentes l'une dans l'autre pour les rendre mutuellement conformes sur
-leur recouvrement. La coupe par un plan ou par une droite complète cet
+leur recouvrement. La coupe par un plan ou par une droite complète cetleur recouvrement. Deux limites connues de l'empreinte : une courbe fermée
+strictement intérieure à une cellule est ignorée, car le modèle ne contient
+pas d'éléments à trou, et les découpeurs 1D (segments ou polylignes) ne doivent
+pas se croiser entre eux. La coupe par un plan ou par une droite complète cet
 arsenal : couper un volume par un plan oblique produit un maillage surfacique
 polygonal plongé dans l'espace, et les champs y sont ensuite transportés par
 un transfert, les cellules cibles n'étant pas les cellules sources. S'y
 ajoutent les transformations géométriques, translations, rotations, réflexions
 et compositions, ainsi que l'accrochage géométrique de nœuds sur des entités
 de référence.
+
+Les transformations sont hors-place : `translate`, `rotate`, `mirror` et
+`scale` retournent un nouveau maillage et laissent la source intacte, avec
+leurs champs, familles et groupes. Un objet `Transform` se compose dans les
+deux conventions, `a @ b` appliquant `b` d'abord et `a.then(b)` appliquant
+`a` puis `b` ; `mesh.transform` accepte aussi une matrice 4x4 NumPy brute.
+`duplicate(step, n)` produit `n` copies par puissances de `step`, et
+`aggregate` ou `concat` assemblent plusieurs maillages en préservant blocs,
+champs, familles et groupes. Pour un changement de coordonnées non affine,
+`UMesh.from_mesh(mesh, coords)` reconstruit un maillage de même forme sur de
+nouvelles coordonnées en gardant connectivités et métadonnées. L'accrochage
+`snap(mesh2, eps)` déplace les nœuds d'un maillage sur ceux d'un second situés
+à moins de `eps`, ce qui recolle des grilles décalées d'environ une maille.
 
 Sur ces opérations de préparation, les mesures comparatives à MEDCoupling
 (voir le protocole en fin de partie) donnent, en monothread et sur géométries
@@ -324,6 +354,19 @@ les autres cellules gardant leurs valeurs d'origine.
 
 ![Réécriture locale d'un champ : la région centrale, délimitée par une sélection, a été remplacée par sa moyenne régionale, le reste du maillage conservant le champ initial.](figs/champ_regional.png){#fig:champ-regional}
 
+Les champs ne sont pas que scalaires. Un champ vectoriel ou tensoriel
+s'exprime avec les mêmes opérateurs : produit scalaire et matriciel par
+`(f @ g)` ou `f.dot(g)`, extraction d'une composante par indexation. Les
+normales des éléments de surface s'obtiennent par la primitive `Normal` (et
+ses composantes `Nx`, `Ny`, `Nz`) une fois les frontières ajoutées au maillage
+par `boundaries_update()`. À la lecture, chaque champ stocké se réduit en une
+ligne (`min`, `max`, `mean`, `sum`) sur tout le maillage, ou sur une sélection,
+et s'exporte en tableaux NumPy par type d'élément, avec contrôle de couverture
+à l'import : un champ doit couvrir toutes les entités de sa dimension. Dans
+l'autre sens, un dictionnaire de tableaux par type d'élément s'importe comme
+nouveau champ, et `eval_node` évalue une expression directement sur les nœuds
+sans la stocker.
+
 Une sélection est un filtre sur les entités du maillage : par type et par
 indices, par appartenance à un groupe, par position du centre ou des nœuds
 (boîte, sphère, rectangle, cercle), ou par seuil sur une expression de champ.
@@ -348,6 +391,15 @@ sel = mesh.select(chaud_dans_sphere)  # référence évaluée, pas de nouveau ma
 print(len(sel), sel.sum(mf.M), sel.mean(mf.C))  # cardinal, volume chaud, centre moyen
 sub = sel.to_mesh()  # matérialisation seulement si requis
 ```
+
+Outre les filtres sur les centres, les sélections par nœuds existent
+(`nbbox`, `nsphere`, `nrect`, `ncircle`, `nids`) : une entité est retenue si
+tous ses nœuds ou au moins un de ses nœuds vérifient le critère. Les
+appartenances à un groupe (`group`, `exclude_group`) et les seuils de champs se
+composent avec ces filtres dans la même expression. Les jokers `None`, `...`
+et `[:]` désignent toutes les entités, la forme explicite étant `mf.sel.all()`.
+Côté réductions, `sum` et `mean` portent sur les valeurs, tandis que `integral`
+pondère par la mesure des entités pour donner une grandeur intégrale régionale.
 
 Composée avec des intersections et des compléments, une sélection sphérique
 coupée par deux demi-espaces donne par exemple les deux quarts de sphère
@@ -388,6 +440,11 @@ cellules : l'intégrale des grandeurs extensives (masse, énergie) est conservé
 exactement, et les grandeurs intensives sont normalisées par la mesure cible,
 ce qui la rend comparable à une interpolation.
 
+Pour une grandeur extensive (masse, énergie), `extensive=True` conserve la
+somme brute pondérée par les intersections, donc l'intégrale exacte. Ces deux
+opérateurs supposent des cellules de premier ordre et convexes, et des
+surfaces plongées en 3D planes à une tolérance près.
+
 Les transferts entre nuages de points, dits meshless, n'utilisent que les
 centres des cellules sources. `InverseDistance` combine les `k` centres les
 plus proches avec des poids en `1 / r` à la puissance donnée : combinaison
@@ -400,6 +457,13 @@ inverse de la distance d'une surface courbe grossière (à gauche) vers sa
 version raffinée (à droite), reliées par une flèche.
 
 ![Transfert d'un champ de mesure entre deux surfaces courbes : à gauche la discrétisation grossière source, à droite la discrétisation fine portant le champ transféré par pondération inverse de la distance.](figs/transfert_surface.png){#fig:transfert-surface}
+
+Les deux opérateurs meshless acceptent aussi les champs aux nœuds des deux
+côtés (`src_support="nodes"`, `tgt_support="nodes"`), sur des maillages
+ordinaires, sans bloc de points supplémentaire. Le noyau de pondération des
+moindres carrés mobiles se choisit parmi `Constant`, `InverseDistance` (avec
+son exposant) et `Gaussian` ; celui de la distance inverse se règle par le
+nombre de voisines `k` et l'exposant, `k = 1` revenant au plus proche voisin.
 
 Le schéma est le même pour tous les opérateurs, en deux temps. La préparation
 regroupe la recherche géométrique des voisines, les intersections de cellules
@@ -450,7 +514,14 @@ cible ou en des points arbitraires, et ses composantes entrent dans le langage
 d'expressions ordinaire. Une reconstruction de degré un reproduit exactement
 les champs affines, vérifié à la précision machine dans la documentation,
 tandis que la qualité sur champ lisse dépend du nombre de voisines et du
-noyau de distance, meilleurs à l'intérieur du domaine qu'au bord. La figure
+noyau de distance, meilleurs à l'intérieur du domaine qu'au bord. Le nombre de voisines `k` et le noyau de distance (`Constant`,
+`InverseDistance`, `CompactSupport`, `Gaussian`) règlent le compromis entre
+fidélité locale et lissage : un petit `k` suit mieux un champ lisse, un grand
+`k` lisse davantage mais dégrade le bord, où toutes les voisines sont d'un
+seul côté. `Gradient.at_points(src, points)` évalue en des points explicites,
+par exemple le long d'une courbe de sondes, sans maillage cible.
+
+La figure
 \ref{fig:gradient} montre le champ de gradient reconstruit sur un champ
 lisse : les
 flèches suivent la direction du gradient analytique sur la grille régulière.
@@ -462,6 +533,11 @@ maillage parallèle est découpé par processus et où seuls les échanges
 effectivement nécessaires transitent entre processus. L'opérateur reste
 préparé une fois et appliqué localement ; son extension parallèle ne change
 ni l'interface ni le résultat, vérifié identique au calcul séquentiel.
+
+Pour un transfert unique, `mf.transfer.distributed(src, expr, tgt, comm=...)`
+enchaîne préparation et application en un appel ; pour des champs répétés,
+l'objet préparé `DistributedConservativeP0` se conserve et se réapplique, en
+boucle temporelle par exemple.
 
 Les rapports de performance des transferts conservatifs, établis en monothread
 sur géométries identiques avec recoupement systématique des résultats
@@ -490,7 +566,7 @@ parcours directs des tableaux et intersections calculées une fois. Rust
 interdit les data races entre threads, ce qui permet de paralléliser certains
 de ces parcours en toute sûreté, au-delà des rapports monothread ci-dessus.
 
-## Entrées-sorties : formats, conteneurs et séries temporelles
+## Entrées-sorties et interopérabilité en mémoire : formats, PyVista, meshio et séries temporelles
 
 Mefikit lit et écrit les fichiers MED, au format de la bibliothèque C
 MEDfichier, ainsi que VTK et VTU anciens, VTKHDF et CGNS fondés sur HDF5,
@@ -512,12 +588,54 @@ container.write("cas.med")
 one = mf.MedFile.read_mesh("cas.med", "fluid", {"T": 0})  # un maillage, un pas
 ```
 
-Les séries temporelles, qui associent à un champ une suite d'étapes datées,
-vivent dans les mêmes fichiers MED que les champs eux-mêmes, avec lecture
-sélective d'un pas ou du dernier pas disponible. Cette prise en charge bornée
-et explicite des formats est cohérente avec le positionnement de la première
-partie : mefikit manipule les maillages et les champs dans les formats des
-chaînes existantes, sans imposer le sien.
+`write(..., mode="update")` réécrit le fichier en ne touchant que les entrées
+fournies : les autres maillages et pas restent intacts.
+
+Les séries temporelles associent à un champ nommé une suite d'étapes datées.
+`mesh.time_series["T"].add(values, time=t)` ajoute un pas, `steps()` et
+`times()` les énumèrent dans l'ordre, les dates se réécrivent en place, un pas
+se retire par `remove(i)` et la série se renomme par `rename`. Une série
+coexiste avec les champs simples, qui restent le mode d'accès courant.
+Nuance d'export : les pas d'un fichier MED multi-pas se lisent sélectivement
+par le conteneur `MedFile`, mais la conversion d'une `time_series` mefikit vers
+MED ne porte actuellement que sur son premier pas.
+
+L'interopérabilité en mémoire avec PyVista est directe, et c'est elle qui sert
+à afficher les maillages dans les notebooks comme dans les scripts.
+`mesh.to_pyvista()` convertit chaque bloc, y compris les polyèdres, les
+polygones, les polygones quadratiques et les éléments quadratiques, en un
+`UnstructuredGrid` VTK. Par défaut, seuls les blocs de la dimension maximale
+sont repris ; `dim="all"` garde toutes les dimensions mélangées (sommets,
+arêtes, faces, volumes), et `with_fields` choisit les champs repris. Les
+champs de cellules deviennent des `cell_data`, les champs de nœuds des
+`point_data` dispersés sur toutes les coordonnées. Le maillage se visualise
+alors en une ligne, `mesh.to_pyvista().plot(scalars="T", show_edges=True)`, avec
+les coupes, seuils et rendus volumiques de PyVista, ou hors écran
+(`off_screen=True`, comme dans les scripts qui génèrent les figures de cette
+note) pour produire des images en batch. Aucun fichier intermédiaire n'est
+nécessaire entre le calcul mefikit et l'affichage.
+
+meshio couvre l'autre versant : les formats que mefikit ne lit pas
+nativement. `mesh.to_meshio()` convertit les blocs en un objet `meshio.Mesh`
+(les `PGON` en cellules `polygon`, les champs de nœuds en `point_data`) ;
+l'utilisateur écrit ensuite dans n'importe quel format porté par meshio, par
+exemple Gmsh ou XDMF, avec
+`meshio.write("maillage.msh", mesh.to_meshio(), file_format="gmsh")` (l'extension
+`.msh` étant ambiguë avec ANSYS, le format explicite est nécessaire). Deux
+limites à connaître :
+meshio n'a pas de cellule polygone quadratique, donc un maillage `QPOLY` est
+refusé plutôt que dégradé, et les champs de cellules ne sont pas repris par
+cette conversion. Pour un aller-retour complet avec champs et groupes, les
+formats natifs restent préférables, MED, JSON et YAML conservant champs et
+groupes. Avec MEDCoupling, `to_mc()` exporte la géométrie (les champs vivent
+dans des objets séparés côté MEDCoupling), tandis que `UMesh.from_mc(mesh,
+fields)` importe le maillage, ses groupes et ses champs de cellules ou de
+nœuds. Ces conversions sont installées quand meshio, medcoupling et pyvista
+sont présents, au travers de l'extra `mefikit[io]`.
+
+Cette prise en charge bornée et explicite des formats est cohérente avec le
+positionnement de la première partie : mefikit manipule les maillages et les
+champs dans les formats des chaînes existantes, sans imposer le sien.
 
 # Génie logiciel : Rust, interfaces, diffusion et fiabilité
 
