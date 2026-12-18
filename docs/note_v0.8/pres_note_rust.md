@@ -10,7 +10,7 @@ aspectratio: 169
 
 ## Rust en quelques repères
 
-![Repères historiques de Rust, 2010-2026](figs/rust_pres_historique.png){width=72%}
+![Repères historiques de Rust, 2010-2026](figs/rust_pres_historique.png){width=64%}
 
 ### Des systèmes au calcul scientifique
 
@@ -19,7 +19,7 @@ aspectratio: 169
 
 ## Trois contraintes des outils de calcul
 
-![Vitesse, correction et durabilité](figs/rust_pres_trois_contraintes.png){width=82%}
+![Vitesse, correction et durabilité](figs/rust_pres_trois_contraintes.png){width=72%}
 
 ### Réponse de Rust
 
@@ -29,7 +29,7 @@ aspectratio: 169
 
 ## Les trois couches d'un outil de calcul
 
-![Cœur numérique, orchestration et diffusion](figs/rust_pres_trois_couches.png){width=75%}
+![Cœur numérique, orchestration et diffusion](figs/rust_pres_trois_couches.png){width=66%}
 
 ### Cohérence des trois couches
 
@@ -39,7 +39,7 @@ aspectratio: 169
 
 ## Des défauts C/C++ à la réponse Rust
 
-![Trois défauts récurrents et les réponses de Rust](figs/rust_pres_defauts_rust.png){width=70%}
+![Trois défauts récurrents et les réponses de Rust](figs/rust_pres_defauts_rust.png){width=62%}
 
 ### Forces historiques à préserver
 
@@ -49,7 +49,7 @@ aspectratio: 169
 
 ## Migrer un code C++ vers Rust : deux voies
 
-![Deux voies de portage C++ vers Rust](figs/rust_schema_migration.png){width=58%}
+![Deux voies de portage C++ vers Rust](figs/rust_schema_migration.png){width=52%}
 
 ### En pratique
 
@@ -59,7 +59,7 @@ aspectratio: 169
 
 ## Traduction automatique : TRACTOR
 
-![Résultats de la première évaluation TRACTOR](figs/rust_pres_tractor.png){width=65%}
+![Résultats de la première évaluation TRACTOR](figs/rust_pres_tractor.png){width=57%}
 
 ### Enseignements
 
@@ -70,7 +70,7 @@ aspectratio: 169
 
 ## Pourquoi maintenant
 
-![Écosystème, coût à l'échelle, preuve industrielle et formation](figs/rust_pres_convergences.png){width=72%}
+![Écosystème, coût à l'échelle, preuve industrielle et formation](figs/rust_pres_convergences.png){width=64%}
 
 ### En France et à l'international
 
@@ -94,7 +94,7 @@ aspectratio: 169
 
 ## Sûreté mémoire par le compilateur
 
-![Code sûr vérifié à la compilation et unsafe borné](figs/rust_pres_surete.png){width=78%}
+![Code sûr vérifié à la compilation et unsafe borné](figs/rust_pres_surete.png){width=68%}
 
 ### En pratique
 
@@ -103,7 +103,7 @@ aspectratio: 169
 
 ## Performance : les mesures convergent
 
-![Écarts mesurés sur les benchmarks NAS et Open MPI](figs/rust_pres_perf.png){width=76%}
+![Écarts mesurés sur les benchmarks NAS et Open MPI](figs/rust_pres_perf.png){width=67%}
 
 ### Lecture
 
@@ -146,7 +146,7 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 
 ## Scaling Rayon mesuré
 
-![Scaling Rayon mesuré (i5-8365U, 4 cœurs)](figs/rust_rayon_scaling.png){width=55%}
+![Scaling Rayon mesuré (i5-8365U, 4 cœurs)](figs/rust_rayon_scaling.png){width=49%}
 
 ### Résultats
 
@@ -171,7 +171,7 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 
 ## Algèbre linéaire : deux voies
 
-![Pur Rust et bindings BLAS/LAPACK](figs/rust_pres_linalg.png){width=80%}
+![Pur Rust et bindings BLAS/LAPACK](figs/rust_pres_linalg.png){width=70%}
 
 ### Aujourd'hui
 
@@ -180,7 +180,7 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 
 ## Interopérabilité : C, C++, Fortran et Python
 
-![Interfaces autour d'un cœur Rust](figs/rust_schema_interop.png){width=58%}
+![Interfaces autour d'un cœur Rust](figs/rust_schema_interop.png){width=52%}
 
 ### Interfaces et coût de frontière
 
@@ -190,7 +190,7 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 
 ## rsmpi : MPI depuis Rust
 
-![rsmpi et les implémentations MPI](figs/rust_pres_rsmpi.png){width=58%}
+![rsmpi et les implémentations MPI](figs/rust_pres_rsmpi.png){width=52%}
 
 ### Ce que la bibliothèque expose
 
@@ -224,7 +224,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Exemple 1 — RustBCA : collisions ion–matière
 
-![Collisions binaires ion–matière et chaîne d'intégration](figs/rust_pres_rustbca.png){width=42%}
+![Collisions binaires ion–matière et chaîne d'intégration](figs/rust_pres_rustbca.png){width=38%}
 
 ### Ce que calcule le code
 
@@ -240,7 +240,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Génie logiciel : Cargo comme outil unique
 
-![Chaîne Cargo et diffusion](figs/rust_pres_cargo.png){width=72%}
+![Chaîne Cargo et diffusion](figs/rust_pres_cargo.png){width=64%}
 
 ### Reproductibilité et diffusion
 
@@ -250,7 +250,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Portabilité : de la station au calculateur
 
-![Même code source sur station et calculateur](figs/rust_pres_portabilite.png){width=76%}
+![Même code source sur station et calculateur](figs/rust_pres_portabilite.png){width=67%}
 
 ### Continuité
 
@@ -261,7 +261,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Trois voies GPU
 
-![Trois voies GPU en Rust](figs/rust_pres_gpu_voies.png){width=78%}
+![Trois voies GPU en Rust](figs/rust_pres_gpu_voies.png){width=68%}
 
 ### Vue d'ensemble
 
@@ -271,7 +271,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## CubeCL : un kernel Rust portable
 
-![Pipeline CubeCL : de #[cube] aux backends](figs/rust_pres_cubeccl.png){width=68%}
+![Pipeline CubeCL : de #[cube] aux backends](figs/rust_pres_cubeccl.png){width=60%}
 
 ### Le principe
 
@@ -281,7 +281,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Exemple 2 — bph-gpu : hydrodynamique particulaire
 
-![Pipeline BPH sur GPU avec CubeCL](figs/rust_pres_bph.png){width=44%}
+![Pipeline BPH sur GPU avec CubeCL](figs/rust_pres_bph.png){width=40%}
 
 ### Méthode BPH
 
@@ -325,7 +325,7 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Le compilateur comme oracle local
 
-![Boucle de développement assisté en Rust](figs/rust_schema_boucle_ia.png){width=60%}
+![Boucle de développement assisté en Rust](figs/rust_schema_boucle_ia.png){width=54%}
 
 ### Boucle
 
