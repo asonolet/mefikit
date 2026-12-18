@@ -49,17 +49,11 @@ aspectratio: 169
 
 ## Migrer un code C++ vers Rust : deux voies
 
-![Deux voies de portage C++ vers Rust](figs/rust_schema_migration.png){width=52%}
-
-### En pratique
-
-- Coutures : wrapper sûr, remplacement composant par composant, preuve d'équivalence
-- Réécriture complète : cœur en Rust, interopérabilité aux interfaces extérieures
-- Retours RustConf 2026 : portages C vers Rust, atelier dédié, meetup C++/Rust
+![Deux voies de portage C++ vers Rust](figs/rust_schema_migration.png){width=82%}
 
 ## Traduction automatique : TRACTOR
 
-![Résultats de la première évaluation TRACTOR](figs/rust_pres_tractor.png){width=57%}
+![Résultats de la première évaluation TRACTOR](figs/rust_pres_tractor.png){width=50%}
 
 ### Enseignements
 
@@ -103,7 +97,7 @@ aspectratio: 169
 
 ## Performance : les mesures convergent
 
-![Écarts mesurés sur les benchmarks NAS et Open MPI](figs/rust_pres_perf.png){width=67%}
+![Écarts mesurés sur les benchmarks NAS et Open MPI](figs/rust_pres_perf.png){width=60%}
 
 ### Lecture
 
@@ -146,7 +140,7 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 
 ## Scaling Rayon mesuré
 
-![Scaling Rayon mesuré (i5-8365U, 4 cœurs)](figs/rust_rayon_scaling.png){width=49%}
+![Scaling Rayon mesuré (i5-8365U, 4 cœurs)](figs/rust_rayon_scaling.png){width=45%}
 
 ### Résultats
 
@@ -204,7 +198,6 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 ```rust
 use mpi::collective::SystemOperation;
 use mpi::traits::*;
-
 let universe = mpi::initialize().unwrap();
 let world = universe.world();
 let (rank, size) = (world.rank(), world.size());
@@ -212,7 +205,6 @@ let (rank, size) = (world.rank(), world.size());
 let local = 1.0 / (rank + 1) as f64;
 let mut total = 0.0;
 world.all_reduce_into(&local, &mut total, SystemOperation::sum());
-
 println!("rang {rank}/{size} : total = {total}");
 ```
 
@@ -224,13 +216,15 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Exemple 1 — RustBCA : collisions ion–matière
 
-![Collisions binaires ion–matière et chaîne d'intégration](figs/rust_pres_rustbca.png){width=38%}
+![Collisions binaires ion–matière et chaîne d'intégration](figs/rust_pres_rustbca.png){width=48%}
 
 ### Ce que calcule le code
 
 - collisions binaires ions–paroi, cibles 0D à maillages 3D
 - rendements de pulvérisation, réflexion et implantation
 - Rayon et tirage à graine : résultats reproductibles
+
+## Exemple 1 — RustBCA : collisions ion–matière
 
 ### Usage et intégration
 
@@ -261,17 +255,11 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Trois voies GPU
 
-![Trois voies GPU en Rust](figs/rust_pres_gpu_voies.png){width=68%}
-
-### Vue d'ensemble
-
-- Voie 1 : hôte Rust, kernel dans un langage GPU établi (CUDA C++, OpenCL, WGSL)
-- Voie 2 : hôte et kernel en Rust via un DSL de kernel ou un backend de compilation
-- Voie 3 : `std::offload`, déportement décidé par le compilateur (nightly)
+![Trois voies GPU en Rust](figs/rust_pres_gpu_voies.png){width=78%}
 
 ## CubeCL : un kernel Rust portable
 
-![Pipeline CubeCL : de #[cube] aux backends](figs/rust_pres_cubeccl.png){width=60%}
+![Pipeline CubeCL : de #[cube] aux backends](figs/rust_pres_cubeccl.png){width=56%}
 
 ### Le principe
 
@@ -281,13 +269,15 @@ println!("rang {rank}/{size} : total = {total}");
 
 ## Exemple 2 — bph-gpu : hydrodynamique particulaire
 
-![Pipeline BPH sur GPU avec CubeCL](figs/rust_pres_bph.png){width=40%}
+![Pipeline BPH sur GPU avec CubeCL](figs/rust_pres_bph.png){width=44%}
 
 ### Méthode BPH
 
 - Monte-Carlo particulaire : transport libre puis relaxation par cellule
 - explicite, sans CFL classique ; densité et pression positives
 - fluctuations statistiques : beaucoup de particules, débit GPU
+
+## Exemple 2 — bph-gpu : hydrodynamique particulaire
 
 ### Mise en œuvre Rust
 

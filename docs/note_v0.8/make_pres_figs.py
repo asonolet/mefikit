@@ -649,9 +649,9 @@ def portabilite():
 
 
 def gpu_voies():
-    fig, ax = blank((11, 4.45))
+    fig, ax = blank((11, 3.3))
     ax.set_xlim(0, 11)
-    ax.set_ylim(0, 4.45)
+    ax.set_ylim(0, 3.3)
     cols = [
         (
             0.25,
@@ -673,15 +673,15 @@ def gpu_voies():
         ),
     ]
     for x, title, color, text in cols:
-        box(ax, x, 0.3, 3.2, 3.9, PALE, color, "", fs=11)
-        box(ax, x, 3.45, 3.2, 0.72, color, color, title, fs=13.3, color="white")
+        box(ax, x, 0.15, 3.2, 3.0, PALE, color, "", fs=11)
+        box(ax, x, 2.43, 3.2, 0.72, color, color, title, fs=13.6, color="white")
         ax.text(
             x + 0.2,
-            3.28,
+            2.25,
             text,
             ha="left",
             va="top",
-            fontsize=10.2,
+            fontsize=11.0,
             color=NAVY,
             linespacing=1.38,
         )
@@ -689,9 +689,9 @@ def gpu_voies():
 
 
 def cubeccl():
-    fig, ax = blank((11, 4.5))
+    fig, ax = blank((10.2, 3.4))
     ax.set_xlim(0, 11)
-    ax.set_ylim(0, 4.5)
+    ax.set_ylim(0, 3.667)
     stages = [
         (0.3, "Kernel Rust", "#[cube]\nfonction annotée", NAVY),
         (2.95, "IR CubeCL", "représentation\nintermédiaire propre", STEEL),
@@ -699,51 +699,51 @@ def cubeccl():
         (8.25, "Autotuning", "premier lancement\nconfiguration", ACCENT),
     ]
     for x, title, sub, color in stages:
-        box(ax, x, 2.85, 2.45, 1.35, PALE, color, "", fs=11)
+        box(ax, x, 2.35, 2.45, 1.2, PALE, color, "", fs=11)
         ax.text(
             x + 1.225,
-            3.75,
+            3.25,
             title,
             ha="center",
             va="center",
-            fontsize=14.5,
+            fontsize=15.2,
             weight="bold",
             color=color,
         )
         ax.text(
             x + 1.225,
-            3.22,
+            2.79,
             sub,
             ha="center",
             va="center",
-            fontsize=11.3,
+            fontsize=11.8,
             color=NAVY,
             linespacing=1.35,
         )
     for x in (2.78, 5.43, 8.08):
-        arrow(ax, (x, 3.52), (x + 0.14, 3.52), color=ACCENT)
-    arrow(ax, (9.475, 2.82), (9.475, 2.32), color=ACCENT)
+        arrow(ax, (x, 2.95), (x + 0.14, 2.95), color=ACCENT)
+    arrow(ax, (9.475, 2.32), (9.475, 1.86), color=ACCENT)
     ax.text(
-        9.62, 2.57, "abaissement", ha="left", va="center", fontsize=11, color="#8a4712"
+        9.62, 2.1, "abaissement", ha="left", va="center", fontsize=11.5, color="#8a4712"
     )
     box(
         ax,
         0.3,
-        0.95,
+        0.8,
         10.4,
-        1.25,
+        0.84,
         LIGHT,
         STEEL,
         "Backends : CUDA · ROCm/HIP · Metal · SPIR-V/Vulkan · WGSL · CPU (JIT)",
-        fs=13.2,
+        fs=14.5,
         color=NAVY,
     )
     ax.text(
         5.5,
-        0.42,
+        0.32,
         "Un seul code de kernel Rust ; le backend est choisi à la compilation ou au lancement",
         ha="center",
-        fontsize=12,
+        fontsize=12.7,
         color=GREY,
     )
     save(fig, "rust_pres_cubeccl.png")
@@ -898,9 +898,9 @@ def rustbca():
 
 
 def bph():
-    fig, ax = blank((11, 4.5))
+    fig, ax = blank((10, 3.3))
     ax.set_xlim(0, 11)
-    ax.set_ylim(0, 4.5)
+    ax.set_ylim(0, 3.63)
     stages = [
         (
             0.35,
@@ -928,85 +928,85 @@ def bph():
         ),
     ]
     for x, title, color, text in stages:
-        box(ax, x, 2.55, 2.35, 1.38, PALE, color, "", fs=11)
-        box(ax, x, 3.5, 2.35, 0.43, color, color, title, fs=11.7, color="white")
+        box(ax, x, 2.12, 2.35, 1.3, PALE, color, "", fs=11)
+        box(ax, x, 2.98, 2.35, 0.44, color, color, title, fs=11.6, color="white")
         ax.text(
             x + 1.175,
-            3.0,
+            2.54,
             text,
             ha="center",
             va="center",
-            fontsize=10.1,
+            fontsize=9.4,
             color=NAVY,
-            linespacing=1.38,
+            linespacing=1.33,
         )
     for x in (2.72, 5.37, 8.02):
-        arrow(ax, (x, 3.24), (x + 0.26, 3.24), color=ACCENT)
-    ax.plot([9.475, 9.475, 1.525], [2.52, 1.9, 1.9], color=ACCENT, lw=1.8)
-    arrow(ax, (1.525, 1.9), (1.525, 2.52), color=ACCENT)
+        arrow(ax, (x, 2.77), (x + 0.26, 2.77), color=ACCENT)
+    ax.plot([9.475, 9.475, 1.525], [2.10, 1.55, 1.55], color=ACCENT, lw=1.8)
+    arrow(ax, (1.525, 1.55), (1.525, 2.10), color=ACCENT)
     ax.text(
         5.5,
-        1.68,
+        1.34,
         "pas de temps suivant — intégration RK1",
         ha="center",
-        fontsize=10.6,
+        fontsize=10.2,
         color=GREY,
     )
-    box(ax, 0.35, 0.3, 10.3, 1.12, LIGHT, STEEL, "", fs=11)
+    box(ax, 0.35, 0.28, 10.3, 0.82, LIGHT, STEEL, "", fs=11)
     ax.text(
         5.5,
-        1.13,
+        0.84,
         "CubeCL : kernels Rust #[cube] → IR → backends CUDA · ROCm · Metal · Vulkan/WGPU · CPU",
         ha="center",
-        fontsize=11.9,
+        fontsize=12.0,
         weight="bold",
         color=NAVY,
     )
     ax.text(
         5.5,
-        0.67,
+        0.52,
         "bph-gpu : opérations GPU sur CubeCL + massively — validation : Sod, choc sur paroi, Sjogreen, Noh",
         ha="center",
-        fontsize=11.0,
+        fontsize=10.8,
         color=NAVY,
     )
     save(fig, "rust_pres_bph.png")
 
 
 def rsmpi():
-    fig, ax = blank((11, 4.35))
+    fig, ax = blank((10, 3.3))
     ax.set_xlim(0, 11)
-    ax.set_ylim(0, 4.35)
-    box(ax, 3.65, 3.35, 3.7, 0.72, NAVY, NAVY, "Application Rust", fs=14, color="white")
-    arrow(ax, (5.5, 3.3), (5.5, 2.78), color=ACCENT)
-    box(ax, 0.65, 1.55, 9.7, 1.18, LIGHT, STEEL, "", fs=11)
+    ax.set_ylim(0, 3.63)
+    box(ax, 3.6, 2.87, 3.8, 0.6, NAVY, NAVY, "Application Rust", fs=16, color="white")
+    arrow(ax, (5.5, 2.83), (5.5, 2.36), color=ACCENT)
+    box(ax, 0.45, 1.28, 10.1, 1.02, LIGHT, STEEL, "", fs=11)
     ax.text(
         5.5,
-        2.38,
+        1.94,
         "rsmpi : bibliothèque Rust offrant MPI 3.1",
         ha="center",
-        fontsize=14.5,
+        fontsize=17,
         weight="bold",
         color=STEEL,
     )
     ax.text(
         5.5,
-        1.92,
+        1.54,
         "point à point · collectives · bloquant et non bloquant · types dérivés par macro",
         ha="center",
         va="center",
-        fontsize=11.0,
+        fontsize=12.3,
         color=NAVY,
     )
     for x, name in ((0.65, "OpenMPI"), (4.0, "MPICH"), (7.35, "MS-MPI")):
-        arrow(ax, (x + 1.5, 1.5), (x + 1.5, 1.13), color=ACCENT)
-        box(ax, x, 0.35, 3.0, 0.75, PALE, STEEL, name, fs=13.5, color=NAVY)
+        arrow(ax, (x + 1.5, 1.24), (x + 1.5, 1.06), color=ACCENT)
+        box(ax, x, 0.42, 3.0, 0.64, PALE, STEEL, name, fs=15.5, color=NAVY)
     ax.text(
         5.5,
-        0.1,
+        0.12,
         "bindings générés pour chaque implémentation MPI",
         ha="center",
-        fontsize=11.2,
+        fontsize=12.2,
         color=GREY,
     )
     save(fig, "rust_pres_rsmpi.png")
