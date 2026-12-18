@@ -393,30 +393,22 @@ def schema_boucle_ia():
 
     titles = [
         (0.3, "Conception humaine\ninvariants, interfaces"),
-        (2.95, "Proposition IA\nvariantes d'algorithmes, tests"),
-        (5.6, "rustc + clippy\ntypes, emprunts, lints"),
-        (8.25, "Tests et recoupement\nsolutions analytiques, codes de référence"),
+        (2.95, "Proposition IA\nvariantes d'algorithmes,\ntests"),
+        (5.6, "rustc + clippy\ntypes, emprunts,\nlints"),
+        (8.25, "Tests et recoupement\nsolutions analytiques,\ncodes de référence"),
     ]
     for x, text in titles:
-        box(ax, x, 2.7, 2.45, 1.15, STEEL if x < 5 else NAVY, NAVY, text, fs=10.5)
+        box(ax, x, 2.85, 2.45, 1.25, STEEL if x < 5 else NAVY, NAVY, text, fs=10)
     for x in (2.75, 5.4, 8.05):
-        arrow(ax, (x, 3.27), (x + 0.22, 3.27))
+        arrow(ax, (x, 3.47), (x + 0.22, 3.47))
 
-    # Feedback arrow back from tests to AI proposal, passing below.
-    ax.annotate(
-        "",
-        xy=(4.15, 2.62),
-        xytext=(9.45, 2.62),
-        arrowprops={
-            "arrowstyle": "-|>",
-            "color": ACCENT,
-            "lw": 1.8,
-            "connectionstyle": "arc3,rad=0.18",
-        },
-    )
+    # Feedback path back from tests to the AI proposal: an elbow routed
+    # below the boxes (down from the last box, left, then up into box 2).
+    ax.plot([9.475, 9.475, 4.175], [2.85, 2.1, 2.1], color=ACCENT, lw=1.8)
+    arrow(ax, (4.175, 2.1), (4.175, 2.83), color=ACCENT, lw=1.8)
     ax.text(
         6.8,
-        1.55,
+        1.68,
         "diagnostics machines exploitables\npar le modèle (corrections d'emprunts et de types)",
         ha="center",
         fontsize=10.5,
