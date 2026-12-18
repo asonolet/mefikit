@@ -104,11 +104,13 @@ C++ vers Rust a réuni des praticiens pour coordonner leurs efforts et
 éviter de fragmenter les écosystèmes ouverts [46]. David Sankel y a
 présenté Zngur, l'intégration Rust/C++ simplifiée [37], et Divya
 Chakarwarti les motifs de conception qui transforment des API C++ en Rust
-idiomatique [36]. La leçon commune à ces retours est stable : la migration
-passe par les coutures. On encapsule une API C++ existante derrière un
-wrapper sûr, on remplace un composant par une crate derrière la même
-interface, on prouve l'équivalence avec l'ancien code, puis on étend le
-périmètre. On ne réécrit pas un codebase entier d'un bloc.
+idiomatique [36]. Ces retours montrent qu'une migration progressive par les
+coutures fonctionne : encapsuler une API C++ existante derrière un wrapper
+sûr, remplacer un composant par une crate derrière la même interface,
+prouver l'équivalence avec l'ancien code, puis étendre le périmètre. Ce
+n'est pas une obligation. Une réécriture complète, avec une interface
+repensée, est aussi une voie défendable, comme le fait mefikit face à
+MEDCoupling dans la note qui accompagne celle-ci.
 
 Cette arrivée en HPC au moment présent tient à quatre convergences. La
 première est la maturité de l'écosystème : les crates de parallélisme, les
