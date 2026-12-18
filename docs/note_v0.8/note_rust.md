@@ -109,8 +109,7 @@ coutures fonctionne : encapsuler une API C++ existante derrière un wrapper
 sûr, remplacer un composant par une crate derrière la même interface,
 prouver l'équivalence avec l'ancien code, puis étendre le périmètre. Ce
 n'est pas une obligation. Une réécriture complète, avec une interface
-repensée, est aussi une voie défendable, comme le fait mefikit face à
-MEDCoupling dans la note qui accompagne celle-ci.
+repensée, est aussi une voie défendable, comme mefikit face à MEDCoupling.
 
 Cette arrivée en HPC au moment présent tient à quatre convergences. La
 première est la maturité de l'écosystème : les crates de parallélisme, les
@@ -447,7 +446,7 @@ marquent les jalons publics. La figure \ref{fig:rust-timeline} situe ces
 
 ![Jalons publics de Rust pour le calcul scientifique, 2021-2026 : études comparatives, formation, runtimes et benchmarks, puis atelier dédié et RustConf 2026.](figs/rust_timeline.png){#fig:rust-timeline}
 
-Mefikit, la bibliothèque de maillages du département, s'inscrit dans ce
+Mefikit, bibliothèque de maillages portée par le laboratoire, s'inscrit dans ce
 paysage comme un exemple de projet complet : cœur Rust écrit à la main,
 interface Python idiomatique distribuée en wheels, interface C++ mince
 empaquetée par Spack pour les codes de simulation (TRUST), et
