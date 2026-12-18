@@ -188,7 +188,7 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 - Tableaux copiés aux frontières (pas de propriété partagée) ; le cœur garde la logique
 - Traitements internes sur vues ; coût circonscrit aux échanges
 
-## Exemple 1 — rsmpi : MPI depuis Rust
+## rsmpi : MPI depuis Rust
 
 ![rsmpi et les implémentations MPI](figs/rust_pres_rsmpi.png){width=58%}
 
@@ -197,6 +197,7 @@ rows.par_iter_mut().enumerate().for_each(|(i, row)| {
 - MPI 3.1 : point à point et collectives, bloquants et non bloquants
 - types dérivés par `#[derive(Equivalence)]` ; bindings pour OpenMPI, MPICH et MS-MPI
 - limites : RMA et E/S parallèles MPI pas encore exposées ; Rust expose l'API C existante
+- utilisée par Bempp-rs/kifmm (BEM, FMM) et petsc-rs (solveurs PETSc)
 
 ## rsmpi : une réduction collective
 
@@ -220,6 +221,22 @@ println!("rang {rank}/{size} : total = {total}");
 - types et tailles des tampons cohérents avec le type MPI déclaré
 - initialisation, communicator et cycle de vie des requêtes non bloquantes
 - le code reste du Rust ordinaire : pas de macro ni de génération de code
+
+## Exemple 1 — RustBCA : collisions ion–matière
+
+![Collisions binaires ion–matière et chaîne d'intégration](figs/rust_pres_rustbca.png){width=42%}
+
+### Ce que calcule le code
+
+- collisions binaires ions–paroi, cibles 0D à maillages 3D
+- rendements de pulvérisation, réflexion et implantation
+- Rayon et tirage à graine : résultats reproductibles
+
+### Usage et intégration
+
+- érosion du tungstène des antennes ICRH de WEST (STRIPE, hPIC2)
+- bibliothèque C/C++/Fortran/Python via ABI C ; paquet Spack
+- code physique HPC documenté (JOSS 2021)
 
 ## Génie logiciel : Cargo comme outil unique
 
@@ -252,7 +269,7 @@ println!("rang {rank}/{size} : total = {total}");
 - Voie 2 : hôte et kernel en Rust via un DSL de kernel ou un backend de compilation
 - Voie 3 : `std::offload`, déportement décidé par le compilateur (nightly)
 
-## Exemple 2 — CubeCL : un kernel Rust portable
+## CubeCL : un kernel Rust portable
 
 ![Pipeline CubeCL : de #[cube] aux backends](figs/rust_pres_cubeccl.png){width=68%}
 
@@ -262,15 +279,21 @@ println!("rang {rank}/{size} : total = {total}");
 - spécialisation `comptime`, autotuning au premier lancement ; backend JIT CPU détaillé à RustConf 2026
 - abaissement vers CUDA, ROCm/HIP, Metal, SPIR-V/Vulkan, WGSL ou CPU
 
-## Burn : un framework complet sur CubeCL
+## Exemple 2 — bph-gpu : hydrodynamique particulaire
 
-![Burn, CubeCL et les backends](figs/rust_pres_burn.png){width=70%}
+![Pipeline BPH sur GPU avec CubeCL](figs/rust_pres_bph.png){width=44%}
 
-### Ce que ça démontre
+### Méthode BPH
 
-- framework d'apprentissage et d'inférence écrit en Rust, avec backends GPU et CPU
-- Burn s'appuie sur CubeCL en production pour viser CUDA, ROCm/HIP, Metal, Vulkan/WebGPU et CPU
-- une couche Rust peut porter des noyaux GPU multi-fabricants, spécialisés et autotunés, sans CUDA C++
+- Monte-Carlo particulaire : transport libre puis relaxation par cellule
+- explicite, sans CFL classique ; densité et pression positives
+- fluctuations statistiques : beaucoup de particules, débit GPU
+
+### Mise en œuvre Rust
+
+- `bph-gpu` : `bphcuda` réimplémenté avec CubeCL et `massively`
+- kernels et tri GPU ; validation Sod, paroi, Sjogreen, Noh
+- démonstrateur 2026 hors apprentissage, pas encore en production
 
 ## cutile-rs : tuilage et concurrence sûre
 
@@ -316,12 +339,13 @@ println!("rang {rank}/{size} : total = {total}");
 
 - Séquentiel au niveau de C, Fortran et C++ sur les noyaux mesurés
 - Parallélisme partagé sûr et mesuré (threads scopés, Rayon)
-- Distribué : `rsmpi`, module de mémoire partagée d'Open MPI en Rust
+- Distribué : `rsmpi` (Bempp-rs/kifmm, petsc-rs), module de mémoire partagée d'Open MPI en Rust
+- Physique : RustBCA (érosion tungstène de WEST)
 
 ### GPU et communauté
 
 - Voie 1 en production (`wgpu`, kernels existants)
-- Voie 2 en production (Burn/CubeCL, cutile-rs) ; voie 3 en finition (`std::offload`)
+- Voie 2 : CubeCL (démonstrateur physique `bph-gpu`), cutile-rs ; voie 3 en finition (`std::offload`)
 - Atelier dédié 2026, RustConf 2026, formations IN2P3
 
 ## Perspectives
@@ -331,6 +355,7 @@ println!("rang {rank}/{size} : total = {total}");
 - Algèbre linéaire creuse distribuée ; MPI avancé (RMA, E/S parallèles)
 - Stabilisation de `std::offload` et `std::autodiff`
 - Convergence des projets GPU Rust (`rust-gpu`, `rust-cuda`, `cuda-oxide`)
+- Hors apprentissage : démonstrateurs physiques encore isolés (`bph-gpu`)
 - Intégration dans les codes existants : coutures Python/C++/BLAS/MPI ou réécriture testée
 
 ### Conditions de durabilité

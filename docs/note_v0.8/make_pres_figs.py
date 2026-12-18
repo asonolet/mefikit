@@ -749,59 +749,228 @@ def cubeccl():
     save(fig, "rust_pres_cubeccl.png")
 
 
-def burn():
-    fig, ax = blank((11, 4.15))
+def rustbca():
+    fig, ax = blank((11, 4.55))
     ax.set_xlim(0, 11)
-    ax.set_ylim(0, 4.15)
-    box(ax, 0.3, 1.15, 3.0, 2.25, PALE, NAVY, "", fs=11)
-    ax.text(1.8, 2.95, "Burn", ha="center", fontsize=18, weight="bold", color=NAVY)
+    ax.set_ylim(0, 4.55)
+
+    box(ax, 2.55, 0.72, 4.0, 2.42, PALE, STEEL, "", fs=11)
+    for x in (3.0, 3.65, 4.3, 4.95, 5.6):
+        for y in (1.05, 1.55, 2.05, 2.55):
+            ax.plot(
+                x,
+                y,
+                "o",
+                color="#9fb3c8",
+                ms=4.5,
+                markeredgecolor=STEEL,
+                markeredgewidth=0.6,
+            )
+
     ax.text(
-        1.8,
-        1.95,
-        "apprentissage et inférence\nen Rust\nentraînement, évaluation",
-        ha="center",
-        va="center",
+        0.35,
+        4.25,
+        "ions incidents",
+        ha="left",
         fontsize=11.5,
-        color=NAVY,
-        linespacing=1.4,
+        weight="bold",
+        color="#8a4712",
     )
-    arrow(ax, (3.4, 2.27), (3.85, 2.27), color=ACCENT)
-    box(ax, 3.95, 1.15, 3.2, 2.25, LIGHT, STEEL, "", fs=11)
-    ax.text(5.55, 2.95, "CubeCL", ha="center", fontsize=18, weight="bold", color=STEEL)
+    arrow(ax, (0.65, 3.92), (3.25, 3.17), color=ACCENT, lw=2.2)
+    ax.plot(
+        [3.3, 3.95, 3.6, 4.45, 4.1],
+        [3.15, 2.55, 1.98, 1.55, 1.02],
+        "-o",
+        color=ACCENT,
+        lw=1.45,
+        ms=4.2,
+        zorder=4,
+    )
+    ax.plot(
+        [3.95, 4.95, 4.65],
+        [2.55, 2.25, 1.72],
+        "-o",
+        color=ACCENT,
+        lw=1.2,
+        ms=3.5,
+        zorder=4,
+    )
+    ax.plot(
+        [4.45, 5.35],
+        [1.55, 1.22],
+        "-o",
+        color=ACCENT,
+        lw=1.2,
+        ms=3.5,
+        zorder=4,
+    )
     ax.text(
-        5.55,
-        1.95,
-        "kernels Rust portables\nDSL #[cube], IR, comptime\nautotuning",
+        5.35,
+        2.82,
+        "cascade de\ncollisions binaires",
         ha="center",
         va="center",
+        fontsize=10.5,
+        color="#8a4712",
+        weight="bold",
+        linespacing=1.3,
+    )
+
+    arrow(ax, (3.45, 3.17), (2.25, 4.05), color=GREEN, lw=1.8)
+    ax.text(
+        2.25,
+        4.23,
+        "réflexion",
+        ha="center",
+        fontsize=11.2,
+        weight="bold",
+        color=GREEN,
+    )
+    arrow(ax, (5.25, 3.17), (6.25, 4.05), color=GREEN, lw=1.8)
+    ax.text(
+        6.2,
+        4.23,
+        "pulvérisation",
+        ha="center",
+        fontsize=11.2,
+        weight="bold",
+        color=GREEN,
+    )
+    arrow(ax, (6.2, 3.12), (6.25, 1.98), color=GREEN, lw=1.8)
+    ax.plot(6.25, 1.86, "o", color=GREEN, ms=6.5, zorder=4)
+    ax.text(
+        4.55,
+        0.36,
+        "Sorties : réflexion · pulvérisation · implantation",
+        ha="center",
+        fontsize=11.0,
+        weight="bold",
+        color=GREEN,
+    )
+
+    ax.text(
+        8.975,
+        4.27,
+        "Intégration",
+        ha="center",
         fontsize=11.5,
-        color=NAVY,
-        linespacing=1.4,
+        weight="bold",
+        color=GREY,
     )
-    arrow(ax, (6.9, 2.27), (7.35, 2.27), color=ACCENT)
-    box(ax, 7.45, 1.15, 3.25, 2.25, PALE, ACCENT, "", fs=11)
-    ax.text(
-        9.075, 2.95, "Backends", ha="center", fontsize=16, weight="bold", color=ACCENT
+    box(
+        ax,
+        7.25,
+        3.28,
+        3.45,
+        0.78,
+        PALE,
+        STEEL,
+        "Plasma / paroi\nhPIC2 · STRIPE",
+        fs=11.0,
     )
+    arrow(ax, (8.975, 3.24), (8.975, 2.98), color=ACCENT)
+    box(
+        ax,
+        7.25,
+        2.02,
+        3.45,
+        0.94,
+        NAVY,
+        NAVY,
+        "RustBCA\ncollisions binaires — Rayon",
+        fs=11.4,
+        color="white",
+    )
+    arrow(ax, (8.975, 1.98), (8.975, 1.72), color=ACCENT)
+    box(
+        ax,
+        7.25,
+        0.82,
+        3.45,
+        0.88,
+        LIGHT,
+        STEEL,
+        "Interface C\nC · C++ · Fortran · Python",
+        fs=10.8,
+    )
+    ax.text(8.975, 0.42, "Spack · JOSS 2021", ha="center", fontsize=10.8, color=GREY)
+    save(fig, "rust_pres_rustbca.png")
+
+
+def bph():
+    fig, ax = blank((11, 4.5))
+    ax.set_xlim(0, 11)
+    ax.set_ylim(0, 4.5)
+    stages = [
+        (
+            0.35,
+            "1 · État particulaire",
+            NAVY,
+            "positions, vitesses\nmasse, énergie interne\n(tableaux GPU)",
+        ),
+        (
+            3.0,
+            "2 · Transport libre",
+            STEEL,
+            "déplacement d'un pas\nschéma explicite\nsans CFL classique",
+        ),
+        (
+            5.65,
+            "3 · Tri par cellule",
+            STEEL,
+            "indice de cellule\ncartésienne, tri GPU\npar clé (massively)",
+        ),
+        (
+            8.3,
+            "4 · Relaxation BPH",
+            ACCENT,
+            "équilibre local par\ncellule, tirage\nMonte-Carlo ; masse,\nP, énergie conservées",
+        ),
+    ]
+    for x, title, color, text in stages:
+        box(ax, x, 2.55, 2.35, 1.38, PALE, color, "", fs=11)
+        box(ax, x, 3.5, 2.35, 0.43, color, color, title, fs=11.7, color="white")
+        ax.text(
+            x + 1.175,
+            3.0,
+            text,
+            ha="center",
+            va="center",
+            fontsize=10.1,
+            color=NAVY,
+            linespacing=1.38,
+        )
+    for x in (2.72, 5.37, 8.02):
+        arrow(ax, (x, 3.24), (x + 0.26, 3.24), color=ACCENT)
+    ax.plot([9.475, 9.475, 1.525], [2.52, 1.9, 1.9], color=ACCENT, lw=1.8)
+    arrow(ax, (1.525, 1.9), (1.525, 2.52), color=ACCENT)
     ax.text(
-        9.075,
-        1.95,
-        "CUDA · ROCm/HIP\nMetal · Vulkan/WebGPU\nCPU (JIT)",
+        5.5,
+        1.68,
+        "pas de temps suivant — intégration RK1",
         ha="center",
-        va="center",
-        fontsize=11.8,
+        fontsize=10.6,
+        color=GREY,
+    )
+    box(ax, 0.35, 0.3, 10.3, 1.12, LIGHT, STEEL, "", fs=11)
+    ax.text(
+        5.5,
+        1.13,
+        "CubeCL : kernels Rust #[cube] → IR → backends CUDA · ROCm · Metal · Vulkan/WGPU · CPU",
+        ha="center",
+        fontsize=11.9,
+        weight="bold",
         color=NAVY,
-        linespacing=1.4,
     )
     ax.text(
         5.5,
-        0.55,
-        "Burn utilise CubeCL en production : un framework complet passe par des kernels Rust portables",
+        0.67,
+        "bph-gpu : opérations GPU sur CubeCL + massively — validation : Sod, choc sur paroi, Sjogreen, Noh",
         ha="center",
-        fontsize=11.5,
-        color=GREY,
+        fontsize=11.0,
+        color=NAVY,
     )
-    save(fig, "rust_pres_burn.png")
+    save(fig, "rust_pres_bph.png")
 
 
 def rsmpi():
@@ -900,5 +1069,6 @@ if __name__ == "__main__":
     portabilite()
     gpu_voies()
     cubeccl()
-    burn()
+    rustbca()
+    bph()
     rsmpi()
