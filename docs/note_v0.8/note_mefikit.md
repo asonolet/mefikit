@@ -25,7 +25,7 @@ propres à chaque application. Deuxièmement, les choix structurants de mefikit
 tiennent à la représentation par blocs, aux expressions symboliques et aux
 sélections composables, ainsi qu'aux opérateurs de transfert préparés une
 fois puis appliqués à volonté. Ils répondent à des besoins récurrents et
-mesurables, pas seulement à une préférence d'outillage. Troisièmement, Rust
+mesurables. Troisièmement, Rust
 apporte, au-delà de la vitesse d'exécution,
 une discipline de compilation et un écosystème de diffusion (Cargo, Maturin)
 qui réduisent durablement le coût de maintenance du projet, y compris lorsque
@@ -73,15 +73,12 @@ industriels, elle couvre la lecture et l'écriture de maillages et de champs,
 les opérations topologiques et géométriques usuelles, et le transfert
 conservatif de champs entre maillages. Sa présence historique dans les chaînes
 de calcul du département en fait une dépendance structurante : beaucoup
-d'outils supposent qu'elle est disponible, et ses fichiers `.med` constituent
+d'outils supposent qu'elle est disponible, et ses fichiers `.med` sont
 un langage d'échange commun. Mefikit lit et écrit les mêmes fichiers et peut
-convertir ses maillages vers MEDCoupling en mémoire ; il ne s'agit donc pas de
-rompre avec cet héritage, mais de disposer, à côté, d'une implémentation dont
-on maîtrise entièrement le code. Le remplacement progressif d'un outil de
-cette qualité se justifie par des besoins précis, et non par une remise en
-cause de son intérêt : il s'agit de remplacer un bon logiciel d'il y a vingt
-ans par un bon logiciel d'aujourd'hui, construit avec les langages, les
-outillages et les pratiques actuels.
+convertir ses maillages vers MEDCoupling en mémoire. Il ajoute à côté une
+implémentation dont on maîtrise entièrement le code. Le remplacement
+progressif d'un outil de cette qualité se justifie par des besoins précis :
+les langages, les outillages et les pratiques ont changé en vingt ans.
 
 Trois limites ont motivé le projet. La première est la performance sur les
 maillages réels, en particulier les maillages polyédriques issus de générateurs
@@ -108,13 +105,13 @@ L'écart de périmètre entre les deux bibliothèques est réel mais limité, et
 se réduit nettement avec la version 0.8 actuellement en développement. Il
 porte, à ce jour, sur des pans spécialisés sans équivalent direct dans
 mefikit : les parties les plus avancées de la machinerie de champs, la
-cartographie par splines et certains formats d'échange supplémentaires,
-notamment ENSIGHT. Sur ce socle commun (lecture et écriture MED, topologie,
+cartographie par splines et certains formats d'échange supplémentaires :
+ENSIGHT. Sur ce socle commun (lecture et écriture MED, topologie,
 géométrie, transferts conservatifs), mefikit couvre les
 opérations requises par les chaînes actuelles, les étend aux polyèdres, aux
 éléments quadratiques, aux coupes et aux maillages mixtes de dimensions
 différentes dans un même transfert, et offre un cadre de développement et de
-diffusion moins coûteux à maintenir. Sur un point, en revanche, l'outil de
+diffusion moins coûteux à maintenir. Sur un point, l'outil de
 référence reste devant : il gère très correctement la mémoire des gros
 tableaux, avec très peu de copies, là où mefikit copie encore les données
 lorsqu'elles traversent la frontière vers NumPy ou vers C++, faute de propriété
@@ -128,18 +125,15 @@ Mefikit s'adresse aux trois étapes de la chaîne : la préparation des maillage
 (construction, topologie, géométrie), le couplage (transferts de champs entre
 discrétisations, y compris en calcul distribué) et le post-traitement
 (sélections, réductions, extractions, séries temporelles). Cette transversalité
-en borne aussi le périmètre, et il importe de l'énoncer nettement. Mefikit ne
-réalise pas la simulation elle-même : aucun solveur n'y est intégré, et les
-codes de calcul conservent la responsabilité de la physique discrétisée, des
-schémas et des couplages modèles. Mefikit ne génère pas non plus de maillages
-tétraédriques : la génération de maillages non structurés, en particulier
-tétraédriques, relève des générateurs dédiés, dont mefikit reçoit les fichiers
-et prépare les résultats. Enfin, mefikit ne choisit pas un format fédérateur
-ni ne remplace les outils de visualisation : il lit et écrit plusieurs formats
-établis et propose des conversions en mémoire, de sorte que chaque chaîne
-conserve ses générateurs, ses solveurs et ses outils de visualisation, et utilise la
-bibliothèque comme un point de passage et de calcul plutôt que comme un guichet
-unique.
+en borne aussi le périmètre. Aucun solveur n'y est intégré : les codes de
+calcul conservent la responsabilité de la physique discrétisée, des schémas
+et des couplages modèles. La génération de maillages tétraédriques reste aux
+générateurs dédiés ; mefikit reçoit leurs fichiers et prépare les résultats.
+Mefikit ne choisit pas de format fédérateur et ne remplace pas les outils de
+visualisation : il lit et écrit plusieurs formats établis et propose des
+conversions en mémoire. Chaque chaîne conserve ainsi ses générateurs, ses
+solveurs et ses outils de visualisation, et utilise la bibliothèque comme un
+point de passage et de calcul plutôt que comme un guichet unique.
 
 Le périmètre fonctionnel actuel couvre la construction de grilles cartésiennes
 et les extrusions ; la topologie (descente dimensionnelle, frontières,
@@ -150,9 +144,7 @@ bidimensionnelle et empreinte de maillages) ; les champs sur cellules et sur
 nœuds, scalaires, vectoriels et tensoriels, leurs expressions symboliques et
 leurs séries temporelles ; les sélections et les groupes ; les transferts de
 champs et la reconstruction de gradients ; et les entrées-sorties MED, VTK,
-VTKHDF, CGNS, JSON et YAML. La deuxième partie détaille ces fonctionnalités
-et leurs performances mesurées ; la troisième décrit le cadre de génie
-logiciel qui les porte.
+VTKHDF, CGNS, JSON et YAML.
 
 ## Le modèle de données : un maillage, des blocs, des champs et des groupes
 
@@ -185,9 +177,9 @@ Le modèle distingue en outre la dimension topologique d'une entité (sommet,
 arête, face ou volume) de la dimension de l'espace ambiant qui la plonge. Une
 surface peut ainsi vivre dans l'espace à trois dimensions, et un transfert
 peut descendre d'un volume vers une surface, une ligne ou un point dans le
-même espace. Cette distinction, loin d'être un raffinement, est celle qui
-rend possibles les opérations de coupe, de transfert inter-dimensionnel et
-d'extraction de frontières au sein d'un même langage. Enfin, la validité
+même espace. Cette distinction rend possibles les opérations de coupe, de
+transfert inter-dimensionnel et d'extraction de frontières au sein d'un même
+langage. Enfin, la validité
 topologique est posée comme hypothèse explicite : les entités de dimension
 inférieure dérivent des entités supérieures, sans éléments orphelins ni
 recouvrements illicites. Les outils de descente et de frontière reposent sur
@@ -241,8 +233,7 @@ illustre ces cinq résultats sur deux grilles décalées.
 
 ![Superposition de deux grilles bidimensionnelles décalées : union, intersection, différence, différence symétrique et empreinte dans les deux sens. L'empreinte conserve le domaine tout en raffinant la discrétisation.](figs/overlay_booleens.png){#fig:superposition}
 
-L'empreinte mérite une mention particulière, car elle a été étendue aux
-éléments quadratiques. Le bord d'un élément quadratique (`TRI6`, `TRI7`,
+L'empreinte a été étendue aux éléments quadratiques. Le bord d'un élément quadratique (`TRI6`, `TRI7`,
 `QUAD8`, `QUAD9`, `QPOLY`) est un arc de cercle passant par ses extrémités et
 son nœud médian ; l'intersection d'arcs est calculée exactement, et les
 morceaux produits héritent de nœuds médians recalculés sur les cercles
@@ -285,7 +276,7 @@ et des primitives géométriques : `X`, `Y`, `Z` pour les composantes du centre
 des nœuds d'une cellule, `M` pour sa mesure, longueur, aire ou volume selon
 sa dimension, `C` pour le centre complet, ou `Normal` pour la normale des
 entités de dimension inférieure plongées dans l'espace. Ces formules forment
-un arbre que la bibliothèque interprète ; elles supportent les opérations
+un arbre que la bibliothèque interprète ; elles expriment les opérations
 arithmétiques usuelles, les fonctions élémentaires, le produit scalaire et
 matriciel, et la composition libre. Construire une expression ne calcule rien :
 elle compose l'arbre. L'évaluation est déclenchée par l'affectation à
@@ -371,7 +362,7 @@ Les analyses régionales deviennent alors directes. Calculer le volume total des
 cellules chaudes et leur température moyenne, ou isoler une région sphérique
 pour l'extraire en maillage autonome, devient une question posée au maillage
 plutôt qu'un programme de filtrage de tableaux. L'exemple complet des «
-bulles » de la documentation pousse ce principe jusqu'au bout : quinze sphères
+bulles » de la documentation applique ce principe à un cas complet : quinze sphères
 sont réunies en une sélection, stockées dans un groupe, fissurées hors de la
 matrice, séparées en
 composantes connexes, chaque composante correspondant à une bulle,
@@ -465,7 +456,7 @@ flèches suivent la direction du gradient analytique sur la grille régulière.
 
 ![Gradient reconstruit par moindres carrés mobiles sur les centres sources d'une grille régulière, superposé au champ scalaire d'origine.](figs/gradient.png){#fig:gradient}
 
-Un dernier prolongement mérite d'être cité : le transfert conservatif distribué, où le
+Le transfert conservatif distribué prolonge la liste : le
 maillage parallèle est découpé par processus et où seuls les échanges
 effectivement nécessaires transitent entre processus. L'opérateur reste
 préparé une fois et appliqué localement ; son extension parallèle ne change
@@ -489,8 +480,8 @@ fournis avec le projet.
 
 ![Rapport des temps MEDCoupling / mefikit par opération, sur géométries identiques et résultats recoupés. Au-dessus de 1, mefikit est plus rapide ; l'écart est maximal sur les transferts conservatifs, notamment polyédriques.](figs/performances_ratio.png){#fig:performances}
 
-Il faut situer ces chiffres : ils proviennent d'une machine et d'une version
-données, et les bancs d'essai doivent être rejoués sur le matériel cible
+Ces chiffres proviennent d'une machine et d'une version données. Les bancs
+d'essai doivent être rejoués sur le matériel cible
 avant toute décision chiffrée. La méthode rend néanmoins le chiffre crédible :
 mêmes entrées des deux côtés, résultats recoupés avant toute comparaison de
 temps. Le sens des écarts est corroboré par les choix de structure :
@@ -533,9 +524,9 @@ chaînes existantes, sans imposer le sien.
 
 Mefikit est un logiciel libre, publié sous licence MIT ou Apache 2.0 au choix
 de l'utilisateur, développé publiquement sur GitHub, comme MEDCoupling dans
-l'écosystème SALOME. Ce n'est pas un détail juridique : une bibliothèque
-d'infrastructure, destinée à être partagée par de nombreux codes pendant de
-longues années, doit pouvoir être auditée, reprise et redistribuée sans
+l'écosystème SALOME. Une bibliothèque d'infrastructure, destinée à être
+partagée par de nombreux codes pendant de longues années, doit pouvoir être
+auditée, reprise et redistribuée sans
 dépendance à un éditeur unique. La licence permissive adoptée autorise
 l'usage industriel comme la redistribution, et le développement ouvert rend
 le code, les tests et l'historique des décisions inspectables par tous les
@@ -585,10 +576,9 @@ MEDCoupling avec `to_mc()`, vers PyVista pour la visualisation et les coupes,
 ou vers meshio pour les formats que ni l'un ni l'autre ne couvrent ; les
 coordonnées, connectivités et valeurs de champs circulent sous forme de
 tableaux NumPy, avec copie au passage de la frontière, faute de propriété
-partagée de la mémoire entre Rust et Python. L'utilisateur n'est donc pas
-enfermé : un code peut produire ses résultats dans mefikit et les poursuivre
-dans l'outil de son choix, et réciproquement importer des données produites
-ailleurs. Cette organisation permet une adoption sans point de bascule : un
+partagée de la mémoire entre Rust et Python. Un code peut produire ses
+résultats dans mefikit et les poursuivre dans l'outil de son choix, et
+réciproquement importer des données produites ailleurs. Cette organisation permet une adoption sans point de bascule : un
 programme scientifique utilise l'interface Python, un outil de
 pré-traitement consomme les mêmes algorithmes depuis C++, un code de simulation
 remplace ses utilitaires internes par le cœur Rust ou par son interface C++,
@@ -596,9 +586,9 @@ en conservant ses propres conversions vers ses structures internes.
 
 ## Diffusion automatisée : crates.io, PyPI, wheels et documentation
 
-L'outillage de Rust joue un rôle central dans le projet. Cargo, le
-gestionnaire de tâches et de dépendances du langage, fournit en un seul outil
-la compilation, la résolution des dépendances, le verrouillage des versions
+Cargo, le gestionnaire de tâches et de dépendances du langage, concentre
+l'outillage du projet en un seul outil : compilation, résolution des
+dépendances, verrouillage des versions
 par un fichier de verrouillage, les tests, l'analyse statique et la
 documentation. Les dépendances sont déclarées une fois, de façon
 reproductible, et l'intégration continue exécute sur chaque proposition les
@@ -651,7 +641,7 @@ ne remplacent pas les tests numériques, qui restent indispensables, mais elles
 
 Le projet a été développé, pour une part croissante, avec l'aide de modèles
 de langage. Ce constat illustre un second bénéfice de l'environnement Rust :
-le compilateur y joue le rôle d'un oracle déterministe et rapide. Chaque
+le compilateur statue de façon déterministe et rapide. Chaque
 proposition de code y est statuée en quelques secondes, l'erreur y est
 localisée dans le type ou l'emprunt fautif, et l'analyse statique signale les
 motifs suspects avant l'exécution. Les erreurs les plus fréquentes des
@@ -672,8 +662,8 @@ compilation suggère ; elle reste faible à inventer les invariants
 géométriques d'une opération nouvelle, qu'il s'agisse des conditions sous
 lesquelles une intersection est exacte, un recouvrement conforme ou une
 reconstruction stable au bord, et à décider des compromis d'interface. Ces
-décisions demeurent
-humaines. En revanche, lorsque la conception est arrêtée, le coût de mise en
+décisions demeurent humaines. En revanche, lorsque la conception est
+arrêtée, le coût de mise en
 œuvre vérifiée d'un algorithme déjà borné est sensiblement réduit, et le
 langage y contribue par sa verbosité même. Ce que Rust exige d'explicite est
 précisément ce qu'un brouillon automatique a tendance à laisser implicite :
@@ -685,7 +675,7 @@ compilateur le renvoie aussitôt.
 Mefikit reprend progressivement le rôle de MEDCoupling dans les chaînes de
 simulation, à toutes les étapes (préparation, couplage, post-traitement),
 sans se substituer aux solveurs ni aux générateurs de maillages. Ses apports
-ne tiennent pas à un choix unique : ils combinent une représentation
+combinent une représentation
 des maillages par blocs qui traite à l'égal éléments réguliers, polyèdres et
 dimensions mélangées ; des champs décrits par des expressions symboliques,
 évaluées à l'affectation ou à la demande, plutôt que par des tableaux manipulés
@@ -732,11 +722,10 @@ génération de maillages tétraédriques, aujourd'hui hors périmètre. La
 quatrième, enfin, est la poursuite de la réduction de l'écart avec
 MEDCoupling au rythme des applications migrées.
 
-L'enjeu dépasse ainsi le remplacement d'une dépendance. Il s'agit de disposer,
-pour la manipulation des maillages et des champs, d'une infrastructure commune,
-maîtrisée de bout en bout, de l'algorithme à la diffusion, que les codes du
-département peuvent partager et faire évoluer sans réimplémenter chacun leurs
-propres utilitaires. C'est à la condition de cette discipline, périmètre par
-périmètre et équivalence mesurée, qu'elle peut tenir durablement le rôle que
-MEDCoupling joue aujourd'hui, avec des performances meilleures, une gestion
-logicielle moderne et une interface plus simple à prendre en main.
+Il s'agit de disposer, pour la manipulation des maillages et des champs,
+d'une infrastructure commune, maîtrisée de bout en bout, de l'algorithme à la
+diffusion, que les codes du département peuvent partager et faire évoluer
+sans réimplémenter chacun leurs propres utilitaires. C'est à la condition de
+cette discipline, périmètre par périmètre et équivalence mesurée, que mefikit
+peut remplacer durablement MEDCoupling, avec des performances meilleures,
+une gestion logicielle moderne et une interface plus simple à prendre en main.
