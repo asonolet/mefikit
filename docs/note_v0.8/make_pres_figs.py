@@ -104,7 +104,7 @@ def historique():
     events = [
         (2010, "Mozilla\nconception de Rust", 1, ACCENT),
         (2015, "Rust 1.0", -1, STEEL),
-        (2021, "Rust Foundation\ngouvernance indépendante", 1, STEEL),
+        (2021, "Fondation Rust\ngouvernance indépendante", 1, STEEL),
         (
             2026,
             "Atelier Scientific Computing in Rust\nRustConf 2026 (10e édition)",
@@ -241,7 +241,7 @@ def defauts_rust():
             7.5,
             "Maintenance",
             "Build, paquets et bindings\npar plateforme",
-            "Cargo : un seul outil\ncrates.io, PyPI, Spack",
+            "Un seul outil :\nbuild, tests, paquets",
         ),
     ]
     for x, title, problem, answer in cols:
@@ -278,49 +278,6 @@ def defauts_rust():
     save(fig, "rust_pres_defauts_rust.png")
 
 
-def tractor():
-    fig, ax = blank((11, 4.05))
-    ax.set_xlim(0, 11)
-    ax.set_ylim(0, 4.05)
-    cards = [
-        (0.3, "98,7 %", "des tests réussis\n(meilleure équipe)", NAVY),
-        (3.05, "17,8 %", "d'échecs en moyenne\nsur la batterie", STEEL),
-        (5.8, "1,56", "opération unsafe par test\n(meilleure sûreté)", GREEN),
-        (8.55, "+4 %", "de temps médian\n(plus rapide)", ACCENT),
-    ]
-    for x, big, label, color in cards:
-        box(ax, x, 1.05, 2.45, 2.05, PALE, color, "", fs=11)
-        ax.text(
-            x + 1.225,
-            2.42,
-            big,
-            ha="center",
-            va="center",
-            fontsize=26,
-            weight="bold",
-            color=color,
-        )
-        ax.text(
-            x + 1.225,
-            1.55,
-            label,
-            ha="center",
-            va="center",
-            fontsize=12.3,
-            color=NAVY,
-            linespacing=1.35,
-        )
-    ax.text(
-        5.5,
-        0.52,
-        "TRACTOR : 6 équipes, environ 150 programmes, évaluation MIT Lincoln Laboratory",
-        ha="center",
-        fontsize=12,
-        color=GREY,
-    )
-    save(fig, "rust_pres_tractor.png")
-
-
 def convergences():
     fig, ax = blank((11, 4.45))
     ax.set_xlim(0, 11)
@@ -330,7 +287,7 @@ def convergences():
             0.3,
             2.35,
             "Écosystème",
-            "crates de parallélisme, bindings MPI,\nwgpu, diffusion évalués (EPCC, NERSC)",
+            "bibliothèques de parallélisme, bindings MPI,\nkernels GPU et diffusion évalués",
             STEEL,
         ),
         (
@@ -344,14 +301,14 @@ def convergences():
             0.3,
             0.35,
             "Preuve industrielle",
-            "Google, Canonical, Microsoft, Firefox",
+            "adoption dans de grands codebases\net systèmes en production",
             GREEN,
         ),
         (
             5.65,
             0.35,
             "Formation et accès",
-            "IN2P3, Gray-Scott, NumPEx, NERSC\nbarrière d'entrée en baisse",
+            "formations, programmes nationaux\net documentation des centres",
             ACCENT,
         ),
     ]
@@ -436,7 +393,15 @@ def surete():
         linespacing=1.45,
     )
     arrow(ax, (3.8, 3.95), (3.8, 3.82), color=NAVY)
-    ax.text(3.8, 4.12, "rustc", ha="center", fontsize=11, weight="bold", color=NAVY)
+    ax.text(
+        3.8,
+        4.12,
+        "compilateur Rust",
+        ha="center",
+        fontsize=11,
+        weight="bold",
+        color=NAVY,
+    )
     save(fig, "rust_pres_surete.png")
 
 
@@ -452,7 +417,7 @@ def perf():
     bars = ax.bar(labels, vals, color=colors, width=0.55)
     ax.set_ylim(94, 109)
     ax.set_ylabel("Temps relatif (Rust = 100)", fontsize=12)
-    ax.set_title("NPB-Rust séquentiel", fontsize=14, color=NAVY, weight="bold")
+    ax.set_title("Benchmarks NAS en Rust", fontsize=14, color=NAVY, weight="bold")
     for b, v in zip(bars, vals, strict=True):
         ax.text(
             b.get_x() + b.get_width() / 2,
@@ -474,7 +439,12 @@ def perf():
     bars = ax.bar(labels, vals, color=[STEEL, ACCENT], width=0.5)
     ax.set_ylim(0, 15)
     ax.set_ylabel("Surcoût (%)", fontsize=12)
-    ax.set_title("Module Open MPI en Rust", fontsize=14, color=NAVY, weight="bold")
+    ax.set_title(
+        "Module mémoire partagée d'Open MPI en Rust",
+        fontsize=13.5,
+        color=NAVY,
+        weight="bold",
+    )
     for b, v in zip(bars, vals, strict=True):
         ax.text(
             b.get_x() + b.get_width() / 2,
@@ -505,10 +475,10 @@ def linalg():
     ax.text(
         2.75,
         1.98,
-        "faer · nalgebra · ndarray\n\ndense et creux, sans BLAS/LAPACK\nportable, cross-compilable, auditable",
+        "bibliothèques natives\n\ndense et creux : LU, QR, Cholesky, SVD\nsans BLAS/LAPACK ; portable et auditable",
         ha="center",
         va="center",
-        fontsize=12.3,
+        fontsize=11.8,
         color=NAVY,
         linespacing=1.4,
     )
@@ -516,7 +486,7 @@ def linalg():
     ax.text(
         8.25,
         3.02,
-        "Bindings LAPACK",
+        "Bindings BLAS/LAPACK",
         ha="center",
         fontsize=16,
         weight="bold",
@@ -525,10 +495,10 @@ def linalg():
     ax.text(
         8.25,
         1.98,
-        "ndarray-linalg\n\nOpenBLAS · netlib · Intel MKL\nperformances de la machine cible",
+        "appels à OpenBLAS, netlib\nou Intel MKL\n\nperformances de la machine cible",
         ha="center",
         va="center",
-        fontsize=12.3,
+        fontsize=11.8,
         color=NAVY,
         linespacing=1.4,
     )
@@ -544,9 +514,9 @@ def linalg():
     ax.text(
         5.5,
         0.18,
-        "Limite : algèbre creuse distribuée en maturation ; PETSc expérimente des bindings Rust",
+        "Limite : algèbre creuse distribuée en maturation ; les solveurs établis (PETSc) restent la référence",
         ha="center",
-        fontsize=11.7,
+        fontsize=11.0,
         color=GREY,
     )
     save(fig, "rust_pres_linalg.png")
@@ -564,7 +534,7 @@ def cargo():
         1.55,
         PALE,
         STEEL,
-        "Code source\n+ Cargo.lock\n+ rust-toolchain.toml",
+        "Code source Rust\n+ versions\nverrouillées",
         fs=11.5,
         color=NAVY,
     )
@@ -577,14 +547,14 @@ def cargo():
         1.95,
         NAVY,
         NAVY,
-        "Cargo\n\nbuild · test\nclippy · rustfmt\ndoc",
-        fs=13,
+        "Cargo\n\nbuild · dépendances\ntests · analyse statique\nformat · documentation",
+        fs=12.2,
         color="white",
     )
     for y, text in [
-        (3.08, "crates.io -> docs.rs\ndocumentation générée"),
-        (1.92, "PyPI via Maturin\nwheels binaires"),
-        (0.38, "Spack\ncalculateurs HPC"),
+        (3.08, "Bibliothèque Rust\n(documentation générée)"),
+        (1.92, "Extension Python\n(wheels binaires)"),
+        (0.38, "Paquet Spack\n(calculateurs HPC)"),
     ]:
         arrow(ax, (6.65, 2.12), (7.1, y + 0.38), color=ACCENT)
         box(
@@ -678,96 +648,44 @@ def portabilite():
     save(fig, "rust_pres_portabilite.png")
 
 
-def gpu_compare():
-    fig, ax = blank((11, 4.35))
+def gpu_voies():
+    fig, ax = blank((11, 4.45))
     ax.set_xlim(0, 11)
-    ax.set_ylim(0, 4.35)
+    ax.set_ylim(0, 4.45)
     cols = [
         (
             0.25,
-            "Voie 1",
+            "Voie 1 : kernel externe",
             STEEL,
-            "Kernel\nWGSL, PTX, CUDA C++,\nOpenCL\n\nChaîne\nRust stable\n\nPortabilité\nVulkan, Metal, DX12,\nWebGPU, CUDA\n\nMaturité\nproduction",
+            "Hôte Rust stable\n\nkernel écrit dans un langage GPU\nétabli : CUDA C++, OpenCL, WGSL\n\napproche la plus mature ;\nréutilise les kernels existants",
         ),
         (
             3.9,
-            "Voie 2",
+            "Voie 2 : kernel en Rust",
             NAVY,
-            "Kernel\nRust restreint (DSL)\nou complet\n\nChaîne\nstable ou nightly épinglée\n\nPortabilité\nmulti-fabricants ou NVIDIA\n\nMaturité\nBurn/CubeCL, cutile-rs,\ncuda-oxide",
+            "Hôte et kernel en Rust\n\nDSL de kernel (ex. CubeCL)\nou backend de compilation\n\nkernels portables, spécialisés\net autotunés",
         ),
         (
             7.55,
-            "Voie 3",
+            "Voie 3 : déportement",
             ACCENT,
-            "Kernel\nRust ordinaire\n\nChaîne\nnightly\n\nPortabilité\nNVIDIA, AMD, Intel\nvia LLVM Offload\n\nMaturité\nfinition dans le compilateur",
+            "Hôte Rust nightly\n\ncode de style CPU ; le compilateur\ndécide du déportement GPU\n\nmodule expérimental std::offload\ncibles NVIDIA, AMD, Intel",
         ),
     ]
     for x, title, color, text in cols:
-        box(ax, x, 0.3, 3.2, 3.75, PALE, color, "", fs=11)
-        box(ax, x, 3.35, 3.2, 0.7, color, color, title, fs=15, color="white")
+        box(ax, x, 0.3, 3.2, 3.9, PALE, color, "", fs=11)
+        box(ax, x, 3.45, 3.2, 0.72, color, color, title, fs=13.3, color="white")
         ax.text(
             x + 0.2,
-            3.18,
+            3.28,
             text,
             ha="left",
             va="top",
             fontsize=10.2,
             color=NAVY,
-            linespacing=1.28,
+            linespacing=1.38,
         )
-    save(fig, "rust_pres_gpu_compare.png")
-
-
-def ia_metrics():
-    fig, ax = blank((11, 3.85))
-    ax.set_xlim(0, 11)
-    ax.set_ylim(0, 3.85)
-    cards = [
-        (
-            0.3,
-            "74 %",
-            "RustAssistant (ICSE 2025)\nprécision maximale sur\nerreurs de compilation réelles",
-            NAVY,
-        ),
-        (
-            3.9,
-            "73 %",
-            "Oxidizer\nfonctions validées en équivalence\n(jusqu'à 9 700 lignes, 780 fonctions)",
-            STEEL,
-        ),
-        (7.5, "+80 %", "COCOGEN\nen taux relatif avec\nretour du compilateur", GREEN),
-    ]
-    for x, big, label, color in cards:
-        box(ax, x, 0.75, 3.2, 2.85, PALE, color, "", fs=11)
-        ax.text(
-            x + 1.6,
-            2.75,
-            big,
-            ha="center",
-            va="center",
-            fontsize=28,
-            weight="bold",
-            color=color,
-        )
-        ax.text(
-            x + 1.6,
-            1.5,
-            label,
-            ha="center",
-            va="center",
-            fontsize=12.3,
-            color=NAVY,
-            linespacing=1.4,
-        )
-    ax.text(
-        5.5,
-        0.33,
-        "Le compilateur filtre la cohérence ; les tests et le recoupement numérique statuent sur la justesse",
-        ha="center",
-        fontsize=11.5,
-        color=GREY,
-    )
-    save(fig, "rust_pres_ia_metrics.png")
+    save(fig, "rust_pres_gpu_voies.png")
 
 
 def cubeccl():
@@ -896,19 +814,19 @@ def rsmpi():
     ax.text(
         5.5,
         2.38,
-        "rsmpi : API MPI 3.1 en Rust",
+        "rsmpi : bibliothèque Rust offrant MPI 3.1",
         ha="center",
-        fontsize=15,
+        fontsize=14.5,
         weight="bold",
         color=STEEL,
     )
     ax.text(
         5.5,
         1.92,
-        "point à point · collectives · bloquant et non bloquant · #[derive(Equivalence)]",
+        "point à point · collectives · bloquant et non bloquant · types dérivés par macro",
         ha="center",
         va="center",
-        fontsize=11.5,
+        fontsize=11.0,
         color=NAVY,
     )
     for x, name in ((0.65, "OpenMPI"), (4.0, "MPICH"), (7.35, "MS-MPI")):
@@ -925,79 +843,18 @@ def rsmpi():
     save(fig, "rust_pres_rsmpi.png")
 
 
-def lamellar():
-    fig, ax = blank((11, 4.15))
-    ax.set_xlim(0, 11)
-    ax.set_ylim(0, 4.15)
-    box(
-        ax,
-        0.4,
-        2.95,
-        10.2,
-        0.92,
-        LIGHT,
-        STEEL,
-        "Applications Rust sûres : tableaux distribués PGAS, tâches asynchrones",
-        fs=13.2,
-        color=NAVY,
-    )
-    arrow(ax, (5.5, 2.9), (5.5, 2.52), color=ACCENT)
-    box(
-        ax,
-        0.4,
-        1.45,
-        10.2,
-        1.02,
-        NAVY,
-        NAVY,
-        "Runtime Lamellar (PNNL) : tâches asynchrones et mémoire globale partitionnée",
-        fs=13.2,
-        color="white",
-    )
-    arrow(ax, (5.5, 1.4), (5.5, 1.05), color=ACCENT)
-    box(
-        ax,
-        0.4,
-        0.3,
-        4.85,
-        0.72,
-        PEACH,
-        ACCENT,
-        "unsafe confiné au runtime",
-        fs=12.5,
-        color="#8a4712",
-    )
-    box(
-        ax,
-        5.75,
-        0.3,
-        4.85,
-        0.72,
-        MINT,
-        GREEN,
-        "comparé à C, C++ et Chapel sur plusieurs noyaux",
-        fs=11.8,
-        color=NAVY,
-        weight="normal",
-    )
-    save(fig, "rust_pres_lamellar.png")
-
-
 if __name__ == "__main__":
     historique()
     trois_contraintes()
     trois_couches()
     defauts_rust()
-    tractor()
     convergences()
     surete()
     perf()
     linalg()
     cargo()
     portabilite()
-    gpu_compare()
-    ia_metrics()
+    gpu_voies()
     cubeccl()
     burn()
     rsmpi()
-    lamellar()
