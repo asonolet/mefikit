@@ -513,27 +513,14 @@ des bibliothèques partagées.
 
 ## RustConf 2026 et l'atelier Scientific Computing in Rust
 
-RustConf 2026, à Montréal en septembre 2026, a montré l'état de
-l'écosystème avec une densité de sessions directement pertinentes pour le
-calcul scientifique. Manuel Drehwald (Université de Toronto), l'auteur de
-`std::offload` et de `std::autodiff` dans le compilateur, y a présenté
-« When Safe Code is Fast — Scientific Computing in Rust » [29]. Melih
-Elibol (NVIDIA) y a présenté « Fearless Concurrency on the GPU », issu de
-son travail sur cutile-rs [30]. Christian Legnitto (VectorWare,
-mainteneur de rust-gpu et rust-cuda) y a présenté « Making GPUs Feel
-Native in Rust » [31]. Marc-Antoine Manningham (Tracel) y a animé la
-session CubeCL sur la programmation parallèle portable CPU/GPU [32]. Lisa
-Crossman y a présenté « Good or Bad Vibes? Coding with AI in Rust » [33].
-Ada Hieta y a présenté Onyxia, un runtime ONNX accéléré GPU qui génère du
-WGSL [34]. Eric Karl y a restitué le profilage d'un pipeline d'imagerie
-médicale Tokio/Rayon/GPU [35]. S'y ajoutent les sessions d'interopérabilité
-C++/Python déjà citées [36][37][38] et la keynote d'adoption à grande
-échelle d'Ubuntu [39]. En amont, l'atelier « Scientific Computing in Rust
-2026 » (juillet 2026) a réuni une communauté dédiée : solveur éléments
-finis 2D rapide en Rust (Commonwealth Fusion Systems), localisation
-point-dans-cellule déterministe CPU et GPU (Jaali), stockage de tableaux
-N-dimensionnels (Icechunk), comparaisons flottantes (crate `approx`)
-[28].
+RustConf 2026, à Montréal en septembre 2026, a fêté sa dixième édition,
+avec plusieurs sessions consacrées au calcul scientifique, au GPU et au
+développement assisté par IA [42] ; les travaux cités dans cette note
+sont référencés dans les sections correspondantes. En amont, l'atelier
+« Scientific Computing in Rust 2026 » (juillet 2026) a réuni une
+communauté dédiée autour de solveurs éléments finis, de localisation
+point-dans-cellule CPU/GPU, de stockage de tableaux N-dimensionnels et de
+calcul flottant [28].
 
 # GPU avec Rust : trois voies
 
