@@ -70,6 +70,65 @@ calculateurs. C'est cette cohérence entre les trois couches, plus encore
 que la performance des boucles, qui distingue Rust pour les outils de
 longue vie.
 
+## Pourquoi Rust arrive maintenant dans le calcul scientifique
+
+Rust a été conçu chez Mozilla dès 2010, pour un navigateur où les erreurs
+de mémoire coûtaient cher en plantages et en failles de sécurité. La
+version 1.0 date de 2015, la gouvernance est passée à une fondation
+indépendante, et RustConf a fêté sa dixième édition en 2026 [42]. Le
+langage a donc passé une décennie en production dans les systèmes avant
+que les centres de calcul ne l'évaluent.
+
+L'adoption industrielle est aujourd'hui documentée par des chiffres.
+Google rapporte pour Android une densité de
+vulnérabilités de sûreté mémoire environ mille fois inférieure en Rust
+qu'en C et C++, des changements quatre fois moins souvent annulés après
+mise en production, et des revues de code raccourcies d'environ un quart
+[4]. Canonical a remplacé des utilitaires système d'Ubuntu par des
+réécritures Rust en 2025 et les porte avec un support de quinze ans en
+version LTS [39]. Microsoft présente à RustConf 2026 des preuves
+d'équivalence automatisées, avec SAW et Z3, qui valident des réécritures
+de code C++ en Rust avant leur mise en service [47]. Firefox intègre des
+crates Rust par FFI dans un navigateur C++ mature [45]. Le fil BorrowSanitizer
+de la même conférence part du constat que Rust entre dans des applications
+C++ critiques du noyau Linux à Chromium [48].
+
+La migration de code C ou C++ vers Rust était un sujet récurrent de
+RustConf 2026, avec un fil complet de sessions sur ce thème. Un atelier,
+« C-to-Rust, Beyond the Basics », y était consacré [44].
+Jonas Kruckenberg y a présenté la migration de RediSearch, un codebase C
+complexe et critique, avec ses difficultés techniques et
+organisationnelles [43]. Amelia Payne (Microsoft Azure) y a présenté les
+preuves d'équivalence déjà citées [47]. Un meetup dédié aux traductions
+C++ vers Rust a réuni des praticiens pour coordonner leurs efforts et
+éviter de fragmenter les écosystèmes ouverts [46]. David Sankel y a
+présenté Zngur, l'intégration Rust/C++ simplifiée [37], et Divya
+Chakarwarti les motifs de conception qui transforment des API C++ en Rust
+idiomatique [36]. La leçon commune à ces retours est stable : la migration
+passe par les coutures. On encapsule une API C++ existante derrière un
+wrapper sûr, on remplace un composant par une crate derrière la même
+interface, on prouve l'équivalence avec l'ancien code, puis on étend le
+périmètre. On ne réécrit pas un codebase entier d'un bloc.
+
+Cette arrivée en HPC au moment présent tient à quatre convergences. La
+première est la maturité de l'écosystème : les crates de parallélisme, les
+bindings MPI et les outils de diffusion existent et ont été évalués par
+des tiers, EPCC [1] et NERSC [40]. La deuxième est le coût des
+défauts à l'échelle actuelle : nœuds multicœurs et accélérateurs, exécutions
+longues, programmes exascale qui cherchent la productivité de leurs équipes
+[15]. Une compétition de données ou un débordement y coûte des heures de
+calculateur, et la garantie du compilateur se paie avant la production.
+La troisième est la preuve industrielle. Les usages mesurés chez Google,
+Canonical ou Microsoft déplacent la question du risque pour un
+département de simulation.
+La quatrième est la baisse de la barrière d'entrée : formations dédiées
+[12][13], documentation des centres pour leurs utilisateurs [40], et
+développement assisté où le compilateur statue sur les propositions [33].
+Il y a dix ans, les briques manquaient encore pour brancher un outil de
+calcul sur MPI, BLAS et Python de façon durable. Elles existent, et les
+centres les testent. C'est ce croisement qui explique l'arrivée de Rust en
+HPC à ce moment précis.
+
 ## Fortran, C et C++ : des références établies, un coût de maintenance réel
 
 Fortran reste excellent pour le calcul numérique tabulaire : la suite NPB
@@ -911,3 +970,23 @@ for HPC users*. docs.nersc.gov, 2025.
 
 [41] *Iterative Refinement of Project-Level Code Context for Precise Code
 Generation with Compiler Feedback* (COCOGEN). Findings of ACL 2024.
+
+[42] Rust Foundation. *RustConf 2026* (dixième édition, Montréal,
+8-11 septembre 2026). rustconf.com et programme sur rustconf2026.sched.com.
+
+[43] Kruckenberg, J. *Migrating RediSearch from C to Rust: Challenges and
+Techniques*. RustConf 2026.
+
+[44] Palmieri, L. (Mainmatter). *C-to-Rust, Beyond the Basics*. Atelier,
+RustConf 2026.
+
+[45] Guloien, E. *Crates in Firefox Over FFI*. RustConf 2026.
+
+[46] *C++ to Rust Translations Meetup*. RustConf 2026 (coordination des
+traductions C++ vers Rust dans l'open source).
+
+[47] Payne, A. (Microsoft Azure). *Automating C++ to Rust Equivalence
+Proofs with SAW and Z3*. RustConf 2026.
+
+[48] McCormack, I. *BorrowSanitizer: Securing Rust Across Foreign Function
+Boundaries*. RustConf 2026.
