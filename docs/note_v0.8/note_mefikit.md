@@ -121,9 +121,8 @@ polyédriques.
 
 La deuxième limite est l'ergonomie. MEDCoupling a
 accumulé ses fonctionnalités au fil de l'eau, souvent pour un besoin
-particulier : la couverture n'est pas uniforme selon les concepts et les cas,
-et quelques algorithmes géométriques ne donnent pas de résultats robustes,
-comme `Intersect2DMeshes` ou `buildInnerBoundaryAlongM1Group`.
+particulier, et quelques algorithmes géométriques ne donnent pas de résultats
+robustes, comme `Intersect2DMeshes` ou `buildInnerBoundaryAlongM1Group`.
 Son API C++ est très large, seulement documentée par la Doxygen, mal adaptée
 aux utilisateurs Python, dont la découvrabilité est faible et le code verbeux.
 Mefikit part de la philosophie inverse : l'utilisateur manipule des expressions
