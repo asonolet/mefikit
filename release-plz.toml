@@ -42,4 +42,6 @@ version_group = "mefikit"
 changelog_update = false
 publish = false
 git_only = true
-git_tag_name = "v{{ version }}"
+# Temporary: mefikit-ffi is absent from the previous v0.7.1 tag. Remove this
+# override once the first release tag contains mefikit-ffi.
+git_tag_name = "mefikit-ffi-v{{ version }}"
