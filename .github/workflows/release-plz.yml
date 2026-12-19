@@ -45,11 +45,40 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: true
+          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Run release-plz
+        id: release-plz
         uses: release-plz/action@v0.5
         with:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update Spack release pin in the release PR
+        env:
+          RELEASE_PR: ${{ steps.release-plz.outputs.pr }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_PR:-}" ]; then
+            echo "No release PR; skipping Spack pin update."
+            exit 0
+          fi
+          branch=$(jq -r '.head_branch // empty' <<<"$RELEASE_PR")
+          if [ -z "$branch" ]; then
+            echo "No release PR branch; skipping Spack pin update."
+            exit 0
+          fi
+          git fetch origin "$branch"
+          git switch --force-create "$branch" FETCH_HEAD
+          python3 packaging/spack_repo/mefikit/update_release_pin.py --from-cargo
+          if git diff --quiet -- packaging/spack_repo/mefikit/packages/mefikit_ffi/package.py; then
+            echo "Spack release pin already up to date."
+            exit 0
+          fi
+          git add packaging/spack_repo/mefikit/packages/mefikit_ffi/package.py
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore(spack): update mefikit-ffi release pin"
+          git push origin "HEAD:$branch"
