@@ -27,8 +27,7 @@
 //! │           └── FAM_<n>_/      group (attr NUM=<n>)
 //! │                 ├── GRO/     group (attr NBR=<count>)
 //! │                 │   └── NOM  dataset — array of 80×int8 slots
-//! ├── CHA/                        group  — all fields (may be absent)
-//! └── DDA/                        group  — all nodal fields (may be absent)
+//! └── CHA/                        group  — all fields (may be absent)
 //! ```
 //!
 //! ## Coordinate system / mesh group attributes
@@ -143,11 +142,12 @@
 //!     plain 1-D byte-string or variable-length string is **not** accepted by
 //!     the reference MED readers.
 //!
-//! ## Fields (`CHA` and `DDA`)
+//! ## Fields (`CHA`)
 //!
-//! Field data lives in `CHA` (cell / element fields) and `DDA` (nodal
-//! fields); either group may be absent. Each field is a subgroup named after
-//! the field:
+//! All field data lives in `CHA`, which may be absent. Each field is a
+//! subgroup named after the field. Cell fields (including fields on `VERTEX`
+//! blocks, written as `MAI.PO1`) use an `MAI.<MED_type>` step subgroup; node
+//! fields use a `NOE` step subgroup.
 //!
 //! ```text
 //! CHA/<field_name>/
@@ -1982,172 +1982,169 @@ pub(crate) fn read_fields_named(
     mesh: &mut UMesh,
     field_steps: Option<&BTreeMap<String, BTreeSet<usize>>>,
 ) -> Result<(), MefikitIOError> {
-    let roots: Vec<Group> = ["CHA", "DDA"]
-        .iter()
-        .filter_map(|name| file.group(name).ok())
-        .collect();
+    let cha = match file.group("CHA") {
+        Ok(group) => group,
+        Err(_) => return Ok(()),
+    };
 
-    for cha in roots {
-        for field_name in cha.member_names().unwrap_or_default() {
-            if let Some(fields) = field_steps
-                && !fields.contains_key(&field_name)
-            {
-                continue;
+    for field_name in cha.member_names().unwrap_or_default() {
+        if let Some(fields) = field_steps
+            && !fields.contains_key(&field_name)
+        {
+            continue;
+        }
+        let field_grp = match cha.group(&field_name) {
+            Ok(g) => g,
+            Err(_) => continue,
+        };
+
+        let field_mesh = read_group_attr(&field_grp, "MAI").unwrap_or_default();
+        let field_mesh = field_mesh.trim();
+        if !field_mesh.is_empty() && field_mesh != mesh_name {
+            continue;
+        }
+
+        let n_co = read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
+
+        let mut node_steps = 0usize;
+        let mut cell_steps = 0usize;
+        for step_name in field_grp.member_names().unwrap_or_default() {
+            if let Ok(step_grp) = field_grp.group(&step_name) {
+                if step_grp.group("NOE").is_ok() {
+                    node_steps += 1;
+                } else {
+                    cell_steps += 1;
+                }
             }
-            let field_grp = match cha.group(&field_name) {
-                Ok(g) => g,
-                Err(_) => continue,
+        }
+        if node_steps > 0 && cell_steps > 0 {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "field {field_name:?} on mesh {mesh_name:?} mixes node and cell steps, \
+                     which is not supported"
+            )));
+        }
+
+        if node_steps > 0 {
+            read_node_field(&field_grp, &field_name, mesh_name, mesh, n_co, field_steps)?;
+            continue;
+        }
+
+        let mut steps: Vec<(usize, i64, i64, f64, Group)> = Vec::new();
+        for (index, step_name) in field_grp
+            .member_names()
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+        {
+            let Ok(step_grp) = field_grp.group(&step_name) else {
+                continue;
+            };
+            let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(index as i64);
+            let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(index as i64);
+            let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
+            steps.push((index, iteration, order, time, step_grp));
+        }
+        steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
+        let steps: Vec<FieldStep> = steps
+            .into_iter()
+            .enumerate()
+            .map(
+                |(file_index, (_, iteration, _order, time, group))| FieldStep {
+                    file_index,
+                    iteration,
+                    time,
+                    group,
+                },
+            )
+            .collect();
+
+        let total_steps = steps.len();
+        if total_steps == 0 {
+            continue;
+        }
+        let chosen: BTreeSet<usize> = match field_steps.and_then(|fields| fields.get(&field_name)) {
+            Some(set) => set
+                .iter()
+                .copied()
+                .filter(|index| *index < total_steps)
+                .collect(),
+            None => (0..total_steps).collect(),
+        };
+        if chosen.is_empty() {
+            continue;
+        }
+        let steps: Vec<FieldStep> = steps
+            .into_iter()
+            .filter(|step| chosen.contains(&step.file_index))
+            .collect();
+
+        let mut expected_types: Option<BTreeSet<ElementType>> = None;
+        let mut has_non_cell = false;
+        let mut skip_reason = None;
+        for step in &steps {
+            match field_step_support(&step.group, mesh) {
+                Ok(support) => {
+                    if let Some(expected) = &expected_types {
+                        if expected != &support.types {
+                            skip_reason =
+                                Some("cell support changes between selected steps".to_string());
+                            break;
+                        }
+                    } else {
+                        expected_types = Some(support.types);
+                    }
+                    has_non_cell |= support.has_non_cell;
+                }
+                Err(reason) => {
+                    skip_reason = Some(reason);
+                    break;
+                }
+            }
+        }
+        if let Some(reason) = skip_reason {
+            eprintln!("warning: skipping field {field_name:?} on mesh {mesh_name:?}: {reason}");
+            continue;
+        }
+        if has_non_cell {
+            eprintln!(
+                "warning: loading only cell values of MED field {field_name:?} on mesh \
+                     {mesh_name:?}; non-cell supports are not supported"
+            );
+        }
+
+        for step in steps {
+            let step_number = if step.iteration >= 0 {
+                step.iteration as u64
+            } else {
+                step.file_index as u64
+            };
+            let field_key = if total_steps == 1 {
+                field_name.clone()
+            } else {
+                FieldKey::new(field_name.clone(), step_number, step.time).name()
             };
 
-            let field_mesh = read_group_attr(&field_grp, "MAI").unwrap_or_default();
-            let field_mesh = field_mesh.trim();
-            if !field_mesh.is_empty() && field_mesh != mesh_name {
-                continue;
-            }
-
-            let n_co = read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
-
-            let mut node_steps = 0usize;
-            let mut cell_steps = 0usize;
-            for step_name in field_grp.member_names().unwrap_or_default() {
-                if let Ok(step_grp) = field_grp.group(&step_name) {
-                    if step_grp.group("NOE").is_ok() {
-                        node_steps += 1;
-                    } else {
-                        cell_steps += 1;
-                    }
-                }
-            }
-            if node_steps > 0 && cell_steps > 0 {
-                return Err(MefikitIOError::InvalidMesh(format!(
-                    "field {field_name:?} on mesh {mesh_name:?} mixes node and cell steps, \
-                     which is not supported"
-                )));
-            }
-
-            if node_steps > 0 {
-                read_node_field(&field_grp, &field_name, mesh_name, mesh, n_co, field_steps)?;
-                continue;
-            }
-
-            let mut steps: Vec<(usize, i64, i64, f64, Group)> = Vec::new();
-            for (index, step_name) in field_grp
-                .member_names()
-                .unwrap_or_default()
-                .into_iter()
-                .enumerate()
-            {
-                let Ok(step_grp) = field_grp.group(&step_name) else {
+            for member in step.group.member_names().unwrap_or_default() {
+                let Some(med_type) = member.strip_prefix("MAI.") else {
                     continue;
                 };
-                let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(index as i64);
-                let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(index as i64);
-                let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
-                steps.push((index, iteration, order, time, step_grp));
-            }
-            steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
-            let steps: Vec<FieldStep> = steps
-                .into_iter()
-                .enumerate()
-                .map(
-                    |(file_index, (_, iteration, _order, time, group))| FieldStep {
-                        file_index,
-                        iteration,
-                        time,
-                        group,
-                    },
-                )
-                .collect();
-
-            let total_steps = steps.len();
-            if total_steps == 0 {
-                continue;
-            }
-            let chosen: BTreeSet<usize> =
-                match field_steps.and_then(|fields| fields.get(&field_name)) {
-                    Some(set) => set
-                        .iter()
-                        .copied()
-                        .filter(|index| *index < total_steps)
-                        .collect(),
-                    None => (0..total_steps).collect(),
+                let Some(et) = med_name_to_element_type(med_type) else {
+                    eprintln!(
+                        "warning: skipping field {field_name:?} on unsupported MED element type {med_type:?}"
+                    );
+                    continue;
                 };
-            if chosen.is_empty() {
-                continue;
-            }
-            let steps: Vec<FieldStep> = steps
-                .into_iter()
-                .filter(|step| chosen.contains(&step.file_index))
-                .collect();
-
-            let mut expected_types: Option<BTreeSet<ElementType>> = None;
-            let mut has_non_cell = false;
-            let mut skip_reason = None;
-            for step in &steps {
-                match field_step_support(&step.group, mesh) {
-                    Ok(support) => {
-                        if let Some(expected) = &expected_types {
-                            if expected != &support.types {
-                                skip_reason =
-                                    Some("cell support changes between selected steps".to_string());
-                                break;
-                            }
-                        } else {
-                            expected_types = Some(support.types);
-                        }
-                        has_non_cell |= support.has_non_cell;
-                    }
-                    Err(reason) => {
-                        skip_reason = Some(reason);
-                        break;
-                    }
-                }
-            }
-            if let Some(reason) = skip_reason {
-                eprintln!("warning: skipping field {field_name:?} on mesh {mesh_name:?}: {reason}");
-                continue;
-            }
-            if has_non_cell {
-                eprintln!(
-                    "warning: loading only cell values of MED field {field_name:?} on mesh \
-                     {mesh_name:?}; non-cell supports are not supported"
-                );
-            }
-
-            for step in steps {
-                let step_number = if step.iteration >= 0 {
-                    step.iteration as u64
-                } else {
-                    step.file_index as u64
+                let Ok(mai_grp) = step.group.group(&member) else {
+                    continue;
                 };
-                let field_key = if total_steps == 1 {
-                    field_name.clone()
-                } else {
-                    FieldKey::new(field_name.clone(), step_number, step.time).name()
+                let Ok(prof) = mai_grp.group(MED_NO_PROFILE) else {
+                    continue;
                 };
-
-                for member in step.group.member_names().unwrap_or_default() {
-                    let Some(med_type) = member.strip_prefix("MAI.") else {
-                        continue;
-                    };
-                    let Some(et) = med_name_to_element_type(med_type) else {
-                        eprintln!(
-                            "warning: skipping field {field_name:?} on unsupported MED element type {med_type:?}"
-                        );
-                        continue;
-                    };
-                    let Ok(mai_grp) = step.group.group(&member) else {
-                        continue;
-                    };
-                    let Ok(prof) = mai_grp.group(MED_NO_PROFILE) else {
-                        continue;
-                    };
-                    let Some(arr) = read_field_values(&prof, n_co) else {
-                        continue;
-                    };
-                    if let Some(block) = mesh.element_blocks.get_mut(&et) {
-                        block.fields.insert(field_key.clone(), arr.into_shared());
-                    }
+                let Some(arr) = read_field_values(&prof, n_co) else {
+                    continue;
+                };
+                if let Some(block) = mesh.element_blocks.get_mut(&et) {
+                    block.fields.insert(field_key.clone(), arr.into_shared());
                 }
             }
         }

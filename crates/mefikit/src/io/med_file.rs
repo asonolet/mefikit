@@ -435,67 +435,55 @@ fn inspect_file(file: &File) -> Result<MedFileStructure, MefikitIOError> {
         );
     }
 
-    let roots: Vec<Group> = ["CHA", "DDA"]
-        .iter()
-        .filter_map(|name| file.group(name).ok())
-        .collect();
+    let Ok(cha) = file.group("CHA") else {
+        return Ok(structure);
+    };
 
-    for root in roots {
-        for field_name in root.member_names().unwrap_or_default() {
-            let field_grp = root.group(&field_name)?;
-            let mesh_name = read_group_attr(&field_grp, "MAI")
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            let components =
-                med_io::read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
+    for field_name in cha.member_names().unwrap_or_default() {
+        let field_grp = cha.group(&field_name)?;
+        let mesh_name = read_group_attr(&field_grp, "MAI")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let components = med_io::read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
 
-            let mut steps = Vec::new();
-            for step_name in field_grp.member_names().unwrap_or_default() {
-                let Ok(step_grp) = field_grp.group(&step_name) else {
-                    continue;
-                };
-                let iteration = med_io::read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
-                let order = med_io::read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
-                let time = med_io::read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
-                steps.push((iteration, order, time));
-            }
-            steps.sort_by_key(|(iteration, order, _)| (*iteration, *order));
-            let steps: Vec<MedStepInfo> = steps
-                .into_iter()
-                .enumerate()
-                .map(|(index, (iteration, order, time))| MedStepInfo {
-                    index,
-                    iteration,
-                    order,
-                    time,
-                })
-                .collect();
-
-            let dimension = if med_io::field_has_node_support(&field_grp) {
-                Some(Dimension::D0)
-            } else {
-                field_dimension(&field_grp)
+        let mut steps = Vec::new();
+        for step_name in field_grp.member_names().unwrap_or_default() {
+            let Ok(step_grp) = field_grp.group(&step_name) else {
+                continue;
             };
-            if structure
-                .fields
-                .insert(
-                    field_name.clone(),
-                    MedFieldInfo {
-                        name: field_name,
-                        mesh_name,
-                        dimension,
-                        components,
-                        steps,
-                    },
-                )
-                .is_some()
-            {
-                return Err(MefikitIOError::MalformedFile(
-                    "duplicate field name in MED file".into(),
-                ));
-            }
+            let iteration = med_io::read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
+            let order = med_io::read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
+            let time = med_io::read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
+            steps.push((iteration, order, time));
         }
+        steps.sort_by_key(|(iteration, order, _)| (*iteration, *order));
+        let steps: Vec<MedStepInfo> = steps
+            .into_iter()
+            .enumerate()
+            .map(|(index, (iteration, order, time))| MedStepInfo {
+                index,
+                iteration,
+                order,
+                time,
+            })
+            .collect();
+
+        let dimension = if med_io::field_has_node_support(&field_grp) {
+            Some(Dimension::D0)
+        } else {
+            field_dimension(&field_grp)
+        };
+        structure.fields.insert(
+            field_name.clone(),
+            MedFieldInfo {
+                name: field_name,
+                mesh_name,
+                dimension,
+                components,
+                steps,
+            },
+        );
     }
 
     Ok(structure)
@@ -671,6 +659,63 @@ mod tests {
         let density = &structure.fields["density"];
         assert_eq!(density.mesh_name, "solid");
         assert_eq!(density.dimension, Some(Dimension::D2));
+    }
+
+    #[test]
+    fn dda_fields_are_ignored() {
+        let _guard = hdf5_test_guard();
+        let container = make_container();
+        let (_dir, path) = write_temp(&container);
+
+        {
+            let file = File::open_rw(&path).unwrap();
+            let dda = file.create_group("DDA").unwrap();
+            let cha = file.group("CHA").unwrap();
+            let pressure = cha.group("pressure").unwrap();
+            pressure.copy_to(&dda, "pressure").unwrap();
+            pressure.copy_to(&dda, "ghost").unwrap();
+        }
+
+        let structure = MedFile::inspect(&path).unwrap();
+        assert!(structure.fields.contains_key("pressure"));
+        assert!(!structure.fields.contains_key("ghost"));
+
+        let mut loaded = MedFile::read(&path, None).unwrap();
+        assert!(
+            loaded.meshes["fluid"]
+                .field("pressure", Some(Dimension::D3))
+                .is_some()
+        );
+        assert!(
+            loaded.meshes["fluid"]
+                .field("ghost", Some(Dimension::D3))
+                .is_none()
+        );
+
+        set_field(
+            loaded.meshes.get_mut("fluid").unwrap(),
+            ElementType::HEX8,
+            "pressure",
+            nd::arr1(&[9.0]).into_dyn(),
+        );
+        loaded.write(&path, MedWriteMode::Update).unwrap();
+
+        let reread = MedFile::read(&path, None).unwrap();
+        assert_eq!(
+            reread.meshes["fluid"]
+                .field("pressure", Some(Dimension::D3))
+                .unwrap()
+                .0[&ElementType::HEX8],
+            nd::arr1(&[9.0]).into_dyn()
+        );
+        assert!(
+            reread.meshes["fluid"]
+                .field("ghost", Some(Dimension::D3))
+                .is_none()
+        );
+
+        let file = File::open(&path).unwrap();
+        assert!(file.group("DDA").is_ok());
     }
 
     #[test]
