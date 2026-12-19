@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## [0.8.0](https://github.com/asonolet/mefikit/compare/v0.7.1...v0.8.0) - 2026-12-19
+
+### Add
+
+- field_nodes sidecar support and follow-up policy ([#76](https://github.com/asonolet/mefikit/pull/76))
+- add C++ bindings and Spack packaging for mefikit-ffi ([#75](https://github.com/asonolet/mefikit/pull/75))
+- *(ffi)* bind UMesh::reorient in C++
+
+### Fix
+
+- *(io)* reject node update over vertex cell field
+- *(io)* ignore DDA field groups
+
+### Performance
+
+- *(transfer)* parallelize 2D conservative P0 with rayon ([#77](https://github.com/asonolet/mefikit/pull/77))
+
 ## [0.7.1](https://github.com/asonolet/mefikit/compare/v0.7.0...v0.7.1) - 2026-11-27
 
 ### Add
