@@ -888,6 +888,44 @@ mod tests {
     }
 
     #[test]
+    fn update_rejects_node_field_over_vertex_cell_field() {
+        let _guard = hdf5_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clash.med");
+
+        let mut vertex_mesh =
+            UMesh::new(nd::arr2(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]).into_shared());
+        vertex_mesh.add_regular_block(ElementType::VERTEX, nd::arr2(&[[0], [1]]).to_shared(), None);
+        set_field(
+            &mut vertex_mesh,
+            ElementType::VERTEX,
+            "p",
+            nd::arr1(&[1.0, 2.0]).into_dyn(),
+        );
+        MedFile {
+            meshes: BTreeMap::from([("mesh".to_string(), vertex_mesh)]),
+        }
+        .write(&path, MedWriteMode::Overwrite)
+        .unwrap();
+
+        let mut node_mesh = me::make_mesh_2d_quad();
+        node_mesh
+            .set_node_field(
+                "p",
+                nd::arr1(&[1.0, 2.0, 3.0, 4.0]).into_dyn().into_shared(),
+            )
+            .unwrap();
+        let container = MedFile {
+            meshes: BTreeMap::from([("mesh".to_string(), node_mesh)]),
+        };
+        let err = container.write(&path, MedWriteMode::Update).unwrap_err();
+        assert!(
+            err.to_string().contains("cell field in the target file"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn update_creates_missing_file() {
         let _guard = hdf5_test_guard();
         let dir = tempfile::tempdir().unwrap();

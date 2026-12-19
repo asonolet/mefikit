@@ -937,11 +937,12 @@ fn write_node_field_group(
         .unwrap_or_default()
         .into_iter()
         .any(|step_name| {
-            field_grp
-                .group(&step_name)
-                .ok()
-                .and_then(|step| step.group("MAI").ok())
-                .is_some()
+            field_grp.group(&step_name).ok().is_some_and(|step| {
+                step.member_names()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|member| member.starts_with("MAI."))
+            })
         });
     if has_cell_steps {
         return Err(MefikitIOError::InvalidMesh(format!(
