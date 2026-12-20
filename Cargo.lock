@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "mefikit"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "approx",
  "arrayvec",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "mefikit-ffi"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "mefipy"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "mefikit",
  "ndarray",
