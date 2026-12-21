@@ -23,7 +23,7 @@ def _make_solid():
 
 
 def _make_container():
-    container = mf.MedFile()
+    container = mf.MeshFile()
     container["fluid"] = _make_fluid()
     container["solid"] = _make_solid()
     return container
@@ -37,7 +37,7 @@ def _write_container(tmp_path, name="container.med"):
 
 def test_inspect_reports_structure_without_arrays(tmp_path):
     path = _write_container(tmp_path)
-    structure = mf.MedFile.inspect(str(path))
+    structure = mf.MeshFile.inspect(str(path))
 
     assert len(structure) == 2
     assert set(structure.meshes) == {"fluid", "solid"}
@@ -48,35 +48,39 @@ def test_inspect_reports_structure_without_arrays(tmp_path):
     assert fluid.space_dimension == 3
     assert fluid.num_nodes == 8
     assert fluid.num_cells == 1
-    assert fluid.element_types == {"HE8": 1}
+    assert fluid.element_types == {"HEX8": 1}
     assert fluid.unsupported_element_types == []
     assert fluid.groups == ["wall"]
 
     solid = structure.meshes["solid"]
     assert solid.space_dimension == 2
     assert solid.num_nodes == 3
-    assert solid.element_types == {"TR3": 1}
+    assert solid.element_types == {"TRI3": 1}
     assert solid.groups == ["boundary"]
 
     temperature = structure.fields["T"]
     assert temperature.mesh_name == "fluid"
     assert temperature.dimension == 3
     assert temperature.components == 1
+    assert temperature.is_series is True
     assert [step.index for step in temperature.steps] == [0, 1, 2]
     assert [step.time for step in temperature.steps] == [0.0, 0.25, 1.0]
 
     velocity = structure.fields["velocity"]
     assert velocity.components == 3
-    assert len(velocity.steps) == 1
+    assert velocity.is_series is False
+    assert velocity.steps == []
 
     density = structure.fields["density"]
     assert density.mesh_name == "solid"
     assert density.dimension == 2
+    assert density.is_series is False
+    assert density.steps == []
 
 
 def test_umesh_read_rejects_multi_mesh_file(tmp_path):
     path = _write_container(tmp_path)
-    with pytest.raises(ValueError, match=r"use MedFile\.read"):
+    with pytest.raises(ValueError, match=r"use MeshFile\.read"):
         mf.UMesh.read(str(path))
 
 
@@ -89,10 +93,10 @@ def test_padded_fixed_width_mai_is_trimmed(tmp_path):
         del attrs["MAI"]
         attrs.create("MAI", np.bytes_(b"fluid".ljust(64)), dtype="S64")
 
-    structure = mf.MedFile.inspect(str(path))
+    structure = mf.MeshFile.inspect(str(path))
     assert structure.fields["T"].mesh_name == "fluid"
 
-    container = mf.MedFile.read(str(path), {"fluid": {"T": None}})
+    container = mf.MeshFile.read(str(path), {"fluid": {"T": None}})
     assert container.keys() == ["fluid"]
     np.testing.assert_array_equal(
         [
@@ -105,7 +109,7 @@ def test_padded_fixed_width_mai_is_trimmed(tmp_path):
 
 def test_roundtrip_multi_mesh_container(tmp_path):
     path = _write_container(tmp_path)
-    container = mf.MedFile.read(str(path))
+    container = mf.MeshFile.read(str(path))
 
     assert container.keys() == ["fluid", "solid"]
     assert len(container) == 2
@@ -145,7 +149,7 @@ def test_roundtrip_multi_mesh_container(tmp_path):
 )
 def test_selection_loads_only_selected_steps(tmp_path, step_selection, expected_times):
     path = _write_container(tmp_path)
-    container = mf.MedFile.read(str(path), {"fluid": {"T": step_selection}})
+    container = mf.MeshFile.read(str(path), {"fluid": {"T": step_selection}})
 
     assert container.keys() == ["fluid"]
     fluid = container["fluid"]
@@ -157,7 +161,7 @@ def test_selection_loads_only_selected_steps(tmp_path, step_selection, expected_
 
 def test_empty_step_sequence_loads_no_field(tmp_path):
     path = _write_container(tmp_path)
-    container = mf.MedFile.read(str(path), {"fluid": {"T": []}})
+    container = mf.MeshFile.read(str(path), {"fluid": {"T": []}})
 
     fluid = container["fluid"]
     assert len(fluid.fields) == 0
@@ -167,10 +171,10 @@ def test_empty_step_sequence_loads_no_field(tmp_path):
 def test_empty_selections_load_nothing_or_geometry_only(tmp_path):
     path = _write_container(tmp_path)
 
-    empty = mf.MedFile.read(str(path), {})
+    empty = mf.MeshFile.read(str(path), {})
     assert len(empty) == 0
 
-    mesh_only = mf.MedFile.read(str(path), {"solid": {}})
+    mesh_only = mf.MeshFile.read(str(path), {"solid": {}})
     assert mesh_only.keys() == ["solid"]
     solid = mesh_only["solid"]
     assert solid.num_elements() == 1
@@ -178,23 +182,40 @@ def test_empty_selections_load_nothing_or_geometry_only(tmp_path):
     assert set(solid.groups) == {"boundary"}
 
 
+def test_static_field_selection_semantics(tmp_path):
+    path = _write_container(tmp_path)
+
+    loaded = mf.MeshFile.read(str(path), {"fluid": {"pressure": None}})["fluid"]
+    assert "pressure" in loaded.fields
+
+    skipped = mf.MeshFile.read(str(path), {"fluid": {"pressure": []}})["fluid"]
+    assert "pressure" not in skipped.fields
+
+    with pytest.raises(ValueError, match="static and has no time steps"):
+        mf.MeshFile.read(str(path), {"fluid": {"pressure": 0}})
+    with pytest.raises(ValueError, match="static and has no time steps"):
+        mf.MeshFile.read(str(path), {"fluid": {"pressure": [0]}})
+    with pytest.raises(ValueError, match="static and has no time steps"):
+        mf.MeshFile.read(str(path), {"fluid": {"pressure": slice(0, 1)}})
+
+
 def test_read_mesh_returns_one_loaded_mesh(tmp_path):
     path = _write_container(tmp_path)
 
-    fluid = mf.MedFile.read_mesh(str(path), "fluid")
+    fluid = mf.MeshFile.read_mesh(str(path), "fluid")
     assert fluid.num_elements() == 1
     assert "pressure" in fluid.fields
     assert fluid.time_series["T"].times() == [0.0, 0.25, 1.0]
     assert set(fluid.groups) == {"wall"}
 
-    partial = mf.MedFile.read_mesh(
+    partial = mf.MeshFile.read_mesh(
         str(path), "fluid", {"T": slice(1, None), "pressure": None}
     )
     assert partial.time_series["T"].times() == [0.25, 1.0]
     assert "pressure" in partial.fields
     assert "velocity" not in partial.fields
 
-    geometry = mf.MedFile.read_mesh(str(path), "fluid", {})
+    geometry = mf.MeshFile.read_mesh(str(path), "fluid", {})
     assert geometry.num_elements() == 1
     assert len(geometry.fields) == 0
     assert set(geometry.groups) == {"wall"}
@@ -203,11 +224,11 @@ def test_read_mesh_returns_one_loaded_mesh(tmp_path):
 def test_partial_update_keeps_unloaded_entries(tmp_path):
     path = _write_container(tmp_path)
 
-    partial = mf.MedFile.read(str(path), {"solid": {"density": None}})
+    partial = mf.MeshFile.read(str(path), {"solid": {"density": None}})
     partial["solid"].fields["density"] = np.array([9.0])
     partial.write(str(path), mode="update")
 
-    full = mf.MedFile.read(str(path))
+    full = mf.MeshFile.read(str(path))
     np.testing.assert_array_equal(
         full["solid"].fields["density"].values()["TRI3"], np.array([9.0])
     )
@@ -220,7 +241,7 @@ def test_partial_update_keeps_unloaded_entries(tmp_path):
 
 def test_write_modes(tmp_path):
     path = tmp_path / "modes.med"
-    container = mf.MedFile()
+    container = mf.MeshFile()
     container["mesh"] = _make_solid()
 
     container.write(str(path))
@@ -229,9 +250,9 @@ def test_write_modes(tmp_path):
         container.write(str(path), mode="create")
 
     container.write(str(path), mode="overwrite")
-    assert mf.MedFile.read(str(path)).keys() == ["mesh"]
+    assert mf.MeshFile.read(str(path)).keys() == ["mesh"]
 
-    with pytest.raises(ValueError, match="unknown MED write mode"):
+    with pytest.raises(ValueError, match="unknown write mode"):
         container.write(str(path), mode="bogus")
 
 
@@ -242,16 +263,16 @@ def test_update_rejects_field_owned_by_another_mesh(tmp_path):
         return mesh
 
     path = tmp_path / "update_collision.med"
-    first = mf.MedFile()
+    first = mf.MeshFile()
     first["mesh_a"] = mesh_with(1.0)
     first.write(str(path))
 
-    second = mf.MedFile()
+    second = mf.MeshFile()
     second["mesh_b"] = mesh_with(2.0)
     with pytest.raises(ValueError, match="file-global"):
         second.write(str(path), mode="update")
 
-    loaded = mf.MedFile.read(str(path))
+    loaded = mf.MeshFile.read(str(path))
     assert loaded.keys() == ["mesh_a"]
     np.testing.assert_array_equal(
         loaded["mesh_a"].fields["shared"].values()["HEX8"], [1.0]
@@ -263,7 +284,7 @@ def test_duplicate_field_names_are_rejected(tmp_path):
     solid = _make_solid()
     solid.fields["pressure"] = np.array([7.0])
 
-    container = mf.MedFile()
+    container = mf.MeshFile()
     container["fluid"] = fluid
     container["solid"] = solid
 
@@ -275,7 +296,7 @@ def test_static_field_and_time_series_cannot_share_a_name(tmp_path):
     fluid = _make_fluid()
     fluid.fields["T"] = np.array([7.0])
 
-    container = mf.MedFile()
+    container = mf.MeshFile()
     container["fluid"] = fluid
 
     with pytest.raises(ValueError, match="both a static field and a time series"):
@@ -286,23 +307,23 @@ def test_invalid_selections_raise(tmp_path):
     path = _write_container(tmp_path)
 
     with pytest.raises(KeyError):
-        mf.MedFile.read(str(path), {"missing": None})
+        mf.MeshFile.read(str(path), {"missing": None})
     with pytest.raises(KeyError):
-        mf.MedFile.read(str(path), {"fluid": {"missing": None}})
+        mf.MeshFile.read(str(path), {"fluid": {"missing": None}})
     with pytest.raises(ValueError, match="belongs to mesh"):
-        mf.MedFile.read(str(path), {"fluid": {"density": None}})
+        mf.MeshFile.read(str(path), {"fluid": {"density": None}})
     with pytest.raises(ValueError, match="out of range"):
-        mf.MedFile.read(str(path), {"fluid": {"T": 3}})
+        mf.MeshFile.read(str(path), {"fluid": {"T": 3}})
     with pytest.raises(TypeError):
-        mf.MedFile.read(str(path), {"fluid": 3})
+        mf.MeshFile.read(str(path), {"fluid": 3})
     with pytest.raises(TypeError):
-        mf.MedFile.read(str(path), {"fluid": {"T": True}})
+        mf.MeshFile.read(str(path), {"fluid": {"T": True}})
     with pytest.raises(TypeError):
-        mf.MedFile.read(str(path), {"fluid": {"T": b"\x00"}})
+        mf.MeshFile.read(str(path), {"fluid": {"T": b"\x00"}})
     with pytest.raises(TypeError):
-        mf.MedFile.read(str(path), {"fluid": {"T": [True]}})
+        mf.MeshFile.read(str(path), {"fluid": {"T": [True]}})
     with pytest.raises(KeyError):
-        mf.MedFile.read_mesh(str(path), "missing")
+        mf.MeshFile.read_mesh(str(path), "missing")
 
 
 def test_unsupported_element_types_are_reported_and_skipped(tmp_path):
@@ -324,12 +345,12 @@ def test_unsupported_element_types_are_reported_and_skipped(tmp_path):
         nod.attrs["CGT"] = 1
         nod.attrs["NBR"] = 1
 
-    structure = mf.MedFile.inspect(str(path))
+    structure = mf.MeshFile.inspect(str(path))
     fluid = structure.meshes["fluid"]
     assert fluid.unsupported_element_types == ["PY5"]
     assert fluid.num_cells == 2
 
-    loaded = mf.MedFile.read(str(path))
+    loaded = mf.MeshFile.read(str(path))
     assert loaded["fluid"].block_types() == ["HEX8"]
     assert loaded["fluid"].num_elements() == 1
 
@@ -345,19 +366,19 @@ def test_medcoupling_reads_multi_mesh_container(tmp_path):
     assert set(fields.getFieldsNames()) == {"T", "pressure", "velocity", "density"}
 
     fluid_mesh = mc.MEDFileUMesh(str(path), "fluid")
-    pressure = fields.getFieldWithName("pressure").field(1, 1, fluid_mesh)
+    pressure = fields.getFieldWithName("pressure").field(1, 0, fluid_mesh)
     np.testing.assert_array_equal(pressure.getArray().toNumPyArray(), [3.0])
-    velocity = fields.getFieldWithName("velocity").field(1, 1, fluid_mesh)
+    velocity = fields.getFieldWithName("velocity").field(1, 0, fluid_mesh)
     np.testing.assert_array_equal(
         velocity.getArray().toNumPyArray().ravel(), [1.0, 2.0, 3.0]
     )
 
     solid_mesh = mc.MEDFileUMesh(str(path), "solid")
-    density = fields.getFieldWithName("density").field(1, 1, solid_mesh)
+    density = fields.getFieldWithName("density").field(1, 0, solid_mesh)
     np.testing.assert_array_equal(density.getArray().toNumPyArray(), [5.0])
 
     temperature = fields.getFieldWithName("T")
-    assert temperature.getTimeSteps() == [(0, 0, 0.0), (1, 1, 0.25), (2, 2, 1.0)]
+    assert temperature.getTimeSteps() == [(0, 0, 0.0), (1, 0, 0.25), (2, 0, 1.0)]
     values = [
         temperature.field(iteration, order, fluid_mesh).getArray().toNumPyArray()[0]
         for iteration, order, _time in temperature.getTimeSteps()

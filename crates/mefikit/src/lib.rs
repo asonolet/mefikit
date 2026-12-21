@@ -254,8 +254,10 @@ pub mod prelude {
     pub use crate::element_traits::{ElementGeo, ElementGroups, ElementTopo};
     #[cfg(feature = "io")]
     pub use crate::io::{
-        MedFieldInfo, MedFile, MedFileStructure, MedMeshInfo, MedSelection, MedStepInfo,
-        MedWriteMode, MefikitIOError, MeshSelection, StepSelection, read, write,
+        CgnsBcLocation, CgnsGroupTarget, CgnsReadOptions, CgnsWriteOptions, FieldInfo,
+        FieldSupport, FileSelection, FileStructure, MefikitIOError, MeshFile, MeshInfo,
+        MeshSelection, ReadOptions, StepInfo, StepSelection, TimelinePolicy, VtkhdfGroupTarget,
+        VtkhdfReadOptions, VtkhdfWriteOptions, WriteMode, WriteOptions, WriteReport, read, write,
     };
     pub use crate::mesh::{
         Connectivity, Dimension, Element, ElementId, ElementIds, ElementLike, ElementMut,

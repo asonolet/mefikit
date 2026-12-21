@@ -201,62 +201,68 @@ void test_mesh_accessors_and_med() {
         "next_step");
 
   TempFile file{temp_med_path("_roundtrip")};
-  mefikit::MedFile::write_mesh(file.path, "fluid", mefikit::MedWriteMode::Overwrite,
+  mefikit::MeshFile::write_mesh(file.path, "fluid", mefikit::WriteMode::Overwrite,
                      *mesh);
 
-  auto structure = mefikit::MedFile::inspect(file.path);
+  auto structure = mefikit::MeshFile::inspect(file.path);
   check(contains(structure->mesh_names(), "fluid"), "MED mesh name");
   check(contains(structure->field_names(), "pressure"), "MED pressure");
   check(contains(structure->field_names(), "temperature"), "MED temperature");
   check(structure->meshes().size() == 1, "MED mesh metadata count");
   check(structure->fields().size() == 2, "MED field metadata count");
 
-  const mefikit::MedMeshInfo info = structure->mesh("fluid");
+  const mefikit::MeshInfo info = structure->mesh("fluid");
   check(info.space_dimension == 2 && info.num_nodes == 9 &&
             info.num_cells == 4,
         "MED mesh info");
   check(info.element_types.size() == 1 &&
-            static_cast<std::string>(info.element_types[0].name) == "QU4" &&
+            static_cast<std::string>(info.element_types[0].name) == "QUAD4" &&
             info.element_types[0].count == 4,
-        "MED element types");
+        "mesh element types");
   check(info.groups.size() == 2, "MED groups");
 
-  const mefikit::MedFieldInfo pressure_field = structure->field("pressure");
+  const mefikit::FileFieldInfo pressure_field = structure->field("pressure");
   check(pressure_field.dimension == mefikit::OptionalDimension::D2,
-        "MED field dimension");
-  check(pressure_field.components == 1, "MED field components");
-  check(pressure_field.steps.size() == 1, "MED field steps");
-  const mefikit::MedFieldInfo temperature_field =
+        "field dimension");
+  check(pressure_field.components == 1, "field components");
+  check(!pressure_field.is_series && pressure_field.steps.empty(),
+        "static field has no steps");
+  const mefikit::FileFieldInfo temperature_field =
       structure->field("temperature");
-  check(temperature_field.steps.size() == 2, "MED time-series steps");
+  check(temperature_field.is_series, "time-series field flag");
+  check(temperature_field.steps.size() == 2, "time-series steps");
+  check(temperature_field.steps[0].index == 0 &&
+            temperature_field.steps[1].index == 1,
+        "field step indices");
+  check_close(temperature_field.steps[1].time, 0.5, "field step time");
 
   auto geometry_selection = mefikit::MeshSelection::none();
-  auto geometry = mefikit::MedFile::read_mesh(file.path, "fluid", *geometry_selection);
+  auto geometry = mefikit::MeshFile::read_mesh(file.path, "fluid", *geometry_selection);
   check(geometry->field_names().empty(), "geometry-only fields");
   check(contains(geometry->group_names(), "wall"), "geometry-only groups");
   check(geometry->num_elements() == 4, "geometry-only elements");
 
   auto empty_selection = mefikit::MeshSelection::none();
-  auto unlisted = mefikit::MedFile::read_mesh(file.path, "fluid", *empty_selection);
+  auto unlisted = mefikit::MeshFile::read_mesh(file.path, "fluid", *empty_selection);
   check(unlisted->field_names().empty(), "geometry-only mesh fields");
 
   auto pressure_selection = mefikit::MeshSelection::none();
   pressure_selection->add_field_all("pressure");
-  auto partial = mefikit::MedFile::read_mesh(file.path, "fluid", *pressure_selection);
+  auto partial = mefikit::MeshFile::read_mesh(file.path, "fluid", *pressure_selection);
   check(contains(partial->field_names(), "pressure"), "selected field");
   check(!contains(partial->field_names(), "temperature"),
         "unselected field");
 
   auto loaded_selection = mefikit::MeshSelection::all();
-  auto loaded = mefikit::MedFile::read_mesh(file.path, "fluid", *loaded_selection);
+  auto loaded = mefikit::MeshFile::read_mesh(file.path, "fluid", *loaded_selection);
   check(contains(loaded->field_names(), "pressure"), "loaded field names");
   const auto loaded_pressure =
       loaded->field_values("pressure", mefikit::ElementType::QUAD4);
   check(loaded_pressure.size() == 4, "loaded pressure size");
   check_close(loaded_pressure[2], 3.0, "loaded pressure value");
 
-  auto container_selection = mefikit::MedSelection::all();
-  auto container = mefikit::MedFile::read(file.path, *container_selection);
+  auto container_selection = mefikit::FileSelection::all();
+  auto container = mefikit::MeshFile::read(file.path, *container_selection);
   check(container->len() == 1 && container->contains("fluid"),
         "MED container keys");
   check(container->keys().size() == 1, "MED container key count");
@@ -275,7 +281,7 @@ void test_mesh_accessors_and_med() {
         fluid.field_values("pressure", mefikit::ElementType::QUAD4);
     check_close(values[0], 9.0, "MED container mutable mesh");
   }
-  auto copied = mefikit::MedFile::empty();
+  auto copied = mefikit::MeshFile::empty();
   check(copied->is_empty(), "empty MED container");
   copied->insert("copy", *mesh);
   auto plain = make_grid(1, 0.0, 1.0);
@@ -284,8 +290,8 @@ void test_mesh_accessors_and_med() {
         "MED container insert");
 
   TempFile copy_file{temp_med_path("_copy")};
-  copied->write(copy_file.path, mefikit::MedWriteMode::Overwrite);
-  auto copy_structure = mefikit::MedFile::inspect(copy_file.path);
+  copied->write(copy_file.path, mefikit::WriteMode::Overwrite);
+  auto copy_structure = mefikit::MeshFile::inspect(copy_file.path);
   check(contains(copy_structure->mesh_names(), "copy") &&
             contains(copy_structure->mesh_names(), "plain"),
         "written MED container");

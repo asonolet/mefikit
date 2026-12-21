@@ -1,6 +1,6 @@
 //! The cxx bridge: the complete C++ API surface.
 //!
-//! The bridge declares meshes (`UMesh`), transfer operators, and MED file
+//! The bridge declares meshes (`UMesh`), transfer operators, and mesh-file
 //! containers/selections. Method bodies live in `crate::mesh`, `crate::med`
 //! and `crate::transfer`. This layer is a thin adapter; domain validation,
 //! invariants, fallback rules, and algorithms belong in the `mefikit` crate.
@@ -61,28 +61,28 @@ pub struct TransferOperator {
     pub(crate) tgt_shape: MeshShape,
 }
 
-/// A MED file selection builder, opaque to C++.
-pub struct MedSelection {
+/// A whole-file selection builder, opaque to C++.
+pub struct FileSelection {
     /// `true` means "load everything", which core represents as `None`.
     pub(crate) all: bool,
-    pub(crate) selection: mf::MedSelection,
+    pub(crate) selection: mf::FileSelection,
 }
 
-/// A per-mesh MED selection builder, opaque to C++.
+/// A per-mesh selection builder, opaque to C++.
 pub struct MeshSelection {
     /// `true` means "load every field", which core represents as `None`.
     pub(crate) all: bool,
     pub(crate) selection: mf::MeshSelection,
 }
 
-/// A MED file container with named meshes, opaque to C++.
-pub struct MedFile {
+/// A multi-mesh file container, opaque to C++.
+pub struct MeshFile {
     pub(crate) meshes: BTreeMap<String, UMesh>,
 }
 
-/// Metadata-only view of a MED file, opaque to C++.
-pub struct MedFileStructure {
-    pub(crate) structure: mf::MedFileStructure,
+/// Metadata-only view of a mesh file, opaque to C++.
+pub struct FileStructure {
+    pub(crate) structure: mf::FileStructure,
 }
 
 /// Node and block counts used to reject a mesh that changed after preparation.
@@ -160,7 +160,7 @@ pub mod bridge {
         D3,
     }
 
-    /// A MED field dimension, which may be unknown for unsupported supports.
+    /// A field dimension, which may be unknown for unsupported supports.
     enum OptionalDimension {
         Unknown,
         D0,
@@ -169,8 +169,8 @@ pub mod bridge {
         D3,
     }
 
-    /// How a MED file is opened for writing.
-    enum MedWriteMode {
+    /// How a mesh file is opened for writing.
+    enum WriteMode {
         Create,
         Overwrite,
         Update,
@@ -273,42 +273,41 @@ pub mod bridge {
         dimension: Dimension,
     }
 
-    /// Cell count for one MED element type name.
+    /// Cell count for one canonical mefikit element type name.
     #[derive(Clone, Debug)]
-    struct MedElementCount {
+    struct ElementTypeCount {
         name: String,
         count: usize,
     }
 
-    /// Metadata for one mesh in a MED file.
+    /// Metadata for one mesh in a mesh file.
     #[derive(Clone, Debug)]
-    struct MedMeshInfo {
+    struct MeshInfo {
         name: String,
         space_dimension: usize,
         num_nodes: usize,
         num_cells: usize,
-        element_types: Vec<MedElementCount>,
+        element_types: Vec<ElementTypeCount>,
         unsupported_element_types: Vec<String>,
         groups: Vec<String>,
     }
 
-    /// One MED field step.
+    /// One time sample in a field's time series.
     #[derive(Clone, Debug)]
-    struct MedStepInfo {
+    struct StepInfo {
         index: usize,
-        iteration: i64,
-        order: i64,
         time: f64,
     }
 
-    /// Metadata for one field in a MED file.
+    /// Metadata for one field in a mesh file.
     #[derive(Clone, Debug)]
-    struct MedFieldInfo {
+    struct FileFieldInfo {
         name: String,
         mesh_name: String,
         dimension: OptionalDimension,
         components: usize,
-        steps: Vec<MedStepInfo>,
+        is_series: bool,
+        steps: Vec<StepInfo>,
     }
 
     extern "Rust" {
@@ -320,51 +319,51 @@ pub mod bridge {
         /// to any number of source fields.
         type TransferOperator;
 
-        /// A builder for partial whole-file MED reads.
-        type MedSelection;
+        /// A builder for partial whole-file reads.
+        type FileSelection;
 
-        /// A builder for partial single-mesh MED reads.
+        /// A builder for partial single-mesh reads.
         type MeshSelection;
 
-        /// A multi-mesh MED container.
-        type MedFile;
+        /// A multi-mesh file container.
+        type MeshFile;
 
-        /// Metadata-only view of a MED file.
-        type MedFileStructure;
+        /// Metadata-only view of a mesh file.
+        type FileStructure;
 
         /// Number of nodes per element for a regular element type; 0 for poly
         /// types such as `PGON`, `QPOLY`, `PLINE` and `PHED`.
         fn nodes_per_element(element_type: ElementType) -> usize;
 
         /// Selects every mesh, field and step.
-        #[Self = "MedSelection"]
-        fn all() -> Box<MedSelection>;
+        #[Self = "FileSelection"]
+        fn all() -> Box<FileSelection>;
 
         /// Selects nothing; meshes and fields must be added explicitly.
-        #[Self = "MedSelection"]
-        fn none() -> Box<MedSelection>;
+        #[Self = "FileSelection"]
+        fn none() -> Box<FileSelection>;
 
         /// Clears the selection.
-        fn clear(self: &mut MedSelection);
+        fn clear(self: &mut FileSelection);
 
         /// Selects every mesh, field and step.
-        fn select_all(self: &mut MedSelection);
+        fn select_all(self: &mut FileSelection);
 
         /// Selects a mesh with all its fields and steps.
-        fn add_mesh_all(self: &mut MedSelection, mesh: &str);
+        fn add_mesh_all(self: &mut FileSelection, mesh: &str);
 
         /// Selects mesh geometry and groups without fields.
-        fn add_mesh_geometry(self: &mut MedSelection, mesh: &str);
+        fn add_mesh_geometry(self: &mut FileSelection, mesh: &str);
 
         /// Selects one field with all its steps.
-        fn add_field_all(self: &mut MedSelection, mesh: &str, field: &str);
+        fn add_field_all(self: &mut FileSelection, mesh: &str, field: &str);
 
         /// Selects one field step; negative indices count from the end.
-        fn add_field_step(self: &mut MedSelection, mesh: &str, field: &str, index: i64);
+        fn add_field_step(self: &mut FileSelection, mesh: &str, field: &str, index: i64);
 
         /// Selects several field steps; negative indices count from the end.
         fn add_field_steps(
-            self: &mut MedSelection,
+            self: &mut FileSelection,
             mesh: &str,
             field: &str,
             indices: &CxxVector<i64>,
@@ -393,78 +392,78 @@ pub mod bridge {
         /// Selects several field steps; negative indices count from the end.
         fn add_field_steps(self: &mut MeshSelection, field: &str, indices: &CxxVector<i64>);
 
-        /// Reads every selected mesh from a MED file.
-        #[Self = "MedFile"]
-        fn read(path: &str, selection: &MedSelection) -> Result<Box<MedFile>>;
+        /// Reads every selected mesh from a mesh file.
+        #[Self = "MeshFile"]
+        fn read(path: &str, selection: &FileSelection) -> Result<Box<MeshFile>>;
 
-        /// Creates an empty MED container.
-        #[Self = "MedFile"]
-        fn empty() -> Box<MedFile>;
+        /// Creates an empty file container.
+        #[Self = "MeshFile"]
+        fn empty() -> Box<MeshFile>;
 
         /// Writes this container.
-        fn write(self: &MedFile, path: &str, mode: MedWriteMode) -> Result<()>;
+        fn write(self: &MeshFile, path: &str, mode: WriteMode) -> Result<()>;
 
         /// Mesh names, sorted.
-        fn keys(self: &MedFile) -> Vec<String>;
+        fn keys(self: &MeshFile) -> Vec<String>;
 
         /// Number of meshes.
-        fn len(self: &MedFile) -> usize;
+        fn len(self: &MeshFile) -> usize;
 
         /// Whether a mesh with this name is present.
-        fn contains(self: &MedFile, name: &str) -> bool;
+        fn contains(self: &MeshFile, name: &str) -> bool;
 
         /// Whether the container is empty.
-        fn is_empty(self: &MedFile) -> bool;
+        fn is_empty(self: &MeshFile) -> bool;
 
         /// Borrows a named mesh. The returned reference is invalidated by any
         /// mutation of the container.
-        unsafe fn mesh<'a>(self: &'a MedFile, name: &str) -> Result<&'a UMesh>;
+        unsafe fn mesh<'a>(self: &'a MeshFile, name: &str) -> Result<&'a UMesh>;
 
         /// Mutably borrows a named mesh. The returned reference is invalidated
         /// by any other mutation of the container.
-        unsafe fn mesh_mut<'a>(self: &'a mut MedFile, name: &str) -> Result<&'a mut UMesh>;
+        unsafe fn mesh_mut<'a>(self: &'a mut MeshFile, name: &str) -> Result<&'a mut UMesh>;
 
         /// Inserts or replaces a mesh by cloning it.
-        fn insert(self: &mut MedFile, name: &str, mesh: &UMesh);
+        fn insert(self: &mut MeshFile, name: &str, mesh: &UMesh);
 
         /// Removes a named mesh.
-        fn remove(self: &mut MedFile, name: &str) -> Result<()>;
+        fn remove(self: &mut MeshFile, name: &str) -> Result<()>;
 
         /// Number of meshes.
-        fn len(self: &MedFileStructure) -> usize;
+        fn len(self: &FileStructure) -> usize;
 
         /// Whether the file has no mesh.
-        fn is_empty(self: &MedFileStructure) -> bool;
+        fn is_empty(self: &FileStructure) -> bool;
 
         /// Mesh names, sorted.
-        fn mesh_names(self: &MedFileStructure) -> Vec<String>;
+        fn mesh_names(self: &FileStructure) -> Vec<String>;
 
         /// Field names, sorted.
-        fn field_names(self: &MedFileStructure) -> Vec<String>;
+        fn field_names(self: &FileStructure) -> Vec<String>;
 
         /// Metadata for every mesh, in name order.
-        fn meshes(self: &MedFileStructure) -> Vec<MedMeshInfo>;
+        fn meshes(self: &FileStructure) -> Vec<MeshInfo>;
 
         /// Metadata for every field, in name order.
-        fn fields(self: &MedFileStructure) -> Vec<MedFieldInfo>;
+        fn fields(self: &FileStructure) -> Vec<FileFieldInfo>;
 
         /// Metadata for one named mesh.
-        fn mesh(self: &MedFileStructure, name: &str) -> Result<MedMeshInfo>;
+        fn mesh(self: &FileStructure, name: &str) -> Result<MeshInfo>;
 
         /// Metadata for one named field.
-        fn field(self: &MedFileStructure, name: &str) -> Result<MedFieldInfo>;
+        fn field(self: &FileStructure, name: &str) -> Result<FileFieldInfo>;
 
         /// Reads one named mesh with a per-mesh selection.
-        #[Self = "MedFile"]
+        #[Self = "MeshFile"]
         fn read_mesh(path: &str, mesh_name: &str, selection: &MeshSelection) -> Result<Box<UMesh>>;
 
-        /// Writes one named mesh to a MED file.
-        #[Self = "MedFile"]
-        fn write_mesh(path: &str, mesh_name: &str, mode: MedWriteMode, mesh: &UMesh) -> Result<()>;
+        /// Writes one named mesh to a mesh file.
+        #[Self = "MeshFile"]
+        fn write_mesh(path: &str, mesh_name: &str, mode: WriteMode, mesh: &UMesh) -> Result<()>;
 
-        /// Reads MED metadata without loading mesh or field arrays.
-        #[Self = "MedFile"]
-        fn inspect(path: &str) -> Result<Box<MedFileStructure>>;
+        /// Reads file metadata without loading mesh or field arrays.
+        #[Self = "MeshFile"]
+        fn inspect(path: &str) -> Result<Box<FileStructure>>;
 
         /// Creates an empty mesh from a row-major `(n_nodes, space_dim)` array.
         #[Self = "UMesh"]
