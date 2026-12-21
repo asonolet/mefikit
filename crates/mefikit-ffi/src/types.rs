@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Debug, Formatter};
 
-use mefikit::io::MedWriteMode as CoreMedWriteMode;
+use mefikit::io::WriteMode as CoreWriteMode;
 use mefikit::mesh::Dimension as CoreDimension;
 use mefikit::mesh::ElementType as CoreElementType;
 use mefikit::tools::FieldNature as CoreFieldNature;
@@ -12,8 +12,8 @@ use mefikit::tools::meshless::DistanceWeighting as CoreDistanceWeighting;
 
 use crate::ffi::Error;
 use crate::ffi::bridge::{
-    Dimension, DistanceWeighting, ElementType, FieldNature, MedWriteMode, OptionalDimension,
-    PointLocation, TransferMethod, TransferMethodKind,
+    Dimension, DistanceWeighting, ElementType, FieldNature, OptionalDimension, PointLocation,
+    TransferMethod, TransferMethodKind, WriteMode,
 };
 
 macro_rules! mirrored_enum {
@@ -90,7 +90,7 @@ mirrored_enum! {
 }
 
 mirrored_enum! {
-    MedWriteMode => CoreMedWriteMode,
+    WriteMode => CoreWriteMode,
     variants {
         Create => Create,
         Overwrite => Overwrite,

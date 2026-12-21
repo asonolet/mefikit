@@ -1,24 +1,121 @@
+//! Standard CGNS/HDF5 reader and writer.
+//!
+//! The writer emits standard CGNS/SIDS nodes only. Mefikit-specific write-time
+//! conversions are described by a small manifest stored in a standard
+//! `Descriptor_t` node so reads can invert them automatically.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use hdf5_metno::types::FixedAscii;
+use hdf5_metno::{File, Group};
+use ndarray::{Array1, Array2, ArrayD, IxDyn, arr1, arr2};
+use serde::{Deserialize, Serialize};
+
 use super::cell_index::{
     BlockLayout, element_ids_from_type_local_rows, field_from_type_local_rows,
     flatten_field_for_dim, global_ids_of_dim,
 };
-use super::elements_mapping::ElementsMapping;
+use super::container::{
+    FieldInfo, FieldStepSelection, FieldSupport, FileSelection, FileStructure, MeshFile, MeshInfo,
+    MeshSelection, StepInfo, WriteMode, WriteReport, resolve_field_step_selection,
+    validate_field_names, write_atomic,
+};
 use super::error::MefikitIOError;
 use super::hdf_utils::{read_group_attr, read_index_array, read_string_data};
+use super::manifest::{
+    FieldRecord, GroupRecord, Manifest, MeshManifest, StepRecord, SubRegionRecord, SupportRecord,
+    parse_optional_manifest,
+};
+use super::timeline::{
+    FieldSpec, MissingStepFill, SeriesSupport, TimePoint, TimelinePolicy, collect_field_specs,
+    has_step, resolve_timeline,
+};
 use crate::mesh::{Dimension, ElementIds, ElementLike, ElementType, UMesh, UMeshView};
-use hdf5_metno::types::FixedAscii;
-use hdf5_metno::{File, Group};
-use ndarray::{Array1, Array2, ArrayD, arr1, arr2};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
 
-// The cgns module is responsible for reading and writing CGNS files. It is strictly limited to cgns hdf format files since it uses hdf5-metno as an interface to the hdf5 library.
-// future versions with cgns general support as a feature will be implemented
+// ── options ──────────────────────────────────────────────────────────────────
+
+/// Standard CGNS grid location used for a group conversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CgnsBcLocation {
+    /// Face/edge element numbering (e.g. `FaceCenter`).
+    FaceCenter,
+    /// Grid vertex numbering (`Vertex`).
+    Vertex,
+}
+
+/// Explicit conversion of one mefikit group to a standard CGNS construct.
+#[derive(Clone, Debug)]
+pub enum CgnsGroupTarget {
+    /// Skip the group.
+    Skip,
+    /// Standard `ZoneBC_t/BC_t` conversion.
+    BoundaryCondition {
+        /// Standard `BCType` string (`BCWall`, `BCInflow`, ...).
+        bc_type: String,
+        /// Face-based or vertex-based patch definition.
+        location: CgnsBcLocation,
+        /// Optional standard family name.
+        family: Option<String>,
+    },
+    /// Standard `ZoneSubRegion_t` conversion.
+    SubRegion,
+    /// Standard `ZoneSubRegion_t` with an additional membership DataArray.
+    Field { name: Option<String> },
+    /// Standard `Family_t` conversion (also writes a family subregion for membership).
+    Family { bc_type: Option<String> },
+}
+
+/// Options for reading standard or third-party CGNS files.
+#[derive(Clone, Debug, Default)]
+pub struct CgnsReadOptions {
+    /// Convert `ZoneBC_t/BC_t` patches to element groups.
+    pub bc_to_groups: bool,
+    /// Convert `ZoneSubRegion_t` regions to element groups.
+    pub subregions_to_groups: bool,
+    /// Convert family-associated subregions/BCs to element groups.
+    pub families_to_groups: bool,
+}
+
+/// Options for writing CGNS files.
+#[derive(Clone, Debug)]
+pub struct CgnsWriteOptions {
+    /// Timeline resolution policy.
+    pub timeline: TimelinePolicy,
+    /// Missing-step handling (CGNS omits the field when a step is missing).
+    pub missing_steps: MissingStepFill,
+    /// Default group conversion.
+    pub default_group: CgnsGroupTarget,
+    /// Per-group conversion overrides.
+    pub groups: BTreeMap<String, CgnsGroupTarget>,
+    /// Write the mefikit manifest descriptor.
+    pub write_manifest: bool,
+}
+
+impl Default for CgnsWriteOptions {
+    fn default() -> Self {
+        Self {
+            timeline: TimelinePolicy::AutoUnion,
+            missing_steps: MissingStepFill::Auto,
+            default_group: CgnsGroupTarget::Skip,
+            groups: BTreeMap::new(),
+            write_manifest: true,
+        }
+    }
+}
+
+impl CgnsWriteOptions {
+    fn target_for(&self, name: &str) -> &CgnsGroupTarget {
+        self.groups.get(name).unwrap_or(&self.default_group)
+    }
+}
+
+// ── CGNS dimensions and element map ──────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CgnsBaseDim {
-    pub cell_dim: usize,
-    pub phys_dim: usize,
+    cell_dim: usize,
+    phys_dim: usize,
 }
 
 impl TryFrom<&Group> for CgnsBaseDim {
@@ -31,50 +128,38 @@ impl TryFrom<&Group> for CgnsBaseDim {
             .read_dyn::<i32>()?
             .into_raw_vec_and_offset()
             .0;
-
         if data.len() < 2 {
             return Err(MefikitIOError::MalformedFile(
                 "CGNSBase_t data must have at least 2 elements".to_string(),
             ));
         }
-
-        let base_data = Self {
+        let dim = Self {
             cell_dim: data[0] as usize,
             phys_dim: data[1] as usize,
         };
-
-        base_data.validate()?;
-        Ok(base_data)
-    }
-}
-
-impl CgnsBaseDim {
-    pub fn validate(&self) -> Result<(), MefikitIOError> {
-        match (self.cell_dim, self.phys_dim) {
-            (3, 3) | (2, 3) | (2, 2) | (1, 1) => Ok(()),
+        match (dim.cell_dim, dim.phys_dim) {
+            (3, 3) | (2, 3) | (2, 2) | (1, 1) => Ok(dim),
             other => Err(MefikitIOError::Parse(format!(
-                "Unsupported dimension combo {other:?}"
+                "Unsupported CGNS dimension combo {other:?}"
             ))),
         }
     }
 }
 
-// CGNS element type codes (see the CGNS SIDS ElementType_t enumeration). Poly
-// types (NGON_n/NFACE_n) have variable stride and are handled separately; their
-// node count comes from `ElementType::num_nodes()` returning `None`.
-const CGNS_MAPPING: ElementsMapping = ElementsMapping::new(
-    "CGNS",
-    &[
-        (2, ElementType::VERTEX),
-        (3, ElementType::SEG2),
-        (5, ElementType::TRI3),
-        (7, ElementType::QUAD4),
-        (10, ElementType::TET4),
-        (17, ElementType::HEX8),
-        (22, ElementType::PGON),
-        (23, ElementType::PHED),
-    ],
-);
+const CGNS_MAPPING: super::elements_mapping::ElementsMapping =
+    super::elements_mapping::ElementsMapping::new(
+        "CGNS",
+        &[
+            (2, ElementType::VERTEX),
+            (3, ElementType::SEG2),
+            (5, ElementType::TRI3),
+            (7, ElementType::QUAD4),
+            (10, ElementType::TET4),
+            (17, ElementType::HEX8),
+            (22, ElementType::PGON),
+            (23, ElementType::PHED),
+        ],
+    );
 
 fn cgns_label(group: &Group) -> Result<String, MefikitIOError> {
     let attr = group.attr(" label").or_else(|_| group.attr("label"))?;
@@ -89,30 +174,12 @@ fn cgns_name(group: &Group) -> Result<String, MefikitIOError> {
     read_group_attr(group, "name")
 }
 
-/// Descriptor used to remember the original group name when a group had to be
-/// split into several `ZoneSubRegion_t` nodes, one per topological dimension.
-const MEFIKIT_GROUP_DESCRIPTOR: &str = "MefikitGroup";
-
-fn read_group_name(subregion: &Group) -> Result<String, MefikitIOError> {
-    if let Ok(descriptor) = subregion.group(MEFIKIT_GROUP_DESCRIPTOR)
-        && cgns_label(&descriptor).is_ok_and(|label| label == "Descriptor_t")
-        && let Ok(name) = read_string_data(&descriptor)
-        && !name.is_empty()
-    {
-        return Ok(name);
-    }
-    cgns_name(subregion)
-}
-
 fn find_first_child_with_label(group: &Group, label: &str) -> Result<Group, MefikitIOError> {
     for name in group.member_names()? {
         let Ok(child) = group.group(&name) else {
             continue;
         };
-        let Ok(lbl) = cgns_label(&child) else {
-            continue;
-        };
-        if lbl == label {
+        if cgns_label(&child).is_ok_and(|lbl| lbl == label) {
             return Ok(child);
         }
     }
@@ -128,80 +195,46 @@ fn children_with_label(group: &Group, label: &str) -> Result<Vec<Group>, Mefikit
         let Ok(child) = group.group(&name) else {
             continue;
         };
-        let Ok(lbl) = cgns_label(&child) else {
-            continue;
-        };
-        if lbl == label {
+        if cgns_label(&child).is_ok_and(|lbl| lbl == label) {
             out.push(child);
         }
     }
     Ok(out)
 }
 
-fn read_coordinates(
-    zone: &Group,
-    phys_dim: usize,
-) -> Result<ndarray::ArcArray2<f64>, MefikitIOError> {
+fn read_coordinates(zone: &Group, phys_dim: usize) -> Result<Array2<f64>, MefikitIOError> {
     let gc = find_first_child_with_label(zone, "GridCoordinates_t")?;
     let names = ["CoordinateX", "CoordinateY", "CoordinateZ"];
-
-    let columns: Vec<Vec<f64>> = (0..phys_dim)
-        .map(|i| {
-            // CoordinateX/Y/Z are groups, data lives in their " data" dataset
-            let coord_group = gc.group(names[i])?;
-            let ds = coord_group.dataset(" data")?;
-
-            // handle both R4 and R8 — check "type" attribute
-            let type_attr = coord_group
-                .attr("type")
-                .and_then(|a| {
-                    use hdf5_metno::types::FixedAscii;
-                    a.as_reader().read_scalar::<FixedAscii<8>>()
-                })
-                .map(|s| s.to_string())
-                .unwrap_or_else(|_| "R8".to_string());
-
-            let values: Vec<f64> = if type_attr.trim_matches('\0').starts_with("R4") {
-                ds.as_reader()
-                    .read_1d::<f32>()?
-                    .iter()
-                    .map(|&v| v as f64)
-                    .collect()
-            } else {
-                ds.as_reader().read_1d::<f64>()?.to_vec()
-            };
-
-            Ok(values)
-        })
-        .collect::<Result<_, MefikitIOError>>()?;
-
-    let n = columns[0].len();
-    let mut coords = ndarray::Array2::<f64>::zeros((n, phys_dim));
-    for (col_idx, col_data) in columns.iter().enumerate() {
-        coords
-            .column_mut(col_idx)
-            .iter_mut()
-            .zip(col_data)
-            .for_each(|(dst, &src)| *dst = src);
+    let mut columns: Vec<Vec<f64>> = Vec::with_capacity(phys_dim);
+    for name in names.iter().take(phys_dim) {
+        let coord_group = gc.group(name)?;
+        let ds = coord_group.dataset(" data")?;
+        let type_attr = coord_group
+            .attr("type")
+            .and_then(|a| a.as_reader().read_scalar::<FixedAscii<8>>())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|_| "R8".to_string());
+        let values: Vec<f64> = if type_attr.trim_matches('\0').starts_with("R4") {
+            ds.as_reader()
+                .read_1d::<f32>()?
+                .iter()
+                .map(|&v| v as f64)
+                .collect()
+        } else {
+            ds.as_reader().read_1d::<f64>()?.to_vec()
+        };
+        columns.push(values);
     }
-
-    Ok(coords.into_shared())
+    let n = columns.first().map_or(0, Vec::len);
+    let mut coords = Array2::<f64>::zeros((n, phys_dim));
+    for (col, values) in columns.iter().enumerate() {
+        for (row, &v) in values.iter().enumerate() {
+            coords[[row, col]] = v;
+        }
+    }
+    Ok(coords)
 }
 
-// // inline to speed up the check since we'll be doing it for every element
-// #[inline]
-// fn is_ngon(cgns_code: i32) -> bool {
-//     cgns_code == 22
-// }
-
-// // Return true if element describes a cell-face section (NFACE_n)
-// #[inline]
-// fn is_nfaces(cgns_code: i32) -> bool {
-//     cgns_code == 23
-// }
-
-// Elements_t stores [ElementType, ElementSizeBoundary] in its " data" dataset;
-// the first value is the CGNS element type code.
 fn read_element_type(element: &Group) -> Result<i32, MefikitIOError> {
     let data: Vec<i32> = element
         .dataset(" data")?
@@ -221,41 +254,16 @@ fn read_element_range(element: &Group) -> Result<[i64; 2], MefikitIOError> {
 }
 
 fn read_element_connectivity(element: &Group) -> Result<Vec<i64>, MefikitIOError> {
-    let conn_group = element.group("ElementConnectivity")?;
-    read_index_array(&conn_group)
-}
-
-fn read_phed_connectivity(element: &Group) -> Result<Vec<i64>, MefikitIOError> {
-    let conn_group = element.group("ElementConnectivity")?;
-    // PHED can contain negative values so substract here is irrelevant
-    read_index_array(&conn_group)
+    read_index_array(&element.group("ElementConnectivity")?)
 }
 
 fn read_element_offsets(element: &Group) -> Result<Option<Vec<i64>>, MefikitIOError> {
-    let Ok(offset_group) = element.group("ElementStartOffset") else {
+    let Ok(group) = element.group("ElementStartOffset") else {
         return Ok(None);
     };
-    let values = read_index_array(&offset_group)?;
-    Ok(Some(values))
+    Ok(Some(read_index_array(&group)?))
 }
 
-// CGNS defines two "polyhedral" element types with variable connectivity
-// length: NGON_n and NFACE_n, where n is the number of nodes per face. They
-// are encoded with cgns_code 22 and 23, respectively, and their connectivity
-// is stored as a length-prefixed list of node indices: [n_nodes, v0, v1, ...,
-// vn, n_nodes, v0, ...]. We need to handle these separately from the regular
-// fixed-stride elements.
-// ElementStartOffset = [0, 4, 9, 13, ...]
-//                       ↑  ↑  ↑   ↑
-//                       |  |  |   cell 3 starts at index 13
-//                       |  |  cell 2 starts at index 9
-//                       |  cell 1 starts at index 4
-//                       cell 0 starts at index 0
-
-// ElementConnectivity = [n0 n1 n2 n3 | n0 n1 n2 n3 n4 | n0 n1 n2 n3 | ...]
-//                        ←— cell 0 —→  ←——— cell 1 ———→  ←— cell 2 —→
-/// Maps a CGNS global element number (0-based) to the mefikit block and local
-/// index that were assigned while reading the file.
 #[derive(Default)]
 struct ElementMap {
     by_global: BTreeMap<usize, (ElementType, usize)>,
@@ -269,8 +277,6 @@ impl ElementMap {
         }
     }
 
-    /// Resolves a list of 0-based CGNS element numbers. Returns `None` if any
-    /// number is missing from the map.
     fn rows(&self, globals: impl IntoIterator<Item = usize>) -> Option<Vec<(ElementType, usize)>> {
         globals
             .into_iter()
@@ -278,11 +284,10 @@ impl ElementMap {
             .collect()
     }
 
-    /// All elements of `dim`, sorted by their CGNS element number.
     fn rows_of_dim(&self, dim: Dimension) -> Vec<(ElementType, usize)> {
         self.by_global
             .values()
-            .filter(|(element_type, _)| element_type.dimension() == dim)
+            .filter(|(et, _)| et.dimension() == dim)
             .copied()
             .collect()
     }
@@ -295,7 +300,7 @@ fn add_element_with_id(
     connectivity: &[usize],
     global_1based: i64,
 ) {
-    let local = mesh.block(element_type).map_or(0, |block| block.len());
+    let local = mesh.block(element_type).map_or(0, |b| b.len());
     mesh.add_element(element_type, connectivity, None);
     elements.insert_1based(global_1based, element_type, local);
 }
@@ -304,7 +309,6 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
     let el_group = children_with_label(zone, "Elements_t")?;
     let mut elements = ElementMap::default();
 
-    // --- first pass: collect PGON and PHED raw data ---
     let mut pgon_offsets: Option<Vec<i64>> = None;
     let mut pgon_conn: Option<Vec<i64>> = None;
     let mut phed_offsets: Option<Vec<i64>> = None;
@@ -313,15 +317,11 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
 
     for element in &el_group {
         let code = read_element_type(element)?;
-        // Unsupported sections are skipped with a warning rather than aborting.
-        let element_type = match CGNS_MAPPING.to_element(code as u32) {
-            Ok(et) => et,
-            Err(_) => {
-                eprintln!("warning: unsupported CGNS element type {code}, section skipped");
-                continue;
-            }
-        };
         let range = read_element_range(element)?;
+        let mapped = CGNS_MAPPING.to_element(code as u32).ok();
+        let Some(element_type) = mapped else {
+            continue;
+        };
         match element_type {
             ElementType::PGON => {
                 let conn = read_element_connectivity(element)?;
@@ -332,8 +332,6 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
                 for i in 0..n_cells {
                     let start = offsets[i] as usize;
                     let end = offsets[i + 1] as usize;
-                    // CGNS indices are 1-based; mefikit connectivity is 0-based
-                    // (indexes directly into `coords`), so subtract 1.
                     let nodes: Vec<usize> =
                         conn[start..end].iter().map(|&v| (v as usize) - 1).collect();
                     add_element_with_id(
@@ -348,7 +346,7 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
                 pgon_conn = Some(conn);
             }
             ElementType::PHED => {
-                phed_conn = Some(read_phed_connectivity(element)?);
+                phed_conn = Some(read_element_connectivity(element)?);
                 phed_offsets = Some(read_element_offsets(element)?.ok_or_else(|| {
                     MefikitIOError::MalformedFile("PHED missing ElementStartOffset".to_string())
                 })?);
@@ -365,8 +363,6 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
                 for i in 0..n_cells {
                     let start = i * nodes_per_cell;
                     let end = start + nodes_per_cell;
-                    // CGNS indices are 1-based; convert to mefikit's 0-based
-                    // connectivity by subtracting 1.
                     let cell: Vec<usize> =
                         conn[start..end].iter().map(|&v| (v as usize) - 1).collect();
                     add_element_with_id(mesh, &mut elements, other, &cell, range[0] + i as i64);
@@ -375,7 +371,6 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
         }
     }
 
-    // --- second pass: resolve PHED using PGON ---
     if let (Some(p_off), Some(p_conn), Some(f_off), Some(f_conn), Some(f_range)) =
         (phed_offsets, phed_conn, pgon_offsets, pgon_conn, phed_range)
     {
@@ -383,31 +378,23 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
         for i in 0..n_cells {
             let start = p_off[i] as usize;
             let end = p_off[i + 1] as usize;
-
             let mut cell_nodes: Vec<usize> = Vec::new();
-
             for &face_ref in &p_conn[start..end] {
                 let reversed = face_ref < 0;
                 let face_index = (face_ref.unsigned_abs() as usize) - 1;
-
                 let node_start = f_off[face_index] as usize;
                 let node_end = f_off[face_index + 1] as usize;
-
-                // Face
                 let face: Vec<usize> = f_conn[node_start..node_end]
                     .iter()
-                    .map(|&node_id| (node_id as usize) - 1) // 0-based
+                    .map(|&node_id| (node_id as usize) - 1)
                     .collect();
-
-                // Orientation
                 if reversed {
                     cell_nodes.extend(face.iter().rev());
                 } else {
                     cell_nodes.extend(face.iter());
                 }
-                cell_nodes.push(usize::MAX); // PHED separator
+                cell_nodes.push(usize::MAX);
             }
-
             add_element_with_id(
                 mesh,
                 &mut elements,
@@ -417,12 +404,9 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
             );
         }
     }
-
     Ok(elements)
 }
 
-/// CGNS `GridLocation` value for a field/region stored on elements of `dim`,
-/// relative to the zone's cell dimension.
 fn cgns_grid_location(dim: Dimension, cell_dim: Dimension) -> Option<&'static str> {
     if dim == cell_dim {
         Some("CellCenter")
@@ -435,8 +419,6 @@ fn cgns_grid_location(dim: Dimension, cell_dim: Dimension) -> Option<&'static st
     }
 }
 
-/// Maps a CGNS `GridLocation` to the topological dimension of the elements it
-/// indexes, or `None` for locations mefikit does not store as element fields.
 fn grid_location_dim(location: &str, cell_dim: Dimension) -> Option<Dimension> {
     match location {
         "CellCenter" => Some(cell_dim),
@@ -446,167 +428,17 @@ fn grid_location_dim(location: &str, cell_dim: Dimension) -> Option<Dimension> {
     }
 }
 
-fn is_element_grid_location(location: &str) -> bool {
-    grid_location_dim(location, Dimension::D3).is_some()
-}
-
-/// Reads element-based `FlowSolution_t` nodes into `mesh`.
-///
-/// `CellCenter` solutions without a `PointList` cover every cell of the zone
-/// (i.e. every element at `cell_dim`), not the boundary elements. Other element
-/// locations (`FaceCenter`, `EdgeCenter`) require a `PointList`.
-fn read_fields(
-    zone: &Group,
-    mesh: &mut UMesh,
-    elements: &ElementMap,
-    cell_dim: Dimension,
-) -> Result<(), MefikitIOError> {
-    for solution in children_with_label(zone, "FlowSolution_t")? {
-        let location = match solution.group("GridLocation") {
-            Ok(grid_location) => read_string_data(&grid_location).unwrap_or_default(),
-            // CGNS defaults GridLocation_t to Vertex when absent.
-            Err(_) => "Vertex".to_string(),
-        };
-        let Some(target_dim) = grid_location_dim(&location, cell_dim) else {
-            continue;
-        };
-
-        let point_list: Option<Vec<usize>> = match solution.group("PointList") {
-            Ok(point_list) => Some(
-                read_index_array(&point_list)?
-                    .into_iter()
-                    .filter(|&v| v >= 1)
-                    .map(|v| (v - 1) as usize)
-                    .collect(),
-            ),
-            Err(_) => None,
-        };
-
-        for data_array in children_with_label(&solution, "DataArray_t")? {
-            let name = cgns_name(&data_array)?;
-            let data: ArrayD<f64> = data_array.dataset(" data")?.as_reader().read_dyn::<f64>()?;
-            // CGNS cell-centered solutions are scalar: skip multi-component data.
-            if data.ndim() != 1 {
-                continue;
-            }
-
-            let rows: Option<Vec<(ElementType, usize)>> = match &point_list {
-                Some(list) => elements.rows(list.iter().copied()),
-                None if location == "CellCenter" => Some(elements.rows_of_dim(target_dim)),
-                // Alternate grid locations require an explicit PointList.
-                None => None,
-            };
-            let Some(rows) = rows else {
-                continue;
-            };
-            if rows.is_empty() {
-                continue;
-            }
-            let Ok(field) = field_from_type_local_rows(mesh, target_dim, &data.view(), &rows)
-            else {
-                continue;
-            };
-            mesh.update_field(&name, field);
-        }
+fn location_suffix(location: &str) -> &'static str {
+    match location {
+        "Vertex" => "V",
+        "CellCenter" => "C",
+        "FaceCenter" | "IFaceCenter" | "JFaceCenter" | "KFaceCenter" => "F",
+        "EdgeCenter" => "E",
+        _ => "X",
     }
-    Ok(())
 }
 
-/// Reads `ZoneSubRegion_t` nodes into element groups.
-///
-/// Subregions split by the writer across several dimensions are merged back
-/// using the original group name stored in a mefikit descriptor.
-fn read_groups(
-    zone: &Group,
-    mesh: &mut UMesh,
-    elements: &ElementMap,
-) -> Result<(), MefikitIOError> {
-    let mut groups: BTreeMap<String, ElementIds> = BTreeMap::new();
-
-    for subregion in children_with_label(zone, "ZoneSubRegion_t")? {
-        let name = read_group_name(&subregion)?;
-        if name.is_empty() {
-            continue;
-        }
-        let location = match subregion.group("GridLocation") {
-            Ok(grid_location) => read_string_data(&grid_location).unwrap_or_default(),
-            // CGNS defaults GridLocation_t to Vertex when absent.
-            Err(_) => "Vertex".to_string(),
-        };
-        if !is_element_grid_location(&location) {
-            continue;
-        }
-        let Ok(point_list) = subregion.group("PointList") else {
-            continue;
-        };
-        let globals = read_index_array(&point_list)?
-            .into_iter()
-            .filter(|&v| v >= 1)
-            .map(|v| (v - 1) as usize);
-        let Some(rows) = elements.rows(globals) else {
-            continue;
-        };
-        let ids = element_ids_from_type_local_rows(rows);
-        if ids.is_empty() {
-            continue;
-        }
-        match groups.entry(name) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(ids);
-            }
-            std::collections::btree_map::Entry::Occupied(mut slot) => {
-                for (element_type, indices) in ids.iter_blocks() {
-                    slot.get_mut().add_block(*element_type, indices.clone());
-                }
-            }
-        }
-    }
-
-    // Bulk assignment preserves the exact cell indices and avoids the quadratic
-    // family splitting performed by repeated `add_to_group` calls.
-    mesh.set_groups(groups);
-    Ok(())
-}
-
-// DISCLAIMER: the Family and BC connectivity are not handled in this version, but the code is
-// structured to allow for future implementation of these features. The current implementation
-// focuses on reading the mesh geometry and element connectivity from CGNS files, specifically
-// handling unstructured meshes with PGON and PHED elements.
-pub fn read(path: &Path) -> Result<UMesh, MefikitIOError> {
-    let f = File::open(path)?;
-    let base = find_first_child_with_label(&f.as_group()?, "CGNSBase_t")?;
-    let cgns_dim = CgnsBaseDim::try_from(&base)?;
-
-    let zone = find_first_child_with_label(&base, "Zone_t")?;
-
-    let z_type = read_string_data(&find_first_child_with_label(&zone, "ZoneType_t")?)?;
-    if z_type != "Unstructured" {
-        return Err(MefikitIOError::Parse(format!(
-            "unsupported zone type: {z_type}"
-        )));
-    }
-
-    let coords = read_coordinates(&zone, cgns_dim.phys_dim)?;
-    let mut mesh = UMesh::new(coords);
-
-    let elements = read_elements(&mut mesh, &zone)?;
-    let cell_dim = Dimension::try_from(cgns_dim.cell_dim as u8).map_err(MefikitIOError::Parse)?;
-
-    read_fields(&zone, &mut mesh, &elements, cell_dim)?;
-    read_groups(&zone, &mut mesh, &elements)?;
-
-    // Future implementation: read families and boundary conditions
-    Ok(mesh)
-}
-
-// ── write primitives ──────────────────────────────────────────────────────────
-//
-// ── CGNS node attribute helpers ──────────────────────────────────────────────
-// Fixed-length, null-padded ASCII string attributes are required by CGNS SIDS
-// for the "name", "label", and "type" attributes on every node (see CGNS SIDS
-// §2.3.1 and §2.4.1).  `FixedAscii<N>` from hdf5-metno produces the correct
-// on-disk format (H5T_STR_NULLPAD, which is byte-identical to NULLTERM for
-// fixed-length strings).
+// ── CGNS write helpers ───────────────────────────────────────────────────────
 
 fn write_str_attr<const N: usize>(
     group: &Group,
@@ -659,34 +491,44 @@ fn write_c1_data(group: &Group, value: &str) -> Result<(), MefikitIOError> {
     Ok(())
 }
 
+fn read_c1_data(group: &Group) -> Result<String, MefikitIOError> {
+    let data = group.dataset(" data")?;
+    let bytes: Vec<i8> = data.as_reader().read_1d::<i8>()?.to_vec();
+    Ok(bytes
+        .into_iter()
+        .take_while(|&b| b != 0)
+        .map(|b| b as u8 as char)
+        .collect::<String>()
+        .trim()
+        .to_string())
+}
+
 fn validate_cgns_name(name: &str) -> Result<(), MefikitIOError> {
-    // CGNS node names are null-terminated ASCII, at most 32 bytes (`FixedAscii<33>` below).
-    // Reject before creating the node: HDF5 would otherwise leave a nameless node behind.
-    if name.is_empty() || !name.is_ascii() || name.len() > 32 || name.contains('/') {
+    if name.is_empty()
+        || !name.is_ascii()
+        || name.len() > 32
+        || name.contains('/')
+        || name.starts_with('.')
+    {
         return Err(MefikitIOError::Encode(format!(
-            "name {name:?} is not a valid CGNS node name (ASCII, at most 32 bytes, no '/')"
+            "name {name:?} is not a valid CGNS node name (ASCII, at most 32 bytes, no '/', not starting with '.')"
         )));
     }
     Ok(())
 }
 
-fn write_group_descriptor(parent: &Group, group_name: &str) -> Result<(), MefikitIOError> {
-    let descriptor = parent.create_group(MEFIKIT_GROUP_DESCRIPTOR)?;
-    write_node_attrs(
-        &descriptor,
-        MEFIKIT_GROUP_DESCRIPTOR,
-        "Descriptor_t",
-        "C1",
-        1,
-    )?;
-    write_c1_data(&descriptor, group_name)?;
-    Ok(())
+fn write_named_group(
+    parent: &Group,
+    name: &str,
+    label: &str,
+    type_str: &str,
+) -> Result<Group, MefikitIOError> {
+    validate_cgns_name(name)?;
+    let group = parent.create_group(name)?;
+    write_node_attrs(&group, name, label, type_str, 1)?;
+    Ok(group)
 }
 
-// Writes a CGNS PointList (IndexArray_t) holding 1-based cell indices. For
-// unstructured zones (index_dim = 1) the library stores the list as an
-// `[n, index_dim]` dataset, i.e. one point per row, so the physical shape is
-// `[n, 1]`.
 fn write_point_list(parent: &Group, globals_0based: &[usize]) -> Result<(), MefikitIOError> {
     let node = parent.create_group("PointList")?;
     write_node_attrs(&node, "PointList", "IndexArray_t", "I8", 1)?;
@@ -699,7 +541,24 @@ fn write_point_list(parent: &Group, globals_0based: &[usize]) -> Result<(), Mefi
     Ok(())
 }
 
-// ── write sub-functions ───────────────────────────────────────────────────────
+fn write_grid_location(parent: &Group, location: &str) -> Result<(), MefikitIOError> {
+    let grid_location = parent.create_group("GridLocation")?;
+    write_node_attrs(&grid_location, "GridLocation", "GridLocation_t", "C1", 1)?;
+    write_c1_data(&grid_location, location)?;
+    Ok(())
+}
+
+fn write_data_array(parent: &Group, name: &str, flat: &ArrayD<f64>) -> Result<(), MefikitIOError> {
+    validate_cgns_name(name)?;
+    let data_array = parent.create_group(name)?;
+    write_node_attrs(&data_array, name, "DataArray_t", "R8", 1)?;
+    data_array
+        .new_dataset::<f64>()
+        .shape(flat.shape())
+        .create(" data")?
+        .write(flat)?;
+    Ok(())
+}
 
 fn write_version(file: &File) -> Result<(), MefikitIOError> {
     let node = file.create_group("CGNSLibraryVersion")?;
@@ -707,13 +566,14 @@ fn write_version(file: &File) -> Result<(), MefikitIOError> {
     node.new_dataset::<f32>()
         .shape([1])
         .create(" data")?
-        .write(&arr1(&[4.0_f32]))?; // CPEX0031 offsets require CGNS >= 4.0
+        .write(&arr1(&[4.0_f32]))?;
     Ok(())
 }
 
-fn write_base(file: &File, cell_d: i32, phys_d: i32) -> Result<Group, MefikitIOError> {
-    let base = file.create_group("Base")?;
-    write_node_attrs(&base, "Base", "CGNSBase_t", "I4", 1)?;
+fn write_base(file: &File, name: &str, cell_d: i32, phys_d: i32) -> Result<Group, MefikitIOError> {
+    validate_cgns_name(name)?;
+    let base = file.create_group(name)?;
+    write_node_attrs(&base, name, "CGNSBase_t", "I4", 1)?;
     base.new_dataset::<i32>()
         .shape([2])
         .create(" data")?
@@ -721,30 +581,31 @@ fn write_base(file: &File, cell_d: i32, phys_d: i32) -> Result<Group, MefikitIOE
     Ok(base)
 }
 
-fn write_zone(base: &Group, n_vertices: usize, n_cells: usize) -> Result<Group, MefikitIOError> {
-    let zone = base.create_group("Zone1")?;
-    write_node_attrs(&zone, "Zone1", "Zone_t", "I8", 1)?;
-    // shape [3, 1] — matches real CGNS files, required by vtkCGNSReader.
+fn write_zone(
+    base: &Group,
+    name: &str,
+    n_vertices: usize,
+    n_cells: usize,
+) -> Result<Group, MefikitIOError> {
+    validate_cgns_name(name)?;
+    let zone = base.create_group(name)?;
+    write_node_attrs(&zone, name, "Zone_t", "I8", 1)?;
     zone.new_dataset::<i32>()
         .shape([3, 1])
         .create(" data")?
         .write(&arr2(&[[n_vertices as i32], [n_cells as i32], [0_i32]]))?;
-
     let zt = zone.create_group("ZoneType")?;
     write_node_attrs(&zt, "ZoneType", "ZoneType_t", "C1", 1)?;
     write_c1_data(&zt, "Unstructured")?;
-
     Ok(zone)
 }
 
 fn write_coords(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> {
     let gc = zone.create_group("GridCoordinates")?;
     write_node_attrs(&gc, "GridCoordinates", "GridCoordinates_t", "MT", 1)?;
-
     let coords = mesh.coords();
     let n = coords.nrows();
     let names = ["CoordinateX", "CoordinateY", "CoordinateZ"];
-
     for col in 0..mesh.space_dimension() {
         let data: Vec<f64> = (0..n).map(|i| coords[[i, col]]).collect();
         let coord_node = gc.create_group(names[col])?;
@@ -770,7 +631,6 @@ fn write_conn_and_offset(
         .shape([conn.len()])
         .create(" data")?
         .write(&Array1::from(conn.to_vec()))?;
-
     let off_node = section.create_group("ElementStartOffset")?;
     write_node_attrs(&off_node, "ElementStartOffset", "DataArray_t", "I8", 1)?;
     off_node
@@ -781,17 +641,13 @@ fn write_conn_and_offset(
     Ok(())
 }
 
-// Sign of an NFACE reference: +1 if `face` has the same cyclic orientation as
-// the canonical PGON face `canon`, -1 if reversed. Faces with < 3 nodes carry
-// no orientation, so return +1.
 fn face_orientation(canon: &[usize], face: &[usize]) -> i64 {
     let n = canon.len();
     if n < 3 {
         return 1;
     }
-    let pos = match face.iter().position(|&x| x == canon[0]) {
-        Some(p) => p,
-        None => return 1,
+    let Some(pos) = face.iter().position(|&x| x == canon[0]) else {
+        return 1;
     };
     if face[(pos + 1) % n] == canon[1] {
         1
@@ -801,7 +657,6 @@ fn face_orientation(canon: &[usize], face: &[usize]) -> i64 {
 }
 
 fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> {
-    // Pre-pass: assign each block a contiguous, 1-based [start, end] element range.
     let mut ranges: Vec<(ElementType, i64, i64)> = Vec::new();
     let mut start = 1_i64;
     for (et, block) in mesh.blocks() {
@@ -809,10 +664,7 @@ fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> 
         ranges.push((*et, start, start + n - 1));
         start += n;
     }
-
-    // Build the NGON face-index map from the PGON block:
-    //   sorted-node-set -> (global cgns face index, canonical node order)
-    let mut face_map: HashMap<Vec<usize>, (i64, Vec<usize>)> = HashMap::new();
+    let mut face_map: BTreeMap<Vec<usize>, (i64, Vec<usize>)> = BTreeMap::new();
     if let Some(&(_, pgon_start, _)) = ranges.iter().find(|(et, _, _)| *et == ElementType::PGON) {
         let block = mesh.block(ElementType::PGON).unwrap();
         for (i, el) in block.iter(mesh.coords()).enumerate() {
@@ -822,14 +674,12 @@ fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> 
             face_map.insert(key, (pgon_start + i as i64, conn));
         }
     }
-
-    for (et, r_start, r_end) in ranges.iter().copied() {
+    for (et, r_start, r_end) in ranges {
         let block = mesh.block(et).unwrap();
         let cgns_code = CGNS_MAPPING.to_code(et).ok_or_else(|| {
             MefikitIOError::InvalidMesh(format!("unsupported ElementType for CGNS export: {et:?}"))
         })? as i32;
         let section_name = format!("{et:?}");
-
         let section = zone.create_group(&section_name)?;
         write_node_attrs(&section, &section_name, "Elements_t", "I4", 1)?;
         section
@@ -837,21 +687,19 @@ fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> 
             .shape([2])
             .create(" data")?
             .write(&arr1(&[cgns_code, 0_i32]))?;
-
         let er = section.create_group("ElementRange")?;
         write_node_attrs(&er, "ElementRange", "IndexRange_t", "I8", 1)?;
         er.new_dataset::<i64>()
             .shape([2])
             .create(" data")?
             .write(&arr1(&[r_start, r_end]))?;
-
         match et {
             ElementType::PGON => {
                 let mut conn: Vec<i64> = Vec::new();
                 let mut offsets: Vec<i64> = vec![0];
                 for el in block.iter(mesh.coords()) {
                     for &node in el.connectivity() {
-                        conn.push(node as i64 + 1); // CGNS is 1-based
+                        conn.push(node as i64 + 1);
                     }
                     offsets.push(conn.len() as i64);
                 }
@@ -863,7 +711,7 @@ fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> 
                 for el in block.iter(mesh.coords()) {
                     for face in el.connectivity().split(|&x| x == usize::MAX) {
                         if face.is_empty() {
-                            continue; // trailing separator
+                            continue;
                         }
                         let mut key = face.to_vec();
                         key.sort_unstable();
@@ -882,7 +730,7 @@ fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> 
                 let mut conn: Vec<i64> = Vec::new();
                 for el in block.iter(mesh.coords()) {
                     for &node in el.connectivity() {
-                        conn.push(node as i64 + 1); // CGNS is 1-based
+                        conn.push(node as i64 + 1);
                     }
                 }
                 let conn_node = section.create_group("ElementConnectivity")?;
@@ -898,166 +746,1545 @@ fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> 
     Ok(())
 }
 
-// Writes scalar cell-centered fields as `FlowSolution_t` nodes, one per
-// topological dimension. `GridLocation` follows the field dimension
-// (CellCenter/FaceCenter/EdgeCenter), and a `PointList` selects the
-// corresponding elements. Each field becomes an `R8` `DataArray_t` shaped [n].
-//
-// CGNS stores one quantity per `DataArray_t`; multi-component fields are not
-// split into per-component arrays and are skipped.
-fn write_fields(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> {
-    let mut fields: Vec<(String, Dimension)> = mesh
-        .fields()
-        .filter(|(_, field)| ndarray::Dimension::ndim(&field.dim()) == 0)
-        .filter_map(|(name, field)| field.dimension().map(|dim| (name, dim)))
-        .collect();
-    fields.sort();
-
-    if fields.is_empty() {
-        return Ok(());
+fn write_char_pointer_array(
+    parent: &Group,
+    name: &str,
+    rows: &[String],
+) -> Result<(), MefikitIOError> {
+    validate_cgns_name(name)?;
+    let node = parent.create_group(name)?;
+    write_node_attrs(&node, name, "DataArray_t", "C1", 1)?;
+    let mut data = Vec::with_capacity(rows.len() * 32);
+    for row in rows {
+        let bytes = row.as_bytes();
+        for i in 0..32 {
+            data.push(if i < bytes.len() {
+                bytes[i] as i8
+            } else {
+                b' ' as i8
+            });
+        }
     }
+    node.new_dataset::<i8>()
+        .shape([rows.len(), 32])
+        .create(" data")?
+        .write(&Array2::from_shape_vec((rows.len(), 32), data)?)?;
+    Ok(())
+}
 
-    let dimensions: BTreeSet<Dimension> = mesh.element_types().map(|et| et.dimension()).collect();
-    let mixed = dimensions.len() > 1;
-    let cell_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
-    let layout = BlockLayout::new(mesh);
+fn read_char_pointer_array(group: &Group) -> Result<Vec<String>, MefikitIOError> {
+    let ds = group.dataset(" data")?;
+    let shape = ds.shape();
+    let data: Vec<i8> = ds.as_reader().read_dyn::<i8>()?.into_raw_vec_and_offset().0;
+    let (nrows, row_len) = if shape.len() == 2 {
+        (shape[0], shape[1])
+    } else if shape.len() == 1 {
+        if shape[0] % 32 == 0 {
+            (shape[0] / 32, 32)
+        } else {
+            (1, shape[0])
+        }
+    } else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(nrows);
+    for r in 0..nrows {
+        let row = &data[r * row_len..(r + 1) * row_len];
+        let s: String = row
+            .iter()
+            .take_while(|&&b| b != 0)
+            .map(|&b| b as u8 as char)
+            .collect();
+        out.push(s.trim().to_string());
+    }
+    Ok(out)
+}
 
-    let field_dimensions: BTreeSet<Dimension> = fields.iter().map(|(_, dim)| *dim).collect();
-    for dim in field_dimensions {
-        let Some(location) = cgns_grid_location(dim, cell_dim) else {
-            // E.g. a vertex field: mefikit stores it on NODE elements, which
-            // CGNS indexes differently from grid vertices.
+fn read_data_array_f64(node: &Group) -> Result<ArrayD<f64>, MefikitIOError> {
+    let ds = node.dataset(" data")?;
+    let shape = ds.shape();
+    let data: Vec<f64> = ds
+        .as_reader()
+        .read_dyn::<f64>()?
+        .into_raw_vec_and_offset()
+        .0;
+    ArrayD::from_shape_vec(IxDyn(&shape), data)
+        .map_err(|e| MefikitIOError::MalformedFile(format!("invalid data array shape: {e}")))
+}
+
+fn write_descriptor(parent: &Group, name: &str, text: &str) -> Result<(), MefikitIOError> {
+    validate_cgns_name(name)?;
+    let node = parent.create_group(name)?;
+    write_node_attrs(&node, name, "Descriptor_t", "C1", 0)?;
+    write_c1_data(&node, text)?;
+    Ok(())
+}
+
+fn read_descriptor(parent: &Group, name: &str) -> Result<Option<String>, MefikitIOError> {
+    let Ok(node) = parent.group(name) else {
+        return Ok(None);
+    };
+    if cgns_label(&node).is_ok_and(|l| l == "Descriptor_t") {
+        Ok(Some(read_c1_data(&node)?))
+    } else {
+        Ok(None)
+    }
+}
+
+// ── manifest options conversion ──────────────────────────────────────────────
+
+fn options_from_manifest(manifest: &Manifest) -> CgnsWriteOptions {
+    let mut options = CgnsWriteOptions::default();
+    for mesh in manifest.meshes.values() {
+        for (group, record) in &mesh.groups {
+            let target = match record {
+                GroupRecord::CgnsBoundary {
+                    bc_type,
+                    location,
+                    family,
+                    ..
+                } => CgnsGroupTarget::BoundaryCondition {
+                    bc_type: bc_type.clone(),
+                    location: if location == "Vertex" {
+                        CgnsBcLocation::Vertex
+                    } else {
+                        CgnsBcLocation::FaceCenter
+                    },
+                    family: family.clone(),
+                },
+                GroupRecord::CgnsSubRegion { .. } => CgnsGroupTarget::SubRegion,
+                GroupRecord::CgnsFamily { .. } => CgnsGroupTarget::Family { bc_type: None },
+                _ => continue,
+            };
+            options.groups.insert(group.clone(), target);
+        }
+    }
+    options
+}
+
+// ── CGNS reader ──────────────────────────────────────────────────────────────
+
+fn read_manifest_from_file(file: &File) -> Result<Option<Manifest>, MefikitIOError> {
+    let root = file.as_group()?;
+    for name in root.member_names()? {
+        let Ok(child) = root.group(&name) else {
             continue;
         };
-        let node_name = format!("FlowSolution_{}", u8::from(dim));
-        let solution = zone.create_group(&node_name)?;
-        write_node_attrs(&solution, &node_name, "FlowSolution_t", "MT", 1)?;
-
-        let grid_location = solution.create_group("GridLocation")?;
-        write_node_attrs(&grid_location, "GridLocation", "GridLocation_t", "C1", 1)?;
-        write_c1_data(&grid_location, location)?;
-
-        if mixed || location != "CellCenter" {
-            write_point_list(&solution, &global_ids_of_dim(&layout, dim))?;
+        if !cgns_label(&child).is_ok_and(|l| l == "CGNSBase_t") {
+            continue;
         }
+        if let Some(text) = read_descriptor(&child, "MefikitManifest")? {
+            return parse_optional_manifest(Some(text));
+        }
+    }
+    Ok(None)
+}
 
-        for (name, field_dim) in &fields {
-            if *field_dim != dim {
+fn read_manifest_for_base(
+    base: &Group,
+    global: Option<&Manifest>,
+) -> Result<Option<MeshManifest>, MefikitIOError> {
+    if let Some(text) = read_descriptor(base, "MefikitManifest")? {
+        let manifest = Manifest::from_json(&text)?;
+        let base_name = cgns_name(base)?;
+        return Ok(manifest.meshes.get(&base_name).cloned());
+    }
+    let Some(manifest) = global else {
+        return Ok(None);
+    };
+    let base_name = cgns_name(base)?;
+    Ok(manifest.meshes.get(&base_name).cloned())
+}
+
+#[derive(Clone, Debug)]
+struct SolutionTime {
+    /// Map from solution node name to (step index, TimePoint).
+    by_name: BTreeMap<String, (usize, TimePoint)>,
+}
+
+fn read_time_metadata(base: &Group, zone: &Group) -> Result<Option<SolutionTime>, MefikitIOError> {
+    let Ok(bid) = children_with_label(base, "BaseIterativeData_t").map(|v| v.into_iter().next())
+    else {
+        return Ok(None);
+    };
+    let Some(bid) = bid else {
+        return Ok(None);
+    };
+    let n_steps = bid
+        .dataset(" data")?
+        .as_reader()
+        .read_1d::<i32>()?
+        .first()
+        .copied()
+        .unwrap_or(0)
+        .max(0) as usize;
+    if n_steps == 0 {
+        return Ok(None);
+    }
+    let times = if let Ok(tv) = bid.group("TimeValues") {
+        let data: Vec<f64> = tv
+            .dataset(" data")?
+            .as_reader()
+            .read_dyn::<f64>()?
+            .into_raw_vec_and_offset()
+            .0;
+        data
+    } else {
+        (0..n_steps).map(|i| i as f64).collect()
+    };
+    let steps: Vec<i64> = if let Ok(iv) = bid.group("IterationValues") {
+        let data: Vec<i32> = iv
+            .dataset(" data")?
+            .as_reader()
+            .read_dyn::<i32>()?
+            .into_raw_vec_and_offset()
+            .0;
+        data.into_iter().map(i64::from).collect()
+    } else {
+        (0..n_steps as i64).collect()
+    };
+    let timeline: Vec<TimePoint> = (0..n_steps)
+        .map(|i| {
+            let step = steps.get(i).copied().unwrap_or(i as i64).max(0) as u64;
+            let time = times.get(i).copied().unwrap_or(i as f64);
+            TimePoint::new(step, time)
+        })
+        .collect();
+
+    let mut by_name = BTreeMap::new();
+    if let Ok(zid) = zone.group("ZoneIterativeData") {
+        if let Ok(ptrs) = zid.group("FlowSolutionPointers") {
+            let names = read_char_pointer_array(&ptrs)?;
+            for (i, name) in names.into_iter().enumerate() {
+                if name.is_empty() || name == "Null" || i >= timeline.len() {
+                    continue;
+                }
+                by_name.insert(name, (i, timeline[i].clone()));
+            }
+        }
+        for name in zid.member_names()? {
+            if !name.starts_with("FlowSolutionPointers_") {
                 continue;
             }
-            validate_cgns_name(name)?;
-            let flat = flatten_field_for_dim(mesh, name, dim).ok_or_else(|| {
-                MefikitIOError::Encode(format!("field {name:?} cannot be flattened at {dim:?}"))
-            })?;
-            let data_array = solution.create_group(name)?;
-            write_node_attrs(&data_array, name, "DataArray_t", "R8", 1)?;
-            data_array
-                .new_dataset::<f64>()
-                .shape(flat.shape())
-                .create(" data")?
-                .write(&flat)?;
+            let Ok(ptrs) = zid.group(&name) else { continue };
+            let names = read_char_pointer_array(&ptrs)?;
+            for (i, sol_name) in names.into_iter().enumerate() {
+                if sol_name.is_empty() || sol_name == "Null" || i >= timeline.len() {
+                    continue;
+                }
+                by_name.insert(sol_name, (i, timeline[i].clone()));
+            }
+        }
+    }
+    let _ = steps;
+    Ok(Some(SolutionTime { by_name }))
+}
+
+#[derive(Clone, Debug)]
+struct CgnsFieldStep {
+    timeline_index: Option<usize>,
+    time: f64,
+    point: TimePoint,
+}
+
+#[derive(Clone, Debug)]
+struct CgnsFieldSteps {
+    is_series: bool,
+    steps: Vec<CgnsFieldStep>,
+}
+
+/// Builds the canonical per-field step list used by both inspect and partial reads.
+fn collect_cgns_field_steps(
+    zone: &Group,
+    time_meta: Option<&SolutionTime>,
+    manifest: Option<&MeshManifest>,
+) -> Result<BTreeMap<String, CgnsFieldSteps>, MefikitIOError> {
+    let mut occurrences: BTreeMap<String, Vec<Option<(usize, TimePoint)>>> = BTreeMap::new();
+    for solution in children_with_label(zone, "FlowSolution_t")? {
+        let sol_name = cgns_name(&solution)?;
+        let tp = time_meta.and_then(|tm| tm.by_name.get(&sol_name).cloned());
+        for data_array in children_with_label(&solution, "DataArray_t")? {
+            let name = cgns_name(&data_array)?;
+            occurrences.entry(name).or_default().push(tp.clone());
+        }
+    }
+
+    let mut result = BTreeMap::new();
+    for (name, occurrences) in occurrences {
+        let (is_series, steps) = if let Some(rec) = manifest.and_then(|m| m.fields.get(&name)) {
+            let steps = if rec.is_series {
+                rec.steps
+                    .iter()
+                    .map(|s| CgnsFieldStep {
+                        timeline_index: Some(s.timeline_index),
+                        time: s.time,
+                        point: TimePoint::new(s.step, s.time),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (rec.is_series, steps)
+        } else {
+            let mut temporal: Vec<(usize, TimePoint)> = Vec::new();
+            for (index, point) in occurrences.into_iter().flatten() {
+                if !temporal.iter().any(|(i, p)| *i == index && p.same(&point)) {
+                    temporal.push((index, point));
+                }
+            }
+            if temporal.is_empty() {
+                (false, Vec::new())
+            } else {
+                temporal.sort_by(|a, b| a.1.time.total_cmp(&b.1.time).then_with(|| a.0.cmp(&b.0)));
+                let steps = temporal
+                    .into_iter()
+                    .map(|(timeline_index, point)| CgnsFieldStep {
+                        timeline_index: Some(timeline_index),
+                        time: point.time,
+                        point,
+                    })
+                    .collect();
+                (true, steps)
+            }
+        };
+        result.insert(name, CgnsFieldSteps { is_series, steps });
+    }
+    Ok(result)
+}
+
+fn cgns_field_step_index(
+    field_steps: &CgnsFieldSteps,
+    time_point: Option<&(usize, TimePoint)>,
+) -> Option<usize> {
+    let (timeline_index, point) = time_point?;
+    field_steps
+        .steps
+        .iter()
+        .position(|step| step.timeline_index == Some(*timeline_index) && step.point.same(point))
+}
+
+struct SolutionReadContext<'a> {
+    elements: &'a ElementMap,
+    node_ids: &'a [usize],
+    cell_dim: Dimension,
+    selection: Option<&'a BTreeMap<String, FieldStepSelection>>,
+    time_meta: Option<&'a SolutionTime>,
+    manifest: Option<&'a MeshManifest>,
+    field_steps: &'a BTreeMap<String, CgnsFieldSteps>,
+}
+
+fn read_solution_fields(
+    zone: &Group,
+    mesh: &mut UMesh,
+    ctx: &SolutionReadContext<'_>,
+) -> Result<(), MefikitIOError> {
+    let SolutionReadContext {
+        elements,
+        node_ids,
+        cell_dim,
+        selection,
+        time_meta,
+        manifest,
+        field_steps,
+    } = *ctx;
+    for solution in children_with_label(zone, "FlowSolution_t")? {
+        let sol_name = cgns_name(&solution)?;
+        let location = match solution.group("GridLocation") {
+            Ok(g) => read_c1_data(&g).unwrap_or_else(|_| "Vertex".to_string()),
+            Err(_) => "Vertex".to_string(),
+        };
+        let point_list: Option<Vec<usize>> = match solution.group("PointList") {
+            Ok(g) => Some(
+                read_index_array(&g)?
+                    .into_iter()
+                    .filter(|&v| v >= 1)
+                    .map(|v| (v - 1) as usize)
+                    .collect(),
+            ),
+            Err(_) => None,
+        };
+        let time_point = time_meta.and_then(|tm| tm.by_name.get(&sol_name));
+        for data_array in children_with_label(&solution, "DataArray_t")? {
+            let name = cgns_name(&data_array)?;
+            if let Some(fields) = selection {
+                let Some(choice) = fields.get(&name) else {
+                    continue;
+                };
+                match choice {
+                    FieldStepSelection::Static(false) => continue,
+                    FieldStepSelection::Static(true) => {}
+                    FieldStepSelection::Indices(chosen) => {
+                        let step_idx = field_steps
+                            .get(&name)
+                            .and_then(|meta| cgns_field_step_index(meta, time_point))
+                            .unwrap_or(0);
+                        if !chosen.contains(&step_idx) {
+                            continue;
+                        }
+                    }
+                }
+            }
+            let data = read_data_array_f64(&data_array)?;
+            if data.ndim() == 0 {
+                continue;
+            }
+            if location == "Vertex" {
+                let n_nodes = geometry_n_nodes(mesh);
+                let trailing: Vec<usize> = data.shape()[1..].to_vec();
+                let mut shape = vec![n_nodes];
+                shape.extend_from_slice(&trailing);
+                let mut full = ArrayD::from_elem(IxDyn(&shape), f64::NAN);
+                let rows: Vec<usize> = point_list.clone().unwrap_or_else(|| node_ids.to_vec());
+                if data.shape()[0] != rows.len() {
+                    continue;
+                }
+                for (row, &node) in rows.iter().enumerate() {
+                    if node < n_nodes {
+                        full.index_axis_mut(ndarray::Axis(0), node)
+                            .assign(&data.index_axis(ndarray::Axis(0), row));
+                    }
+                }
+                let field_name =
+                    read_field_name(&name, time_meta, time_point, manifest, SeriesSupport::Node);
+                mesh.set_node_field_from_coords(&field_name, full.view())
+                    .map_err(MefikitIOError::InvalidMesh)?;
+            } else {
+                let Some(target_dim) = grid_location_dim(&location, cell_dim) else {
+                    continue;
+                };
+                let rows: Option<Vec<(ElementType, usize)>> = match &point_list {
+                    Some(list) => elements.rows(list.iter().copied()),
+                    None if location == "CellCenter" => Some(elements.rows_of_dim(target_dim)),
+                    None => None,
+                };
+                let Some(rows) = rows else { continue };
+                if rows.is_empty() {
+                    continue;
+                }
+                let field_name = read_field_name(
+                    &name,
+                    time_meta,
+                    time_point,
+                    manifest,
+                    SeriesSupport::Cells(target_dim),
+                );
+                if let Ok(field) = field_from_type_local_rows(mesh, target_dim, &data.view(), &rows)
+                {
+                    mesh.update_field(&field_name, field);
+                }
+            }
         }
     }
     Ok(())
 }
 
-fn global_ids_of_element_ids(layout: &BlockLayout, element_ids: &ElementIds) -> Vec<usize> {
+fn geometry_n_nodes(mesh: &UMesh) -> usize {
+    mesh.coords().nrows()
+}
+
+fn read_field_name(
+    base_name: &str,
+    time_meta: Option<&SolutionTime>,
+    time_point: Option<&(usize, TimePoint)>,
+    manifest: Option<&MeshManifest>,
+    support: SeriesSupport,
+) -> String {
+    if let Some(m) = manifest
+        && let Some(rec) = m.fields.get(base_name)
+    {
+        let support_ok = match (rec.support, support) {
+            (SupportRecord::Nodes, SeriesSupport::Node) => true,
+            (SupportRecord::Cells { dimension }, SeriesSupport::Cells(d)) => {
+                dimension == usize::from(u8::from(d))
+            }
+            _ => false,
+        };
+        if support_ok && rec.is_series {
+            if let Some(tp) = time_point
+                && let Some(step) = rec.steps.iter().find(|s| s.timeline_index == tp.0)
+            {
+                return crate::tools::timeseries::FieldKey::new(base_name, step.step, step.time)
+                    .name();
+            }
+        } else if support_ok && !rec.is_series {
+            return base_name.to_string();
+        }
+    }
+    let _ = time_meta;
+    if let Some((_, tp)) = time_point {
+        return crate::tools::timeseries::FieldKey::new(base_name, tp.step, tp.time).name();
+    }
+    base_name.to_string()
+}
+
+fn read_groups_standard(
+    base: &Group,
+    zone: &Group,
+    elements: &ElementMap,
+    mesh: &mut UMesh,
+    options: Option<&CgnsReadOptions>,
+) -> Result<(), MefikitIOError> {
+    let mut groups: BTreeMap<String, ElementIds> = BTreeMap::new();
+    let convert_bc = options.is_some_and(|o| o.bc_to_groups);
+    let convert_sub = options.is_some_and(|o| o.subregions_to_groups);
+    let convert_fam = options.is_some_and(|o| o.families_to_groups);
+
+    let mut add_rows = |name: String, rows: Vec<(ElementType, usize)>| {
+        let ids = element_ids_from_type_local_rows(rows);
+        if ids.is_empty() {
+            return;
+        }
+        match groups.entry(name) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(ids);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                for (et, indices) in ids.iter_blocks() {
+                    slot.get_mut().add_block(*et, indices.clone());
+                }
+            }
+        }
+    };
+
+    if convert_bc && let Ok(zone_bc) = zone.group("ZoneBC") {
+        for bc in children_with_label(&zone_bc, "BC_t")? {
+            let name = cgns_name(&bc)?;
+            let location = match bc.group("GridLocation") {
+                Ok(g) => read_c1_data(&g).unwrap_or_else(|_| "Vertex".to_string()),
+                Err(_) => "Vertex".to_string(),
+            };
+            let Ok(pl) = bc.group("PointList") else {
+                continue;
+            };
+            let values: Vec<usize> = read_index_array(&pl)?
+                .into_iter()
+                .filter(|&v| v >= 1)
+                .map(|v| (v - 1) as usize)
+                .collect();
+            if location == "Vertex" {
+                rows_from_vertex_set(mesh, elements, &values, &mut add_rows, name);
+            } else if let Some(rows) = elements.rows(values) {
+                add_rows(name, rows);
+            }
+        }
+    }
+
+    for subregion in children_with_label(zone, "ZoneSubRegion_t")? {
+        let name = cgns_name(&subregion)?;
+        let family_name = subregion
+            .group("FamilyName")
+            .ok()
+            .and_then(|g| read_c1_data(&g).ok());
+        let want = convert_sub || (convert_fam && family_name.is_some());
+        if !want {
+            continue;
+        }
+        let location = match subregion.group("GridLocation") {
+            Ok(g) => read_c1_data(&g).unwrap_or_else(|_| "Vertex".to_string()),
+            Err(_) => "Vertex".to_string(),
+        };
+        let Ok(pl) = subregion.group("PointList") else {
+            continue;
+        };
+        let values: Vec<usize> = read_index_array(&pl)?
+            .into_iter()
+            .filter(|&v| v >= 1)
+            .map(|v| (v - 1) as usize)
+            .collect();
+        let group_name = family_name.unwrap_or(name);
+        if location == "Vertex" {
+            rows_from_vertex_set(mesh, elements, &values, &mut add_rows, group_name);
+        } else if let Some(rows) = elements.rows(values) {
+            add_rows(group_name, rows);
+        }
+    }
+
+    if convert_fam {
+        for family in children_with_label(base, "Family_t")? {
+            let name = cgns_name(&family)?;
+            if groups.contains_key(&name) {
+                continue;
+            }
+            // A family without a subregion has no membership in standard CGNS.
+            let _ = family;
+        }
+    }
+
+    mesh.set_groups(groups);
+    Ok(())
+}
+
+fn rows_from_vertex_set(
+    mesh: &UMesh,
+    _elements: &ElementMap,
+    vertices: &[usize],
+    add_rows: &mut impl FnMut(String, Vec<(ElementType, usize)>),
+    name: String,
+) {
+    let set: BTreeSet<usize> = vertices.iter().copied().collect();
+    let top_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
+    let mut rows = Vec::new();
+    for (et, block) in mesh.blocks() {
+        if et.dimension() >= top_dim {
+            continue;
+        }
+        for i in 0..block.len() {
+            let conn = mesh.block(*et).unwrap().element_connectivity(i);
+            if conn.iter().all(|&n| set.contains(&n)) {
+                rows.push((*et, i));
+            }
+        }
+    }
+    add_rows(name, rows);
+}
+
+fn read_groups_from_manifest(
+    zone: &Group,
+    elements: &ElementMap,
+    mesh: &mut UMesh,
+    manifest: &MeshManifest,
+) -> Result<(), MefikitIOError> {
+    let mut groups: BTreeMap<String, ElementIds> = BTreeMap::new();
+    for (group_name, record) in &manifest.groups {
+        let mut rows: Vec<(ElementType, usize)> = Vec::new();
+        match record {
+            GroupRecord::CgnsBoundary {
+                location,
+                node_names,
+                ..
+            } => {
+                let zone_bc = zone.group("ZoneBC").ok();
+                for node_name in node_names {
+                    let node = match &zone_bc {
+                        Some(zb) => zb.group(node_name),
+                        None => zone.group(node_name),
+                    };
+                    let Ok(node) = node else { continue };
+                    let Ok(pl) = node.group("PointList") else {
+                        continue;
+                    };
+                    let values: Vec<usize> = read_index_array(&pl)?
+                        .into_iter()
+                        .filter(|&v| v >= 1)
+                        .map(|v| (v - 1) as usize)
+                        .collect();
+                    if location == "Vertex" {
+                        let mut add = |_n: String, r: Vec<(ElementType, usize)>| {
+                            rows.extend(r);
+                        };
+                        rows_from_vertex_set(mesh, elements, &values, &mut add, String::new());
+                    } else if let Some(mut r) = elements.rows(values) {
+                        rows.append(&mut r);
+                    }
+                }
+            }
+            GroupRecord::CgnsSubRegion { nodes } => {
+                for node_rec in nodes {
+                    let Ok(node) = zone.group(&node_rec.node_name) else {
+                        continue;
+                    };
+                    let location = node
+                        .group("GridLocation")
+                        .ok()
+                        .and_then(|g| read_c1_data(&g).ok())
+                        .unwrap_or_else(|| "Vertex".to_string());
+                    let Ok(pl) = node.group("PointList") else {
+                        continue;
+                    };
+                    let values: Vec<usize> = read_index_array(&pl)?
+                        .into_iter()
+                        .filter(|&v| v >= 1)
+                        .map(|v| (v - 1) as usize)
+                        .collect();
+                    if location == "Vertex" {
+                        let mut add = |_n: String, r: Vec<(ElementType, usize)>| {
+                            rows.extend(r);
+                        };
+                        rows_from_vertex_set(mesh, elements, &values, &mut add, String::new());
+                    } else if let Some(mut r) = elements.rows(values) {
+                        rows.append(&mut r);
+                    }
+                }
+            }
+            GroupRecord::CgnsFamily { nodes, .. } => {
+                for node_rec in nodes {
+                    let Ok(node) = zone.group(&node_rec.node_name) else {
+                        continue;
+                    };
+                    let location = node
+                        .group("GridLocation")
+                        .ok()
+                        .and_then(|g| read_c1_data(&g).ok())
+                        .unwrap_or_else(|| "Vertex".to_string());
+                    if let Ok(pl) = node.group("PointList") {
+                        let values: Vec<usize> = read_index_array(&pl)?
+                            .into_iter()
+                            .filter(|&v| v >= 1)
+                            .map(|v| (v - 1) as usize)
+                            .collect();
+                        if location == "Vertex" {
+                            let mut add = |_n: String, r: Vec<(ElementType, usize)>| {
+                                rows.extend(r);
+                            };
+                            rows_from_vertex_set(mesh, elements, &values, &mut add, String::new());
+                        } else if let Some(mut r) = elements.rows(values) {
+                            rows.append(&mut r);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let ids = element_ids_from_type_local_rows(rows);
+        if !ids.is_empty() {
+            groups.insert(group_name.clone(), ids);
+        }
+    }
+    mesh.set_groups(groups);
+    Ok(())
+}
+
+fn read_zone_mesh(
+    base: &Group,
+    zone: &Group,
+    base_dim: CgnsBaseDim,
+    selection: Option<&MeshSelection>,
+    options: Option<&CgnsReadOptions>,
+    manifest: Option<&MeshManifest>,
+    time_meta: Option<&SolutionTime>,
+) -> Result<UMesh, MefikitIOError> {
+    let z_type = read_string_data(&find_first_child_with_label(zone, "ZoneType_t")?)?;
+    if z_type != "Unstructured" {
+        return Err(MefikitIOError::Parse(format!(
+            "unsupported zone type: {z_type}"
+        )));
+    }
+    let coords = read_coordinates(zone, base_dim.phys_dim)?;
+    let mut mesh = UMesh::new(coords.into_shared());
+    let elements = read_elements(&mut mesh, zone)?;
+    let cell_dim = Dimension::try_from(base_dim.cell_dim as u8).map_err(MefikitIOError::Parse)?;
+
+    let field_meta = collect_cgns_field_steps(zone, time_meta, manifest)?;
+    let field_selection: Option<BTreeMap<String, FieldStepSelection>> = match selection {
+        Some(MeshSelection::Fields(fields)) => {
+            let mut map = BTreeMap::new();
+            for (name, step_sel) in fields {
+                let Some(meta) = field_meta.get(name) else {
+                    return Err(MefikitIOError::MalformedFile(format!(
+                        "CGNS file has no field named {name:?}"
+                    )));
+                };
+                map.insert(
+                    name.clone(),
+                    resolve_field_step_selection(
+                        name,
+                        meta.is_series,
+                        meta.steps.len(),
+                        Some(step_sel),
+                    )?,
+                );
+            }
+            Some(map)
+        }
+        _ => None,
+    };
+
+    let node_ids: Vec<usize> = (0..mesh.coords().nrows()).collect();
+    let read_ctx = SolutionReadContext {
+        elements: &elements,
+        node_ids: &node_ids,
+        cell_dim,
+        selection: field_selection.as_ref(),
+        time_meta,
+        manifest,
+        field_steps: &field_meta,
+    };
+    read_solution_fields(zone, &mut mesh, &read_ctx)?;
+
+    if let Some(m) = manifest {
+        read_groups_from_manifest(zone, &elements, &mut mesh, m)?;
+    } else {
+        read_groups_standard(base, zone, &elements, &mut mesh, options)?;
+    }
+    Ok(mesh)
+}
+
+fn read_file_internal(
+    path: &Path,
+    selection: Option<&FileSelection>,
+    options: Option<&CgnsReadOptions>,
+) -> Result<(MeshFile, Option<Manifest>), MefikitIOError> {
+    let file = File::open(path)?;
+    let global_manifest = read_manifest_from_file(&file)?;
+    let root = file.as_group()?;
+    let mut meshes = BTreeMap::new();
+
+    for base_name in root.member_names()? {
+        let Ok(base) = root.group(&base_name) else {
+            continue;
+        };
+        if !cgns_label(&base).is_ok_and(|l| l == "CGNSBase_t") {
+            continue;
+        }
+        let base_dim = CgnsBaseDim::try_from(&base)?;
+        let manifest_for_base = read_manifest_for_base(&base, global_manifest.as_ref())?;
+        let manifest_meshes = manifest_for_base.as_ref();
+
+        for zone_name in base.member_names()? {
+            let Ok(zone) = base.group(&zone_name) else {
+                continue;
+            };
+            if !cgns_label(&zone).is_ok_and(|l| l == "Zone_t") {
+                continue;
+            }
+            let zone_cgns_name = cgns_name(&zone).unwrap_or(zone_name.clone());
+            let mesh_name = manifest_for_base
+                .as_ref()
+                .and_then(|_| manifest_meshes.map(|_| zone_cgns_name.clone()))
+                .unwrap_or(zone_cgns_name.clone());
+            if let Some(sel) = selection
+                && !sel.meshes.contains_key(&mesh_name)
+            {
+                continue;
+            }
+            let mesh_sel = selection.and_then(|s| s.meshes.get(&mesh_name));
+            let time_meta = read_time_metadata(&base, &zone)?;
+            let mesh = read_zone_mesh(
+                &base,
+                &zone,
+                base_dim,
+                mesh_sel,
+                options,
+                manifest_for_base.as_ref(),
+                time_meta.as_ref(),
+            )?;
+            meshes.insert(mesh_name, mesh);
+        }
+    }
+    if let Some(sel) = selection
+        && let Some((missing, _)) = sel.meshes.iter().find(|(n, _)| !meshes.contains_key(*n))
+    {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "CGNS file has no mesh named {missing:?}"
+        )));
+    }
+    Ok((MeshFile { meshes }, global_manifest))
+}
+
+/// Reads a whole CGNS file.
+pub fn read_file(
+    path: &Path,
+    selection: Option<&FileSelection>,
+    options: Option<&CgnsReadOptions>,
+) -> Result<MeshFile, MefikitIOError> {
+    read_file_internal(path, selection, options).map(|(file, _)| file)
+}
+
+/// Reads one named mesh.
+pub fn read_mesh_file(
+    path: &Path,
+    mesh_name: &str,
+    selection: Option<&MeshSelection>,
+    options: Option<&CgnsReadOptions>,
+) -> Result<UMesh, MefikitIOError> {
+    let structure = inspect_internal(path, options)?;
+    if !structure.meshes.contains_key(mesh_name) {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "CGNS file has no mesh named {mesh_name:?}"
+        )));
+    }
+    if let Some(MeshSelection::Fields(fields)) = selection {
+        for name in fields.keys() {
+            let info = structure.fields.get(name).ok_or_else(|| {
+                MefikitIOError::MalformedFile(format!("CGNS file has no field named {name:?}"))
+            })?;
+            if info.mesh_name != mesh_name {
+                return Err(MefikitIOError::MalformedFile(format!(
+                    "field {name:?} belongs to mesh {:?}, not {mesh_name:?}",
+                    info.mesh_name
+                )));
+            }
+        }
+    }
+    let sel = FileSelection {
+        meshes: BTreeMap::from([(
+            mesh_name.to_string(),
+            selection.cloned().unwrap_or(MeshSelection::All),
+        )]),
+    };
+    let file = read_file(path, Some(&sel), options)?;
+    file.meshes
+        .into_iter()
+        .next()
+        .map(|(_, mesh)| mesh)
+        .ok_or_else(|| MefikitIOError::MalformedFile(format!("no mesh named {mesh_name:?}")))
+}
+
+// ── inspect ──────────────────────────────────────────────────────────────────
+
+fn inspect_internal(
+    path: &Path,
+    options: Option<&CgnsReadOptions>,
+) -> Result<FileStructure, MefikitIOError> {
+    let file = File::open(path)?;
+    let global_manifest = read_manifest_from_file(&file)?;
+    let root = file.as_group()?;
+    let mut structure = FileStructure::default();
+
+    for base_name in root.member_names()? {
+        let Ok(base) = root.group(&base_name) else {
+            continue;
+        };
+        if !cgns_label(&base).is_ok_and(|l| l == "CGNSBase_t") {
+            continue;
+        }
+        let base_dim = CgnsBaseDim::try_from(&base)?;
+        let manifest_for_base = read_manifest_for_base(&base, global_manifest.as_ref())?;
+        let cell_dim =
+            Dimension::try_from(base_dim.cell_dim as u8).map_err(MefikitIOError::Parse)?;
+
+        for zone_name in base.member_names()? {
+            let Ok(zone) = base.group(&zone_name) else {
+                continue;
+            };
+            if !cgns_label(&zone).is_ok_and(|l| l == "Zone_t") {
+                continue;
+            }
+            let mesh_name = cgns_name(&zone).unwrap_or(zone_name.clone());
+            let gc = find_first_child_with_label(&zone, "GridCoordinates_t")?;
+            let first_coord = gc.group("CoordinateX")?;
+            let num_nodes = first_coord.dataset(" data")?.shape().iter().product();
+
+            let mut element_types = BTreeMap::new();
+            let mut unsupported = Vec::new();
+            let mut num_cells = 0usize;
+            for section in children_with_label(&zone, "Elements_t")? {
+                let code = read_element_type(&section)?;
+                let range = read_element_range(&section)?;
+                let count = (range[1] - range[0] + 1).max(0) as usize;
+                num_cells += count;
+                match CGNS_MAPPING.to_element(code as u32) {
+                    Ok(et) => {
+                        *element_types.entry(et.name().to_string()).or_insert(0) += count;
+                    }
+                    Err(_) => unsupported.push(format!("CGNS_{code}")),
+                }
+            }
+
+            let mut groups: Vec<String> = Vec::new();
+            if let Some(m) = &manifest_for_base {
+                groups = m.groups.keys().cloned().collect();
+            } else {
+                if options.is_some_and(|o| o.bc_to_groups)
+                    && let Ok(zone_bc) = zone.group("ZoneBC")
+                {
+                    for bc in children_with_label(&zone_bc, "BC_t")? {
+                        if let Ok(n) = cgns_name(&bc) {
+                            groups.push(n);
+                        }
+                    }
+                }
+                if options.is_some_and(|o| o.subregions_to_groups || o.families_to_groups) {
+                    for sr in children_with_label(&zone, "ZoneSubRegion_t")? {
+                        if let Ok(n) = cgns_name(&sr) {
+                            groups.push(n);
+                        }
+                    }
+                }
+                groups.sort();
+                groups.dedup();
+            }
+
+            structure.meshes.insert(
+                mesh_name.clone(),
+                MeshInfo {
+                    name: mesh_name.clone(),
+                    space_dimension: base_dim.phys_dim,
+                    num_nodes,
+                    num_cells,
+                    element_types,
+                    unsupported_element_types: unsupported,
+                    groups,
+                },
+            );
+
+            let time_meta = read_time_metadata(&base, &zone)?;
+            let field_meta =
+                collect_cgns_field_steps(&zone, time_meta.as_ref(), manifest_for_base.as_ref())?;
+            for solution in children_with_label(&zone, "FlowSolution_t")? {
+                let sol_name = cgns_name(&solution)?;
+                let location = match solution.group("GridLocation") {
+                    Ok(g) => read_c1_data(&g).unwrap_or_else(|_| "Vertex".to_string()),
+                    Err(_) => "Vertex".to_string(),
+                };
+                let support = if location == "Vertex" {
+                    FieldSupport::Nodes
+                } else if let Some(dim) = grid_location_dim(&location, cell_dim) {
+                    FieldSupport::Cells(dim)
+                } else {
+                    continue;
+                };
+                let tp = time_meta
+                    .as_ref()
+                    .and_then(|tm| tm.by_name.get(&sol_name))
+                    .map(|(_, p)| p.clone());
+                for data_array in children_with_label(&solution, "DataArray_t")? {
+                    let name = cgns_name(&data_array)?;
+                    let shape = data_array.dataset(" data")?.shape();
+                    let components: usize = shape.iter().skip(1).product::<usize>().max(1);
+                    let time_point = tp.clone();
+                    let tp_ref = time_point.as_ref().map(|p| (0usize, p.clone()));
+                    let field_name = read_field_name(
+                        &name,
+                        time_meta.as_ref(),
+                        tp_ref.as_ref(),
+                        manifest_for_base.as_ref(),
+                        match support {
+                            FieldSupport::Nodes => SeriesSupport::Node,
+                            FieldSupport::Cells(d) => SeriesSupport::Cells(d),
+                        },
+                    );
+                    let base_name = crate::tools::timeseries::FieldKey::parse(&field_name)
+                        .map(|k| k.base)
+                        .unwrap_or_else(|| field_name.clone());
+                    let meta = field_meta.get(&name);
+                    let is_series = meta.is_some_and(|m| m.is_series);
+                    let steps: Vec<StepInfo> = meta
+                        .map(|m| {
+                            m.steps
+                                .iter()
+                                .enumerate()
+                                .map(|(index, step)| StepInfo {
+                                    index,
+                                    time: step.time,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    structure
+                        .fields
+                        .entry(base_name.clone())
+                        .or_insert_with(|| FieldInfo {
+                            name: base_name.clone(),
+                            mesh_name: mesh_name.clone(),
+                            support,
+                            components,
+                            is_series,
+                            steps,
+                        });
+                }
+            }
+        }
+    }
+    Ok(structure)
+}
+
+/// Inspects a CGNS file without loading coordinates or field arrays.
+pub fn inspect(
+    path: &Path,
+    options: Option<&CgnsReadOptions>,
+) -> Result<FileStructure, MefikitIOError> {
+    inspect_internal(path, options)
+}
+
+// ── CGNS writer ──────────────────────────────────────────────────────────────
+
+fn write_field_data(
+    mesh: &UMeshView,
+    spec: &FieldSpec,
+    point: Option<&TimePoint>,
+) -> Option<ArrayD<f64>> {
+    match spec.support {
+        SeriesSupport::Cells(dim) => {
+            let name = match point {
+                Some(tp) => super::timeline::field_name(spec, tp),
+                None => spec.name.clone(),
+            };
+            flatten_field_for_dim(mesh, &name, dim)
+        }
+        SeriesSupport::Node => {
+            let name = match point {
+                Some(tp) => super::timeline::field_name(spec, tp),
+                None => spec.name.clone(),
+            };
+            let view = mesh.node_field(&name)?;
+            if view.values.ndim() == 0 || view.values.shape()[0] != view.ids.len() {
+                return None;
+            }
+            Some(view.values.to_owned())
+        }
+    }
+}
+
+fn write_fields_and_time(
+    base: &Group,
+    zone: &Group,
+    mesh: &UMeshView,
+    options: &CgnsWriteOptions,
+    manifest: &mut MeshManifest,
+    report: &mut WriteReport,
+) -> Result<bool, MefikitIOError> {
+    let cell_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
+    let layout = BlockLayout::new(mesh);
+    let specs = collect_field_specs(mesh)?;
+    let resolved = resolve_timeline(&specs, &options.timeline)?;
+    report.warnings.extend(resolved.warnings.clone());
+    manifest.timeline = resolved.timeline.clone();
+
+    let mut static_by_location: BTreeMap<&'static str, Vec<&FieldSpec>> = BTreeMap::new();
+    let mut series_by_location: BTreeMap<&'static str, Vec<&FieldSpec>> = BTreeMap::new();
+    for spec in &specs {
+        let location = match spec.support {
+            SeriesSupport::Node => "Vertex",
+            SeriesSupport::Cells(dim) => {
+                let Some(loc) = cgns_grid_location(dim, cell_dim) else {
+                    report.warnings.push(format!(
+                        "CGNS cannot represent field {:?} on dimension {dim:?}; skipped",
+                        spec.name
+                    ));
+                    continue;
+                };
+                loc
+            }
+        };
+        if spec.is_series {
+            series_by_location.entry(location).or_default().push(spec);
+        } else {
+            static_by_location.entry(location).or_default().push(spec);
+        }
+    }
+
+    let mut write_solution = |sol_name: &str,
+                              location: &str,
+                              specs: &[&FieldSpec],
+                              point: Option<&TimePoint>|
+     -> Result<(), MefikitIOError> {
+        let solution = write_named_group(zone, sol_name, "FlowSolution_t", "MT")?;
+        write_grid_location(&solution, location)?;
+        match location {
+            "Vertex" => {
+                let ids: Vec<usize> = mesh.node_support_ids();
+                write_point_list(&solution, &ids)?;
+            }
+            _ => {
+                let dim = if location == "CellCenter" {
+                    cell_dim
+                } else if location == "FaceCenter" {
+                    Dimension::D2
+                } else {
+                    Dimension::D1
+                };
+                write_point_list(&solution, &global_ids_of_dim(&layout, dim))?;
+            }
+        }
+        for spec in specs {
+            if let Some(tp) = point
+                && !has_step(spec, tp)
+            {
+                continue;
+            }
+            let Some(flat) = write_field_data(mesh, spec, point) else {
+                continue;
+            };
+            validate_cgns_name(&spec.name)?;
+            write_data_array(&solution, &spec.name, &flat)?;
+            let support_record = match spec.support {
+                SeriesSupport::Cells(dim) => SupportRecord::Cells {
+                    dimension: usize::from(u8::from(dim)),
+                },
+                SeriesSupport::Node => SupportRecord::Nodes,
+            };
+            let steps = if spec.is_series {
+                spec.steps
+                    .iter()
+                    .filter_map(|p| {
+                        resolved.index_of(p).map(|idx| StepRecord {
+                            step: p.step,
+                            time: p.time,
+                            timeline_index: idx,
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            manifest.fields.insert(
+                spec.name.clone(),
+                FieldRecord {
+                    support: support_record,
+                    is_series: spec.is_series,
+                    steps,
+                },
+            );
+        }
+        Ok(())
+    };
+
+    for (location, specs) in &static_by_location {
+        let sol_name = format!("Solution_Static_{}", location_suffix(location));
+        write_solution(&sol_name, location, specs, None)?;
+    }
+
+    if !resolved.timeline.is_empty() {
+        let mut primary_rows: Vec<String> = Vec::new();
+        let mut location_rows: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+        let mut location_order: Vec<&'static str> = Vec::new();
+        for specs in series_by_location.values() {
+            for spec in specs {
+                let loc = match spec.support {
+                    SeriesSupport::Node => "Vertex",
+                    SeriesSupport::Cells(dim) => cgns_grid_location(dim, cell_dim).unwrap(),
+                };
+                if !location_order.contains(&loc) {
+                    location_order.push(loc);
+                }
+            }
+        }
+        let priority = |loc: &str| match loc {
+            "CellCenter" => 0,
+            "FaceCenter" => 1,
+            "EdgeCenter" => 2,
+            "Vertex" => 3,
+            _ => 4,
+        };
+        location_order.sort_by_key(|l| priority(l));
+
+        for (step_idx, point) in resolved.timeline.iter().enumerate() {
+            let mut step_names = Vec::new();
+            for loc in &location_order {
+                let specs = series_by_location.get(loc).cloned().unwrap_or_default();
+                let present: Vec<&FieldSpec> = specs
+                    .iter()
+                    .copied()
+                    .filter(|s| has_step(s, point))
+                    .collect();
+                if present.is_empty() {
+                    continue;
+                }
+                let sol_name = format!("Solution_{step_idx}_{}", location_suffix(loc));
+                write_solution(&sol_name, loc, &present, Some(point))?;
+                step_names.push((*loc, sol_name));
+            }
+            let primary = step_names
+                .iter()
+                .min_by_key(|(loc, _)| priority(loc))
+                .map(|(_, n)| n.clone())
+                .unwrap_or_default();
+            primary_rows.push(primary);
+            for (loc, name) in &step_names {
+                location_rows.entry(loc).or_default().push(name.clone());
+            }
+        }
+
+        let n_steps = resolved.timeline.len();
+        let bid = base.create_group("BaseIterativeData")?;
+        write_node_attrs(&bid, "BaseIterativeData", "BaseIterativeData_t", "I4", 1)?;
+        bid.new_dataset::<i32>()
+            .shape([1])
+            .create(" data")?
+            .write(&arr1(&[n_steps as i32]))?;
+        let time_values = bid.create_group("TimeValues")?;
+        write_node_attrs(&time_values, "TimeValues", "DataArray_t", "R8", 1)?;
+        let times: Vec<f64> = resolved.timeline.iter().map(|p| p.time).collect();
+        time_values
+            .new_dataset::<f64>()
+            .shape([times.len()])
+            .create(" data")?
+            .write(&Array1::from(times))?;
+        let iteration_values = bid.create_group("IterationValues")?;
+        write_node_attrs(&iteration_values, "IterationValues", "DataArray_t", "I4", 1)?;
+        let iterations: Vec<i32> = resolved
+            .timeline
+            .iter()
+            .map(|p| i32::try_from(p.step).unwrap_or(i32::MAX))
+            .collect();
+        iteration_values
+            .new_dataset::<i32>()
+            .shape([iterations.len()])
+            .create(" data")?
+            .write(&Array1::from(iterations))?;
+
+        let zid = write_named_group(zone, "ZoneIterativeData", "ZoneIterativeData_t", "MT")?;
+        write_char_pointer_array(&zid, "FlowSolutionPointers", &primary_rows)?;
+        for (loc, rows) in location_rows {
+            let name = format!("FlowSolutionPointers_{}", location_suffix(loc));
+            if name == "FlowSolutionPointers_V" && location_order.first().is_some_and(|l| *l == loc)
+            {
+                // still write unambiguous per-location pointer for reader inversion
+            }
+            write_char_pointer_array(&zid, &name, &rows)?;
+        }
+    }
+    Ok(!resolved.timeline.is_empty())
+}
+
+fn write_groups(
+    base: &Group,
+    zone: &Group,
+    mesh: &UMeshView,
+    options: &CgnsWriteOptions,
+    manifest: &mut MeshManifest,
+    report: &mut WriteReport,
+) -> Result<(), MefikitIOError> {
+    let mut group_names = mesh.group_names();
+    group_names.sort();
+    let layout = BlockLayout::new(mesh);
+    let cell_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
+    let mut zone_bc: Option<Group> = None;
+    let mut family_names: BTreeSet<String> = BTreeSet::new();
+
+    for name in group_names {
+        let target = options.target_for(&name);
+        match target {
+            CgnsGroupTarget::Skip => {
+                report.warnings.push(format!(
+                    "CGNS group {name:?} skipped (no conversion requested)"
+                ));
+            }
+            CgnsGroupTarget::BoundaryCondition {
+                bc_type,
+                location,
+                family,
+            } => {
+                let ids = mesh.group_elements(&name);
+                let facade = match (&zone_bc, false) {
+                    (Some(_), _) => zone_bc.clone().unwrap(),
+                    (None, _) => {
+                        let g = write_named_group(zone, "ZoneBC", "ZoneBC_t", "MT")?;
+                        zone_bc = Some(g.clone());
+                        g
+                    }
+                };
+                let mut by_dim: BTreeMap<Dimension, ElementIds> = BTreeMap::new();
+                for (et, indices) in ids.iter_blocks() {
+                    if !indices.is_empty() {
+                        by_dim
+                            .entry(et.dimension())
+                            .or_default()
+                            .add_block(*et, indices.clone());
+                    }
+                }
+                let mut node_names = Vec::new();
+                match location {
+                    CgnsBcLocation::Vertex => {
+                        let mut nodes: BTreeSet<usize> = BTreeSet::new();
+                        for ids in by_dim.values() {
+                            for (et, indices) in ids.iter_blocks() {
+                                for &idx in indices {
+                                    let block = mesh.block(*et).unwrap();
+                                    for &n in block.element_connectivity(idx) {
+                                        if n != usize::MAX {
+                                            nodes.insert(n);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let bc_name = unique_name(&name, &family_names);
+                        let bc = write_named_group(&facade, &bc_name, "BC_t", "C1")?;
+                        write_c1_data(&bc, bc_type)?;
+                        write_grid_location(&bc, "Vertex")?;
+                        write_point_list(&bc, &nodes.into_iter().collect::<Vec<_>>())?;
+                        if let Some(f) = family {
+                            write_family_name(&bc, f)?;
+                        }
+                        node_names.push(bc_name);
+                    }
+                    CgnsBcLocation::FaceCenter => {
+                        let split = by_dim.len() > 1;
+                        for (dim, ids) in by_dim {
+                            let Some(loc) = cgns_grid_location(dim, cell_dim) else {
+                                continue;
+                            };
+                            let globals = group_global_ids(&layout, &ids);
+                            let bc_name = if split {
+                                format!("{}_D{}", name, u8::from(dim))
+                            } else {
+                                name.clone()
+                            };
+                            if family_names.contains(&bc_name) {
+                                continue;
+                            }
+                            family_names.insert(bc_name.clone());
+                            let bc = write_named_group(&facade, &bc_name, "BC_t", "C1")?;
+                            write_c1_data(&bc, bc_type)?;
+                            write_grid_location(&bc, loc)?;
+                            write_point_list(&bc, &globals)?;
+                            if let Some(f) = family {
+                                write_family_name(&bc, f)?;
+                            }
+                            node_names.push(bc_name);
+                        }
+                    }
+                }
+                if !node_names.is_empty() {
+                    manifest.groups.insert(
+                        name.clone(),
+                        GroupRecord::CgnsBoundary {
+                            bc_type: bc_type.clone(),
+                            location: format!("{location:?}"),
+                            node_names,
+                            family: family.clone(),
+                        },
+                    );
+                }
+            }
+            CgnsGroupTarget::SubRegion | CgnsGroupTarget::Field { .. } => {
+                let ids = mesh.group_elements(&name);
+                let mut by_dim: BTreeMap<Dimension, ElementIds> = BTreeMap::new();
+                for (et, indices) in ids.iter_blocks() {
+                    if !indices.is_empty() {
+                        by_dim
+                            .entry(et.dimension())
+                            .or_default()
+                            .add_block(*et, indices.clone());
+                    }
+                }
+                let split = by_dim.len() > 1;
+                let mut records = Vec::new();
+                for (dim, ids) in by_dim {
+                    let Some(loc) = cgns_grid_location(dim, cell_dim) else {
+                        report.warnings.push(format!(
+                            "CGNS cannot represent group {name:?} at dimension {dim:?}; skipped"
+                        ));
+                        continue;
+                    };
+                    let node_name = if split {
+                        format!("{}_D{}", name, u8::from(dim))
+                    } else {
+                        name.clone()
+                    };
+                    validate_cgns_name(&node_name)?;
+                    let sub = zone.create_group(&node_name)?;
+                    write_node_attrs(&sub, &node_name, "ZoneSubRegion_t", "I4", 1)?;
+                    sub.new_dataset::<i32>()
+                        .shape([1])
+                        .create(" data")?
+                        .write(&arr1(&[i32::from(u8::from(dim))]))?;
+                    write_grid_location(&sub, loc)?;
+                    write_point_list(&sub, &group_global_ids(&layout, &ids))?;
+                    if let CgnsGroupTarget::Field { name: field_name } = target {
+                        let fname = field_name
+                            .clone()
+                            .unwrap_or_else(|| format!("group_{name}"));
+                        let n_values = ids.iter().count();
+                        let flat = ArrayD::from_elem(IxDyn(&[n_values]), 1.0_f64);
+                        write_data_array(&sub, &fname, &flat)?;
+                    }
+                    records.push(SubRegionRecord {
+                        node_name,
+                        dimension: Some(usize::from(u8::from(dim))),
+                    });
+                }
+                if !records.is_empty() {
+                    manifest
+                        .groups
+                        .insert(name.clone(), GroupRecord::CgnsSubRegion { nodes: records });
+                }
+            }
+            CgnsGroupTarget::Family { bc_type } => {
+                if !family_names.contains(&name) {
+                    validate_cgns_name(&name)?;
+                    family_names.insert(name.clone());
+                    let fam = base.create_group(&name)?;
+                    write_node_attrs(&fam, &name, "Family_t", "MT", 1)?;
+                    if let Some(bc_type) = bc_type {
+                        let fbc = fam.create_group("FamilyBC")?;
+                        write_node_attrs(&fbc, "FamilyBC", "FamilyBC_t", "C1", 1)?;
+                        write_c1_data(&fbc, bc_type)?;
+                    }
+                }
+                let ids = mesh.group_elements(&name);
+                let mut by_dim: BTreeMap<Dimension, ElementIds> = BTreeMap::new();
+                for (et, indices) in ids.iter_blocks() {
+                    if !indices.is_empty() {
+                        by_dim
+                            .entry(et.dimension())
+                            .or_default()
+                            .add_block(*et, indices.clone());
+                    }
+                }
+                let mut records = Vec::new();
+                for (i, (dim, ids)) in by_dim.into_iter().enumerate() {
+                    let Some(loc) = cgns_grid_location(dim, cell_dim) else {
+                        continue;
+                    };
+                    let node_name = format!("FamilyRegion_{}_{}", name, i);
+                    let sub = zone.create_group(&node_name)?;
+                    write_node_attrs(&sub, &node_name, "ZoneSubRegion_t", "I4", 1)?;
+                    sub.new_dataset::<i32>()
+                        .shape([1])
+                        .create(" data")?
+                        .write(&arr1(&[i32::from(u8::from(dim))]))?;
+                    write_grid_location(&sub, loc)?;
+                    write_point_list(&sub, &group_global_ids(&layout, &ids))?;
+                    write_family_name(&sub, &name)?;
+                    records.push(SubRegionRecord {
+                        node_name,
+                        dimension: Some(usize::from(u8::from(dim))),
+                    });
+                }
+                manifest.groups.insert(
+                    name.clone(),
+                    GroupRecord::CgnsFamily {
+                        family_names: vec![name.clone()],
+                        nodes: records,
+                    },
+                );
+            }
+        }
+    }
+    let _ = report;
+    Ok(())
+}
+
+fn unique_name(base: &str, existing: &BTreeSet<String>) -> String {
+    if !existing.contains(base) {
+        return base.to_string();
+    }
+    for i in 1.. {
+        let candidate = format!("{base}_{i}");
+        if candidate.len() <= 32 && !existing.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn group_global_ids(layout: &BlockLayout, ids: &ElementIds) -> Vec<usize> {
     let mut globals = Vec::new();
-    for (element_type, indices) in element_ids.iter_blocks() {
+    for (et, indices) in ids.iter_blocks() {
         for &local in indices {
-            if let Some(global) = layout.type_local_to_global(*element_type, local) {
+            if let Some(global) = layout.type_local_to_global(*et, local) {
                 globals.push(global);
             }
         }
     }
+    globals.sort_unstable();
+    globals.dedup();
     globals
 }
 
-// Writes element groups as `ZoneSubRegion_t` nodes. A group that spans several
-// topological dimensions is split into one node per dimension (CGNS requires a
-// single `GridLocation` per region); a descriptor keeps the original group name
-// so the reader can merge the pieces back together.
-fn write_groups(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> {
-    let mut group_names = mesh.group_names();
-    group_names.sort();
-
-    if group_names.is_empty() {
-        return Ok(());
-    }
-
-    let cell_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
-    let layout = BlockLayout::new(mesh);
-    for name in group_names {
-        validate_cgns_name(&name)?;
-
-        let element_ids = mesh.group_elements(&name);
-        let mut by_dim: BTreeMap<Dimension, ElementIds> = BTreeMap::new();
-        for (element_type, indices) in element_ids.iter_blocks() {
-            if indices.is_empty() {
-                continue;
-            }
-            by_dim
-                .entry(element_type.dimension())
-                .or_default()
-                .add_block(*element_type, indices.clone());
-        }
-
-        let dims: Vec<Dimension> = by_dim
-            .keys()
-            .copied()
-            .filter(|dim| cgns_grid_location(*dim, cell_dim).is_some())
-            .collect();
-        if dims.is_empty() {
-            eprintln!("warning: group {name:?} cannot be represented in CGNS, skipped");
-            continue;
-        }
-
-        let split = dims.len() > 1;
-        for dim in dims {
-            let location = cgns_grid_location(dim, cell_dim).unwrap();
-            let node_name = if split {
-                format!("{name}__D{}", u8::from(dim))
-            } else {
-                name.clone()
-            };
-            validate_cgns_name(&node_name)?;
-
-            let subregion = zone.create_group(&node_name)?;
-            write_node_attrs(&subregion, &node_name, "ZoneSubRegion_t", "I4", 1)?;
-            if split {
-                write_group_descriptor(&subregion, &name)?;
-            }
-
-            subregion
-                .new_dataset::<i32>()
-                .shape([1])
-                .create(" data")?
-                .write(&arr1(&[i32::from(u8::from(dim))]))?;
-
-            let globals = global_ids_of_element_ids(&layout, &by_dim[&dim]);
-            write_point_list(&subregion, &globals)?;
-
-            let grid_location = subregion.create_group("GridLocation")?;
-            write_node_attrs(&grid_location, "GridLocation", "GridLocation_t", "C1", 1)?;
-            write_c1_data(&grid_location, location)?;
-        }
-    }
+fn write_family_name(parent: &Group, name: &str) -> Result<(), MefikitIOError> {
+    let node = parent.create_group("FamilyName")?;
+    write_node_attrs(&node, "FamilyName", "FamilyName_t", "C1", 1)?;
+    write_c1_data(&node, name)?;
     Ok(())
 }
 
-// ── entry point ───────────────────────────────────────────────────────────────
+fn write_cgns_manifest(base: &Group, manifest: &Manifest) -> Result<(), MefikitIOError> {
+    let text = manifest.to_json()?;
+    write_descriptor(base, "MefikitManifest", &text)
+}
 
-// Writes `mesh` as a CGNS/HDF5 file. One section per element block: regular
-// types become fixed-stride `Elements_t` sections, PGON becomes NGON_n and PHED
-// becomes NFACE_n (CPEX0031, with `ElementStartOffset`). Family_t / ZoneBC_t are
-// intentionally not written (mirrors the reader's coverage).
-pub fn write_cgns(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
+fn write_cgns_fresh(
+    path: &Path,
+    meshes: &[(&str, &UMesh)],
+    options: &CgnsWriteOptions,
+) -> Result<WriteReport, MefikitIOError> {
+    validate_field_names(meshes)?;
     let file = File::create(path)?;
-
-    // Root group attributes.
     write_root_attrs(&file)?;
-
-    // " format" — 15 bytes null-padded.
     {
         let mut fmt = [0i8; 15];
         for (i, &b) in b"IEEE_LITTLE_32".iter().enumerate() {
@@ -1068,8 +2295,6 @@ pub fn write_cgns(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
             .create(" format")?
             .write(&Array1::from(fmt.to_vec()))?;
     }
-
-    // " hdf5version" — 33 bytes null-padded.
     {
         let mut ver = [0i8; 33];
         for (i, &b) in b"HDF5 Version 1.10.6".iter().enumerate() {
@@ -1080,608 +2305,459 @@ pub fn write_cgns(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
             .create(" hdf5version")?
             .write(&Array1::from(ver.to_vec()))?;
     }
-
-    // CGNSLibraryVersion_t group.
     write_version(&file)?;
 
-    // `cell_dim` is the topological dimension of the volume elements (2 or 3);
-    // `phys_dim` is the number of coordinate arrays in GridCoordinates_t. Both
-    // are required by vtkCGNSReader and become the two i32 values in the Base
-    // group's " data" dataset.
-    let top_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
-    let cell_dim = u8::from(top_dim) as i32;
-    let phys_dim = mesh.space_dimension() as i32;
-    let base = write_base(&file, cell_dim, phys_dim)?;
-
-    // Zone size array is [n_vertices, n_cells, 0] where n_cells counts volume
-    // elements only (boundary patches excluded) and the trailing 0 is the
-    // "boundary vertex count" (0 = unspecified).
-    let n_cells = mesh.num_elements_of_dim(top_dim);
-    let n_vertices = mesh.coords().nrows();
-    let zone = write_zone(&base, n_vertices, n_cells)?;
-
-    write_coords(&zone, &mesh)?;
-    write_elements(&zone, &mesh)?;
-    write_fields(&zone, &mesh)?;
-    write_groups(&zone, &mesh)?;
-
-    Ok(())
+    let mut manifest = Manifest::default();
+    let mut report = WriteReport::default();
+    for &(mesh_name, mesh) in meshes {
+        let view = mesh.view();
+        validate_cgns_name(mesh_name)?;
+        let top_dim = view.topological_dimension().unwrap_or(Dimension::D3);
+        let cell_dim = u8::from(top_dim) as i32;
+        let phys_dim = view.space_dimension() as i32;
+        let base = write_base(&file, mesh_name, cell_dim, phys_dim)?;
+        let n_cells = view.num_elements_of_dim(top_dim);
+        let n_vertices = view.coords().nrows();
+        let zone = write_zone(&base, mesh_name, n_vertices, n_cells)?;
+        write_coords(&zone, &view)?;
+        write_elements(&zone, &view)?;
+        let mut mesh_manifest = MeshManifest {
+            space_dimension: Some(view.space_dimension()),
+            ..Default::default()
+        };
+        let _has_time = write_fields_and_time(
+            &base,
+            &zone,
+            &view,
+            options,
+            &mut mesh_manifest,
+            &mut report,
+        )?;
+        write_groups(
+            &base,
+            &zone,
+            &view,
+            options,
+            &mut mesh_manifest,
+            &mut report,
+        )?;
+        manifest.meshes.insert(mesh_name.to_string(), mesh_manifest);
+    }
+    if options.write_manifest {
+        let root = file.as_group()?;
+        for name in root.member_names()? {
+            if let Ok(base) = root.group(&name)
+                && cgns_label(&base).is_ok_and(|l| l == "CGNSBase_t")
+            {
+                write_cgns_manifest(&base, &manifest)?;
+            }
+        }
+    }
+    Ok(report)
 }
 
+fn merge_mesh(existing: &UMesh, incoming: &UMesh) -> UMesh {
+    let mut merged = incoming.clone();
+    // Preserve unloaded cell fields from existing mesh.
+    for (existing_et, existing_block) in existing.blocks() {
+        let Some(target) = merged.element_blocks.get_mut(existing_et) else {
+            continue;
+        };
+        for (name, values) in &existing_block.fields {
+            if !target.fields.contains_key(name) {
+                target.fields.insert(name.clone(), values.clone());
+            }
+        }
+    }
+    // Preserve unloaded node fields.
+    if let Some(existing_block) = existing.node_block() {
+        for (name, values) in &existing_block.fields {
+            if merged.node_field(name).is_none() {
+                let ids = existing.node_block_ids().unwrap().to_vec();
+                let _ = merged.set_node_field(name, values.clone());
+                let _ = ids;
+            }
+        }
+    }
+    merged
+}
+
+fn write_cgns_update(
+    path: &Path,
+    meshes: &[(&str, &UMesh)],
+    options: Option<&CgnsWriteOptions>,
+) -> Result<WriteReport, MefikitIOError> {
+    if !path.exists() {
+        let opts = options.cloned().unwrap_or_default();
+        return write_cgns_fresh(path, meshes, &opts);
+    }
+    let existing = read_file_internal(path, None, None)?;
+    let mut merged = existing.0;
+    let default_options = existing
+        .1
+        .as_ref()
+        .map(options_from_manifest)
+        .unwrap_or_default();
+    let opts = options.cloned().unwrap_or(default_options);
+    for &(name, mesh) in meshes {
+        if let Some(previous) = merged.meshes.get(name) {
+            merged
+                .meshes
+                .insert(name.to_string(), merge_mesh(previous, mesh));
+        } else {
+            merged.meshes.insert(name.to_string(), mesh.clone());
+        }
+    }
+    let entries: Vec<(&str, &UMesh)> = merged.meshes.iter().map(|(n, m)| (n.as_str(), m)).collect();
+    let mut report = WriteReport::default();
+    write_atomic(path, |tmp| {
+        let r = write_cgns_fresh(tmp, &entries, &opts)?;
+        report = r;
+        Ok(())
+    })?;
+    Ok(report)
+}
+
+/// Writes named meshes to a CGNS file.
+pub fn write_file(
+    path: &Path,
+    mode: WriteMode,
+    meshes: &[(&str, &UMesh)],
+    options: Option<&CgnsWriteOptions>,
+) -> Result<WriteReport, MefikitIOError> {
+    let default_opts = CgnsWriteOptions::default();
+    let opts = options.unwrap_or(&default_opts);
+    match mode {
+        WriteMode::Create => {
+            if path.exists() {
+                return Err(MefikitIOError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("{path:?} already exists"),
+                )));
+            }
+            write_cgns_fresh(path, meshes, opts)
+        }
+        WriteMode::Overwrite => write_cgns_fresh(path, meshes, opts),
+        WriteMode::Update => write_cgns_update(path, meshes, options),
+    }
+}
+
+// Keep clippy quiet about test-only HDF guard import used by inline test below.
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::StepSelection;
     use crate::io::hdf_utils::hdf5_test_guard;
     use crate::mesh::FieldBase;
     use crate::mesh_examples as me;
-    use std::process::Command;
-
-    fn fixture() -> std::path::PathBuf {
-        std::path::PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/particles_example.cgns"
-        ))
-    }
-
-    fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(name)
-    }
-
-    // Runs cgnscheck if it is installed. Returns None if the binary is missing
-    // (so the test degrades to a no-op instead of failing on machines without
-    // the CGNS tools), otherwise (exit code, combined stdout+stderr).
-    fn cgnscheck(path: &std::path::Path) -> Option<(i32, String)> {
-        let out = Command::new("cgnscheck")
-            .arg("-v")
-            .arg(path)
-            .output()
-            .ok()?;
-        let code = out.status.code().unwrap_or(-1);
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        Some((code, text))
-    }
 
     #[test]
-    fn read_particles_has_pgon_and_phed() {
+    fn roundtrip_cgns_node_field_and_time_series() {
         let _guard = hdf5_test_guard();
-        let mesh = read(&fixture()).unwrap();
-
-        let n = mesh.coords().nrows();
-        assert!(n > 0, "mesh must have coordinates");
-
-        let pgon = mesh.block(ElementType::PGON).expect("PGON block present");
-        let phed = mesh.block(ElementType::PHED).expect("PHED block present");
-        assert!(pgon.len() > 0, "PGON block must be non-empty");
-        assert!(phed.len() > 0, "PHED block must be non-empty");
-
-        // PGON connectivity is stored 0-based, so every node index is < n.
-        let max_pgon = pgon
-            .iter(mesh.coords())
-            .flat_map(|e| e.connectivity().to_vec())
-            .max()
-            .unwrap();
-        assert!(max_pgon < n, "PGON must be 0-based (max {max_pgon} < {n})");
-
-        // PHED cells are face-separated node lists ending with usize::MAX.
-        let first = phed.iter(mesh.coords()).next().unwrap();
-        let conn = first.connectivity();
-        assert!(
-            conn.contains(&usize::MAX),
-            "PHED connectivity must contain usize::MAX face separators"
-        );
-        assert_eq!(
-            *conn.last().unwrap(),
-            usize::MAX,
-            "PHED cell connectivity must end with a face separator"
-        );
-    }
-
-    #[test]
-    fn read_particles_loads_cell_centered_fields() {
-        let _guard = hdf5_test_guard();
-        let mesh = read(&fixture()).unwrap();
-
-        // The fixture has a CellCenter solution without a PointList. Its data
-        // covers the zone's volume cells (PHED), not the boundary faces.
-        let n_cells = mesh.block(ElementType::PHED).unwrap().len();
-        assert!(n_cells > 0);
-
-        let pressure = mesh
-            .field("PRESSURE", Some(Dimension::D3))
-            .expect("PRESSURE must be read from the fixture");
-        let values = &pressure.0[&ElementType::PHED];
-        assert_eq!(values.len(), n_cells);
-        assert!(values.iter().all(|value| value.is_finite()));
-    }
-
-    #[test]
-    fn write_roundtrip_reread_matches() {
-        let _guard = hdf5_test_guard();
-        let dst = tmp("mefikit_cgns_roundtrip_reread.cgns");
-        let _ = std::fs::remove_file(&dst);
-
-        let orig = read(&fixture()).unwrap();
-        write_cgns(&dst, orig.view()).unwrap();
-        let back = read(&dst).unwrap();
-
-        assert_eq!(orig.coords().nrows(), back.coords().nrows());
-        assert_eq!(orig.space_dimension(), back.space_dimension());
-        assert_eq!(
-            back.block(ElementType::PGON).unwrap().len(),
-            orig.block(ElementType::PGON).unwrap().len()
-        );
-        assert_eq!(
-            back.block(ElementType::PHED).unwrap().len(),
-            orig.block(ElementType::PHED).unwrap().len()
-        );
-
-        // The first PHED cell's face-node structure survives the round-trip.
-        let a = orig
-            .block(ElementType::PHED)
-            .unwrap()
-            .iter(orig.coords())
-            .next()
-            .unwrap()
-            .connectivity()
-            .to_vec();
-        let b = back
-            .block(ElementType::PHED)
-            .unwrap()
-            .iter(back.coords())
-            .next()
-            .unwrap()
-            .connectivity()
-            .to_vec();
-        assert_eq!(
-            a, b,
-            "first PHED cell connectivity must match after round-trip"
-        );
-
-        let _ = std::fs::remove_file(&dst);
-    }
-
-    #[test]
-    fn write_roundtrip_passes_cgnscheck() {
-        let _guard = hdf5_test_guard();
-        let dst = tmp("mefikit_cgns_roundtrip_check.cgns");
-        let _ = std::fs::remove_file(&dst);
-
-        let mesh = read(&fixture()).unwrap();
-        write_cgns(&dst, mesh.view()).unwrap();
-
-        match cgnscheck(&dst) {
-            None => eprintln!("cgnscheck not installed — skipping HDF/CGNS compliance check"),
-            Some((code, text)) => {
-                assert_eq!(code, 0, "cgnscheck failed (exit {code}):\n{text}");
-                assert!(
-                    !text.to_lowercase().contains("error"),
-                    "cgnscheck reported errors:\n{text}"
-                );
-            }
-        }
-        let _ = std::fs::remove_file(&dst);
-    }
-
-    #[test]
-    fn write_regular_hex_passes_cgnscheck() {
-        let _guard = hdf5_test_guard();
-        // Hand-built unit-cube HEX8. CGNS HEX_8 node order: bottom quad CCW then
-        // top quad CCW.
-        let coords = ndarray::arr2(&[
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [0.0, 1.0, 1.0],
-        ])
-        .into_shared();
-        let mut mesh = UMesh::new(coords);
-        mesh.add_element(ElementType::HEX8, &[0, 1, 2, 3, 4, 5, 6, 7], None);
-
-        let dst = tmp("mefikit_cgns_regular_hex.cgns");
-        let _ = std::fs::remove_file(&dst);
-        write_cgns(&dst, mesh.view()).unwrap();
-
-        match cgnscheck(&dst) {
-            None => eprintln!("cgnscheck not installed — skipping HDF/CGNS compliance check"),
-            Some((code, text)) => {
-                assert_eq!(code, 0, "cgnscheck failed (exit {code}):\n{text}");
-                assert!(
-                    !text.to_lowercase().contains("error"),
-                    "cgnscheck reported errors:\n{text}"
-                );
-            }
-        }
-        let _ = std::fs::remove_file(&dst);
-    }
-
-    fn field_blocks<F>(
-        mesh: &UMesh,
-        mut value: F,
-    ) -> FieldBase<ndarray::OwnedArcRepr<f64>, ndarray::IxDyn>
-    where
-        F: FnMut(Dimension, usize) -> f64,
-    {
-        let mut blocks = std::collections::BTreeMap::new();
-        for (element_type, block) in mesh.blocks() {
-            let n = block.len();
-            let values: Vec<f64> = (0..n).map(|i| value(element_type.dimension(), i)).collect();
-            blocks.insert(
-                *element_type,
-                ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[n]), values)
-                    .unwrap()
-                    .into_shared(),
-            );
-        }
-        FieldBase(blocks)
-    }
-
-    #[test]
-    fn roundtrip_cgns_fields_single_dim() {
-        let _guard = hdf5_test_guard();
-        let dst = tmp("mefikit_cgns_fields_single.cgns");
-        let _ = std::fs::remove_file(&dst);
-
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("case.cgns");
         let mut mesh = me::make_imesh_2d(2);
-        mesh.update_field("pressure", field_blocks(&mesh, |_, i| i as f64 + 0.5));
-
-        write_cgns(&dst, mesh.view()).unwrap();
-        let back = read(&dst).unwrap();
-
-        let field = back.field("pressure", None).unwrap();
-        for (element_type, block) in mesh.blocks() {
-            for i in 0..block.len() {
-                assert_eq!(field.0[element_type][[i]], i as f64 + 0.5);
-            }
-        }
-
-        match cgnscheck(&dst) {
-            None => eprintln!("cgnscheck not installed — skipping compliance check"),
-            Some((code, text)) => assert_eq!(code, 0, "cgnscheck failed (exit {code}):\n{text}"),
-        }
-        let _ = std::fs::remove_file(&dst);
-    }
-
-    #[test]
-    fn roundtrip_cgns_skips_vector_fields() {
-        let _guard = hdf5_test_guard();
-        let dst = tmp("mefikit_cgns_vector.cgns");
-        let _ = std::fs::remove_file(&dst);
-
-        // CGNS cell-centered solutions must be scalar, so a 3-component field is
-        // skipped on write and does not round-trip.
-        let mut mesh = me::make_imesh_2d(2);
-        let mut blocks = std::collections::BTreeMap::new();
-        for (element_type, block) in mesh.blocks() {
+        let mut blocks = BTreeMap::new();
+        for (et, block) in mesh.blocks() {
             let n = block.len();
-            let values: Vec<f64> = (0..n * 3).map(|i| i as f64).collect();
+            let values: Vec<f64> = (0..n).map(|i| i as f64 + 0.5).collect();
             blocks.insert(
-                *element_type,
-                ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[n, 3]), values)
-                    .unwrap()
-                    .into_shared(),
-            );
-        }
-        mesh.update_field("velocity", FieldBase(blocks));
-
-        write_cgns(&dst, mesh.view()).unwrap();
-        let back = read(&dst).unwrap();
-        assert!(back.field("velocity", None).is_none());
-
-        match cgnscheck(&dst) {
-            None => eprintln!("cgnscheck not installed — skipping compliance check"),
-            Some((code, text)) => assert_eq!(code, 0, "cgnscheck failed (exit {code}):\n{text}"),
-        }
-        let _ = std::fs::remove_file(&dst);
-    }
-
-    #[test]
-    fn roundtrip_cgns_fields_mixed_dim() {
-        let _guard = hdf5_test_guard();
-        let dst = tmp("mefikit_cgns_fields_mixed.cgns");
-        let _ = std::fs::remove_file(&dst);
-
-        // `make_mesh_2d_multi` mixes SEG2 (D1) with QUAD4/PGON (D2), so the D2
-        // solution must carry a PointList selecting only the D2 cells.
-        let mut mesh = me::make_mesh_2d_multi();
-        let mut blocks = std::collections::BTreeMap::new();
-        for (element_type, block) in mesh.blocks() {
-            if element_type.dimension() != Dimension::D2 {
-                continue;
-            }
-            let n = block.len();
-            let values: Vec<f64> = (0..n).map(|i| i as f64 + 1.0).collect();
-            blocks.insert(
-                *element_type,
-                ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[n]), values)
+                *et,
+                ArrayD::from_shape_vec(IxDyn(&[n]), values)
                     .unwrap()
                     .into_shared(),
             );
         }
         mesh.update_field("pressure", FieldBase(blocks));
-
-        write_cgns(&dst, mesh.view()).unwrap();
-        let back = read(&dst).unwrap();
-
-        let field = back.field("pressure", Some(Dimension::D2)).unwrap();
-        for (element_type, block) in mesh.blocks() {
-            if element_type.dimension() != Dimension::D2 {
-                continue;
+        let used = mesh.used_nodes();
+        let node_values = ndarray::ArrayD::from_shape_vec(
+            IxDyn(&[used.len()]),
+            (0..used.len()).map(|i| i as f64 * 10.0).collect(),
+        )
+        .unwrap()
+        .into_shared();
+        mesh.set_node_field("temperature", node_values).unwrap();
+        for (step, t, v) in [(0u64, 0.0, 1.0), (1, 0.5, 2.0)] {
+            let name = crate::tools::timeseries::FieldKey::new("T", step, t).name();
+            let mut blocks = BTreeMap::new();
+            for (et, block) in mesh.blocks() {
+                let n = block.len();
+                blocks.insert(
+                    *et,
+                    ArrayD::from_shape_vec(IxDyn(&[n]), vec![v; n])
+                        .unwrap()
+                        .into_shared(),
+                );
             }
-            for i in 0..block.len() {
-                assert_eq!(field.0[element_type][[i]], i as f64 + 1.0);
-            }
+            mesh.update_field(&name, FieldBase(blocks));
         }
-
-        match cgnscheck(&dst) {
-            None => eprintln!("cgnscheck not installed — skipping compliance check"),
-            Some((code, text)) => assert_eq!(code, 0, "cgnscheck failed (exit {code}):\n{text}"),
-        }
-        let _ = std::fs::remove_file(&dst);
+        write_file(&path, WriteMode::Overwrite, &[("fluid", &mesh)], None).unwrap();
+        let back = read_file(&path, None, None).unwrap();
+        assert!(back.meshes.contains_key("fluid"));
+        let fluid = &back.meshes["fluid"];
+        assert!(fluid.field("pressure", None).is_some());
+        assert!(fluid.node_field("temperature").is_some());
+        assert_eq!(fluid.resolve_time_series("T", None).unwrap().1.len(), 2);
+        let structure = inspect(&path, None).unwrap();
+        assert!(structure.meshes.contains_key("fluid"));
+        assert!(structure.fields.contains_key("pressure"));
     }
 
-    #[test]
-    fn roundtrip_cgns_lower_dim_field_and_group() {
-        let _guard = hdf5_test_guard();
-        let dst = tmp("mefikit_cgns_lower_dim.cgns");
-        let _ = std::fs::remove_file(&dst);
-
-        // A 3D zone with a 2D boundary patch: both the field and the group must
-        // use FaceCenter, not CellCenter.
+    fn grouped_mesh() -> UMesh {
         let coords = arr2(&[
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [0.0, 1.0, 1.0],
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
         ])
         .into_shared();
         let mut mesh = UMesh::new(coords);
-        mesh.add_element(ElementType::HEX8, &[0, 1, 2, 3, 4, 5, 6, 7], None);
-        mesh.add_element(ElementType::QUAD4, &[0, 1, 2, 3], None);
-
-        let mut blocks = std::collections::BTreeMap::new();
-        blocks.insert(
+        mesh.add_regular_block(
             ElementType::QUAD4,
-            ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[1]), vec![42.0])
-                .unwrap()
-                .into_shared(),
+            arr2(&[[0usize, 1, 2, 3], [1, 4, 5, 2]]).into_shared(),
+            None,
         );
-        mesh.update_field("wall_flux", FieldBase(blocks));
-
-        let mut ids = crate::mesh::ElementIds::new();
-        ids.add_block(ElementType::QUAD4, vec![0]);
-        mesh.add_to_group("bottom", &ids);
-
-        write_cgns(&dst, mesh.view()).unwrap();
-        let back = read(&dst).unwrap();
-
-        let field = back
-            .field("wall_flux", Some(Dimension::D2))
-            .expect("boundary field must round-trip");
-        assert_eq!(field.0[&ElementType::QUAD4][[0]], 42.0);
-        assert!(
-            back.in_group(crate::mesh::ElementId::new(ElementType::QUAD4, 0), "bottom"),
-            "boundary group must round-trip"
+        mesh.add_regular_block(
+            ElementType::SEG2,
+            arr2(&[[0usize, 1], [1, 4]]).into_shared(),
+            None,
         );
+        let mut wall = ElementIds::new();
+        wall.add_block(ElementType::SEG2, vec![0]);
+        mesh.add_to_group("wall", &wall);
+        let mut hot = ElementIds::new();
+        hot.add_block(ElementType::QUAD4, vec![1]);
+        mesh.add_to_group("hot", &hot);
+        mesh
+    }
 
-        let file = File::open(&dst).unwrap();
+    #[test]
+    fn group_conversions_and_manifest_inverse() {
+        let _guard = hdf5_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("groups.cgns");
+        let mesh = grouped_mesh();
+        let mut opts = CgnsWriteOptions::default();
+        opts.groups.insert(
+            "wall".to_string(),
+            CgnsGroupTarget::BoundaryCondition {
+                bc_type: "BCWall".to_string(),
+                location: CgnsBcLocation::FaceCenter,
+                family: None,
+            },
+        );
+        opts.groups
+            .insert("hot".to_string(), CgnsGroupTarget::SubRegion);
+        write_file(&path, WriteMode::Overwrite, &[("mesh", &mesh)], Some(&opts)).unwrap();
+
+        let back = read_file(&path, None, None).unwrap();
+        let got = &back.meshes["mesh"];
+        assert_eq!(got.group_names(), mesh.group_names());
+        for name in mesh.group_names() {
+            assert_eq!(
+                got.group_elements(&name).iter().count(),
+                mesh.group_elements(&name).iter().count(),
+                "group {name}"
+            );
+        }
+        // Standard nodes are present.
+        let file = File::open(&path).unwrap();
         let root = file.as_group().unwrap();
-        let base = find_first_child_with_label(&root, "CGNSBase_t").unwrap();
-        let zone = find_first_child_with_label(&base, "Zone_t").unwrap();
-        let solution = zone.group("FlowSolution_2").unwrap();
-        assert_eq!(
-            read_string_data(&solution.group("GridLocation").unwrap()).unwrap(),
-            "FaceCenter"
-        );
-        let region = zone.group("bottom").unwrap();
-        assert_eq!(
-            read_string_data(&region.group("GridLocation").unwrap()).unwrap(),
-            "FaceCenter"
-        );
-        let reg_dim: Array1<i32> = region.dataset(" data").unwrap().read().unwrap();
-        assert_eq!(reg_dim[0], 2);
-
-        let _ = std::fs::remove_file(&dst);
-    }
-
-    #[test]
-    fn read_cgns_uses_element_ranges_for_point_lists() {
-        let _guard = hdf5_test_guard();
-        let dst = tmp("mefikit_cgns_element_ranges.cgns");
-        let _ = std::fs::remove_file(&dst);
-
-        let coords = arr2(&[
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [0.0, 1.0, 1.0],
-        ])
-        .into_shared();
-        let mut mesh = UMesh::new(coords);
-        mesh.add_element(ElementType::HEX8, &[0, 1, 2, 3, 4, 5, 6, 7], None);
-        mesh.add_element(ElementType::QUAD4, &[0, 1, 2, 3], None);
-        let mut blocks = std::collections::BTreeMap::new();
-        blocks.insert(
-            ElementType::QUAD4,
-            ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[1]), vec![3.5])
-                .unwrap()
-                .into_shared(),
-        );
-        mesh.update_field("wall_flux", FieldBase(blocks));
-        write_cgns(&dst, mesh.view()).unwrap();
-
-        // Simulate a file produced by another tool: the volume section comes
-        // first in the element numbering. mefikit writes QUAD4 before HEX8, so
-        // swap the ranges and update the PointList accordingly.
-        {
-            let file = File::open_rw(&dst).unwrap();
-            let root = file.as_group().unwrap();
-            let base = find_first_child_with_label(&root, "CGNSBase_t").unwrap();
-            let zone = find_first_child_with_label(&base, "Zone_t").unwrap();
-            zone.group("QUAD4")
-                .unwrap()
-                .group("ElementRange")
-                .unwrap()
-                .dataset(" data")
-                .unwrap()
-                .write(&arr1(&[2i64, 2]))
-                .unwrap();
-            zone.group("HEX8")
-                .unwrap()
-                .group("ElementRange")
-                .unwrap()
-                .dataset(" data")
-                .unwrap()
-                .write(&arr1(&[1i64, 1]))
-                .unwrap();
-            zone.group("FlowSolution_2")
-                .unwrap()
-                .group("PointList")
-                .unwrap()
-                .dataset(" data")
-                .unwrap()
-                .write(&arr2(&[[2i64]]))
-                .unwrap();
-        }
-
-        let back = read(&dst).unwrap();
-        let field = back
-            .field("wall_flux", Some(Dimension::D2))
-            .expect("the PointList must be resolved through CGNS ElementRange");
-        assert_eq!(field.0[&ElementType::QUAD4][[0]], 3.5);
-        let _ = std::fs::remove_file(&dst);
-    }
-
-    #[test]
-    fn write_cgns_rejects_invalid_field_name() {
-        let _guard = hdf5_test_guard();
-        let dst = tmp("mefikit_cgns_invalid_field_name.cgns");
-        let _ = std::fs::remove_file(&dst);
-
-        let mut mesh = me::make_imesh_2d(2);
-        let field = field_blocks(&mesh, |_, i| i as f64);
-        mesh.update_field("a/b", field);
-
-        let result = write_cgns(&dst, mesh.view());
+        let base = root.group("mesh").unwrap();
+        let zone = base.group("mesh").unwrap();
+        assert!(zone.group("ZoneBC").is_ok());
         assert!(
-            matches!(result, Err(MefikitIOError::Encode(_))),
-            "a field name containing '/' must be rejected, got {result:?}"
+            !children_with_label(&zone, "ZoneSubRegion_t")
+                .unwrap()
+                .is_empty()
         );
-
-        let _ = std::fs::remove_file(&dst);
     }
 
     #[test]
-    fn roundtrip_cgns_groups() {
+    fn third_party_conversions_require_explicit_read_options() {
         let _guard = hdf5_test_guard();
-        let dst = tmp("mefikit_cgns_groups.cgns");
-        let _ = std::fs::remove_file(&dst);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("third.cgns");
+        let mesh = grouped_mesh();
+        let mut opts = CgnsWriteOptions {
+            write_manifest: false,
+            ..Default::default()
+        };
+        opts.groups.insert(
+            "wall".to_string(),
+            CgnsGroupTarget::BoundaryCondition {
+                bc_type: "BCWall".to_string(),
+                location: CgnsBcLocation::FaceCenter,
+                family: None,
+            },
+        );
+        opts.groups
+            .insert("hot".to_string(), CgnsGroupTarget::SubRegion);
+        write_file(&path, WriteMode::Overwrite, &[("mesh", &mesh)], Some(&opts)).unwrap();
+        let plain = read_file(&path, None, None).unwrap();
+        assert_eq!(plain.meshes["mesh"].group_names(), Vec::<String>::new());
+        let read_opts = CgnsReadOptions {
+            bc_to_groups: true,
+            subregions_to_groups: true,
+            families_to_groups: false,
+        };
+        let converted = read_file(&path, None, Some(&read_opts)).unwrap();
+        assert_eq!(
+            converted.meshes["mesh"]
+                .group_elements("wall")
+                .iter()
+                .count(),
+            1
+        );
+        assert_eq!(
+            converted.meshes["mesh"]
+                .group_elements("hot")
+                .iter()
+                .count(),
+            1
+        );
+    }
 
-        let mut mesh = me::make_mesh_2d_multi();
-        let mut element_ids = crate::mesh::ElementIds::new();
-        for (element_type, block) in mesh.blocks() {
-            let indices: Vec<usize> = (0..block.len()).step_by(2).collect();
-            if !indices.is_empty() {
-                element_ids.add_block(*element_type, indices);
+    #[test]
+    fn selection_update_and_timeline_fallback() {
+        let _guard = hdf5_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sel.cgns");
+        let mut mesh = me::make_imesh_2d(2);
+        let mut pressure = BTreeMap::new();
+        let mut other = BTreeMap::new();
+        for (et, block) in mesh.blocks() {
+            let n = block.len();
+            pressure.insert(
+                *et,
+                ArrayD::from_shape_vec(IxDyn(&[n]), vec![1.0; n])
+                    .unwrap()
+                    .into_shared(),
+            );
+            other.insert(
+                *et,
+                ArrayD::from_shape_vec(IxDyn(&[n]), vec![7.0; n])
+                    .unwrap()
+                    .into_shared(),
+            );
+        }
+        mesh.update_field("pressure", FieldBase(pressure));
+        mesh.update_field("other", FieldBase(other));
+        for (base, steps) in [("T", [(0u64, 0.0), (1, 1.0)]), ("U", [(0, 0.0), (1, 2.0)])] {
+            for (step, time) in steps {
+                let name = crate::tools::timeseries::FieldKey::new(base, step, time).name();
+                let mut blocks = BTreeMap::new();
+                for (et, block) in mesh.blocks() {
+                    let n = block.len();
+                    blocks.insert(
+                        *et,
+                        ArrayD::from_shape_vec(IxDyn(&[n]), vec![time; n])
+                            .unwrap()
+                            .into_shared(),
+                    );
+                }
+                mesh.update_field(&name, FieldBase(blocks));
             }
         }
-        mesh.add_to_group("left", &element_ids);
-
-        write_cgns(&dst, mesh.view()).unwrap();
-        let back = read(&dst).unwrap();
-
-        assert_eq!(mesh.group_names(), back.group_names());
+        let report = write_file(&path, WriteMode::Overwrite, &[("mesh", &mesh)], None).unwrap();
+        assert!(!report.warnings.is_empty());
+        let back = read_file(&path, None, None).unwrap();
+        // Manifest restores exact per-field steps/times.
         assert_eq!(
-            mesh.group_elements("left").iter().count(),
-            back.group_elements("left").iter().count()
+            back.meshes["mesh"]
+                .resolve_time_series("T", None)
+                .unwrap()
+                .1
+                .len(),
+            2
         );
-        for id in mesh.group_elements("left").iter() {
-            assert!(back.in_group(id, "left"));
-        }
+        assert_eq!(
+            back.meshes["mesh"]
+                .resolve_time_series("U", None)
+                .unwrap()
+                .1
+                .len(),
+            2
+        );
 
-        match cgnscheck(&dst) {
-            None => eprintln!("cgnscheck not installed — skipping compliance check"),
-            Some((code, text)) => assert_eq!(code, 0, "cgnscheck failed (exit {code}):\n{text}"),
+        // Partial selection: only last step of T, no other field.
+        let sel = FileSelection {
+            meshes: BTreeMap::from([(
+                "mesh".to_string(),
+                MeshSelection::Fields(BTreeMap::from([(
+                    "T".to_string(),
+                    StepSelection::Index(-1),
+                )])),
+            )]),
+        };
+        let partial = read_file(&path, Some(&sel), None).unwrap();
+        let pm = &partial.meshes["mesh"];
+        assert_eq!(pm.resolve_time_series("T", None).unwrap().1.len(), 1);
+        assert!(pm.field("pressure", None).is_none());
+        assert!(pm.field("other", None).is_none());
+
+        // Update only the selected field and preserve unloaded fields and steps.
+        let mut updated = partial;
+        let m = updated.meshes.get_mut("mesh").unwrap();
+        let last = m.resolve_time_series("T", None).unwrap().1[0].name.clone();
+        let mut blocks = BTreeMap::new();
+        for (et, block) in m.blocks() {
+            let n = block.len();
+            blocks.insert(
+                *et,
+                ArrayD::from_shape_vec(IxDyn(&[n]), vec![42.0; n])
+                    .unwrap()
+                    .into_shared(),
+            );
         }
-        let _ = std::fs::remove_file(&dst);
+        m.update_field(&last, FieldBase(blocks));
+        write_file(&path, WriteMode::Update, &[("mesh", m)], None).unwrap();
+        let reread = read_file(&path, None, None).unwrap();
+        let rm = &reread.meshes["mesh"];
+        assert!(rm.field("pressure", None).is_some());
+        assert_eq!(rm.resolve_time_series("T", None).unwrap().1.len(), 2);
+        assert_eq!(rm.resolve_time_series("U", None).unwrap().1.len(), 2);
     }
 
-    // #[test]
-    // fn strpad_nullterm_vs_nullpad_produce_identical_bytes() {
-    //     use hdf5_metno::types::FixedAscii;
-
-    //     let _guard = hdf5_test_guard();
-    //     let path = tmp("mefikit_strpad_compare.h5");
-    //     let _ = std::fs::remove_file(&path);
-    //     let file = File::create(&path).unwrap();
-
-    //     // ---- group written with unsafe C API: H5T_STR_NULLTERM ----
-    //     let grp_nt = file.create_group("nullterm").unwrap();
-    //     {
-    //         use hdf5_metno_sys::h5a::{H5Aclose, H5Acreate2, H5Awrite};
-    //         use hdf5_metno_sys::h5p::H5P_DEFAULT;
-    //         use hdf5_metno_sys::h5s::{H5S_class_t, H5Sclose, H5Screate};
-    //         use hdf5_metno_sys::h5t::{
-    //             H5T_C_S1, H5T_cset_t, H5T_str_t, H5Tclose, H5Tcopy, H5Tset_cset, H5Tset_size,
-    //             H5Tset_strpad,
-    //         };
-    //         use std::ffi::CString;
-
-    //         unsafe {
-    //             let tid = H5Tcopy(*H5T_C_S1);
-    //             H5Tset_size(tid, 16);
-    //             H5Tset_strpad(tid, H5T_str_t::H5T_STR_NULLTERM);
-    //             H5Tset_cset(tid, H5T_cset_t::H5T_CSET_ASCII);
-    //             let sid = H5Screate(H5S_class_t::H5S_SCALAR);
-    //             let name = CString::new("attr").unwrap();
-    //             let aid = H5Acreate2(
-    //                 grp_nt.id(),
-    //                 name.as_ptr(),
-    //                 tid,
-    //                 sid,
-    //                 H5P_DEFAULT,
-    //                 H5P_DEFAULT,
-    //             );
-    //             let mut buf = [0u8; 16];
-    //             buf[..4].copy_from_slice(b"test");
-    //             H5Awrite(aid, tid, buf.as_ptr() as *const _);
-    //             H5Aclose(aid);
-    //             H5Sclose(sid);
-    //             H5Tclose(tid);
-    //         }
-    //     }
-
-    //     // ---- group written with safe hdf5-metno API: H5T_STR_NULLPAD ----
-    //     let grp_np = file.create_group("nullpad").unwrap();
-    //     grp_np
-    //         .new_attr::<FixedAscii<16>>()
-    //         .shape(())
-    //         .create("attr")
-    //         .unwrap()
-    //         .write_scalar(&FixedAscii::<16>::from_ascii("test").unwrap())
-    //         .unwrap();
-
-    //     // ---- read both back and compare raw bytes ----
-    //     let raw_nt: FixedAscii<16> = grp_nt.attr("attr").unwrap().read_scalar().unwrap();
-    //     let raw_np: FixedAscii<16> = grp_np.attr("attr").unwrap().read_scalar().unwrap();
-    //     assert_eq!(raw_nt.as_str(), raw_np.as_str());
-    //     assert_eq!(raw_nt.as_bytes(), raw_np.as_bytes());
-
-    //     let _ = std::fs::remove_file(&path);
-    // }
+    #[test]
+    fn vector_fields_and_multi_mesh_roundtrip() {
+        let _guard = hdf5_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("multi.cgns");
+        let mut mesh = me::make_imesh_2d(2);
+        let mut blocks = BTreeMap::new();
+        for (et, block) in mesh.blocks() {
+            let n = block.len();
+            let vals: Vec<f64> = (0..n * 3).map(|i| i as f64).collect();
+            blocks.insert(
+                *et,
+                ArrayD::from_shape_vec(IxDyn(&[n, 3]), vals)
+                    .unwrap()
+                    .into_shared(),
+            );
+        }
+        mesh.update_field("velocity", FieldBase(blocks));
+        let mut mesh2 = me::make_mesh_2d_quad();
+        let mut b2 = BTreeMap::new();
+        for (et, block) in mesh2.blocks() {
+            let n = block.len();
+            b2.insert(
+                *et,
+                ArrayD::from_shape_vec(IxDyn(&[n]), vec![5.0; n])
+                    .unwrap()
+                    .into_shared(),
+            );
+        }
+        mesh2.update_field("density", FieldBase(b2));
+        let meshes = [("fluid", &mesh), ("solid", &mesh2)];
+        write_file(&path, WriteMode::Overwrite, &meshes, None).unwrap();
+        let structure = inspect(&path, None).unwrap();
+        assert_eq!(structure.meshes.len(), 2);
+        assert_eq!(structure.fields["velocity"].components, 3);
+        let back = read_file(&path, None, None).unwrap();
+        assert!(back.meshes["fluid"].field("velocity", None).is_some());
+        assert!(back.meshes["solid"].field("density", None).is_some());
+    }
 }

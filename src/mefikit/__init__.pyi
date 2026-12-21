@@ -1,7 +1,7 @@
 from collections.abc import Iterator, Sequence
 from enum import IntFlag
 from types import EllipsisType
-from typing import TypeAlias, final
+from typing import Any, TypeAlias, final
 
 import medcoupling as mc
 import meshio as mio
@@ -37,6 +37,12 @@ from .transfer import (
 
 __all__ = (
     "C",
+    "CgnsBoundaryCondition",
+    "CgnsFamily",
+    "CgnsFieldTarget",
+    "CgnsReadOptions",
+    "CgnsSubRegion",
+    "CgnsWriteOptions",
     "ConformanceChecks",
     "ConformanceReport",
     "ConservativeP0",
@@ -44,18 +50,17 @@ __all__ = (
     "DistanceWeighting",
     "DistributedConservativeP0",
     "Field",
+    "FieldInfo",
     "FieldRef",
     "FieldsMapping",
+    "FileStructure",
     "Gradient",
     "GroupRef",
     "GroupsMapping",
     "InverseDistance",
     "M",
-    "MedFieldInfo",
-    "MedFile",
-    "MedFileStructure",
-    "MedMeshInfo",
-    "MedStepInfo",
+    "MeshFile",
+    "MeshInfo",
     "MovingLeastSquares",
     "NodeFieldRef",
     "NodeFieldsMapping",
@@ -66,11 +71,17 @@ __all__ = (
     "OverlayOperation",
     "Selection",
     "SelectionResult",
+    "StepInfo",
     "SurfaceOverlay",
     "TimeSeries",
     "TimeSeriesMapping",
+    "TimelinePolicy",
     "Transform",
     "UMesh",
+    "VtkhdfCellMask",
+    "VtkhdfPointMask",
+    "VtkhdfReadOptions",
+    "VtkhdfWriteOptions",
     "X",
     "Y",
     "Z",
@@ -147,17 +158,15 @@ _Selector: TypeAlias = (
     Selection | dict[str, Sequence[int]] | str | EllipsisType | slice | None
 )
 
-# Step selection accepted by the MED container: all steps (`None`/`...`), one
+# Step selection accepted by MeshFile: all steps (`None`/`...`), one
 # index (negative counts from the end), a slice with Python semantics, or a
 # range/sequence of indices.
-_MedStepSelection: TypeAlias = int | slice | Sequence[int] | EllipsisType | None
+_StepSelection: TypeAlias = int | slice | Sequence[int] | EllipsisType | None
 # Field selection for one mesh. An empty dict loads no field.
-_MedFieldSelection: TypeAlias = dict[str, _MedStepSelection]
+_FieldSelection: TypeAlias = dict[str, _StepSelection]
 # Whole-file selection. An empty dict loads no mesh; a `None` value for a mesh
 # loads all of its fields and steps.
-_MedFileSelection: TypeAlias = (
-    dict[str, _MedFieldSelection | None] | EllipsisType | None
-)
+_FileSelection: TypeAlias = dict[str, _FieldSelection | None] | EllipsisType | None
 
 @final
 class Selection:
@@ -438,14 +447,12 @@ class Transform:
     def __matmul__(self, rhs: Transform, /) -> Transform: ...
 
 @final
-class MedStepInfo:
+class StepInfo:
     index: int
-    iteration: int
-    order: int
     time: float
 
 @final
-class MedMeshInfo:
+class MeshInfo:
     name: str
     space_dimension: int
     num_nodes: int
@@ -455,35 +462,128 @@ class MedMeshInfo:
     groups: list[str]
 
 @final
-class MedFieldInfo:
+class FieldInfo:
     name: str
     mesh_name: str
+    support: str
     dimension: int | None
     components: int
-    steps: list[MedStepInfo]
+    is_series: bool
+    steps: list[StepInfo]
 
 @final
-class MedFileStructure:
+class FileStructure:
     @property
-    def meshes(self) -> dict[str, MedMeshInfo]: ...
+    def meshes(self) -> dict[str, MeshInfo]: ...
     @property
-    def fields(self) -> dict[str, MedFieldInfo]: ...
+    def fields(self) -> dict[str, FieldInfo]: ...
     def __len__(self) -> int: ...
 
 @final
-class MedFile:
-    def __new__(cls) -> MedFile: ...
+class TimelinePolicy:
     @staticmethod
-    def read(path: str, selection: _MedFileSelection = ...) -> MedFile: ...
+    def auto() -> TimelinePolicy: ...
+    @staticmethod
+    def require_common() -> TimelinePolicy: ...
+    @staticmethod
+    def from_field(name: str) -> TimelinePolicy: ...
+    @staticmethod
+    def explicit(points: Sequence[tuple[int, float]]) -> TimelinePolicy: ...
+
+@final
+class CgnsBoundaryCondition:
+    bc_type: str
+    location: str
+    family: str | None
+    def __new__(
+        cls, bc_type: str, location: str = "face", family: str | None = ...
+    ) -> CgnsBoundaryCondition: ...
+
+@final
+class CgnsSubRegion:
+    def __new__(cls) -> CgnsSubRegion: ...
+
+@final
+class CgnsFamily:
+    bc_type: str | None
+    def __new__(cls, bc_type: str | None = ...) -> CgnsFamily: ...
+
+@final
+class CgnsFieldTarget:
+    name: str | None
+    def __new__(cls, name: str | None = ...) -> CgnsFieldTarget: ...
+
+@final
+class VtkhdfCellMask:
+    name: str | None
+    def __new__(cls, name: str | None = ...) -> VtkhdfCellMask: ...
+
+@final
+class VtkhdfPointMask:
+    name: str | None
+    def __new__(cls, name: str | None = ...) -> VtkhdfPointMask: ...
+
+@final
+class CgnsReadOptions:
+    def __new__(
+        cls,
+        bc_to_groups: bool = ...,
+        subregions_to_groups: bool = ...,
+        families_to_groups: bool = ...,
+    ) -> CgnsReadOptions: ...
+
+@final
+class CgnsWriteOptions:
+    write_manifest: bool
+    def __new__(
+        cls,
+        groups: dict[str, Any] | None = ...,
+        default_group: Any = ...,
+        timeline: TimelinePolicy | str | None = ...,
+        missing_steps: str | float | None = ...,
+        write_manifest: bool = ...,
+    ) -> CgnsWriteOptions: ...
+
+@final
+class VtkhdfReadOptions:
+    def __new__(
+        cls,
+        cell_mask_fields: Sequence[str] | None = ...,
+        cell_mask_prefix: str | None = ...,
+        point_mask_fields: Sequence[str] | None = ...,
+    ) -> VtkhdfReadOptions: ...
+
+@final
+class VtkhdfWriteOptions:
+    write_manifest: bool
+    def __new__(
+        cls,
+        groups: dict[str, Any] | None = ...,
+        default_group: Any = ...,
+        timeline: TimelinePolicy | str | None = ...,
+        missing_steps: str | float | None = ...,
+        write_manifest: bool = ...,
+    ) -> VtkhdfWriteOptions: ...
+
+@final
+class MeshFile:
+    def __new__(cls) -> MeshFile: ...
+    @staticmethod
+    def read(
+        path: str,
+        selection: _FileSelection = ...,
+        options: Any = ...,
+    ) -> MeshFile: ...
     @staticmethod
     def read_mesh(
         path: str,
         mesh: str,
-        selection: _MedFieldSelection | EllipsisType | None = ...,
+        selection: _FieldSelection | EllipsisType | None = ...,
+        options: Any = ...,
     ) -> UMesh: ...
     @staticmethod
-    def inspect(path: str) -> MedFileStructure: ...
-    def write(self, path: str, mode: str = ...) -> None: ...
+    def inspect(path: str, options: Any = ...) -> FileStructure: ...
+    def write(self, path: str, mode: str = ..., options: Any = ...) -> None: ...
     def keys(self) -> list[str]: ...
     def values(self) -> list[UMesh]: ...
     def items(self) -> list[tuple[str, UMesh]]: ...

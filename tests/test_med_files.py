@@ -78,11 +78,11 @@ def _medcoupling_field_values(path):
     fields = {}
     for name in ffields.getFieldsNames():
         mts = ffields.getFieldWithName(name)
-        f = mts.field(1, 1, fum)
+        f = mts.field(1, 0, fum)
         vals = f.getArray().toNumPyArray()
         n_comp = f.getNumberOfComponents()
         per_type = {}
-        for code, ranges in mts.getFieldSplitedByType(1, 1):
+        for code, ranges in mts.getFieldSplitedByType(1, 0):
             chunks = [
                 np.asarray(vals[b:e]).reshape(-1, n_comp)
                 for (_ent, (b, e), *_r) in ranges

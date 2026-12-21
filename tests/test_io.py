@@ -182,7 +182,13 @@ def _field_group_mesh():
 def test_fields_groups_roundtrip(tmp_path, ext):
     m = _field_group_mesh()
     path = str(tmp_path / f"mesh.{ext}")
-    m.write(path)
+    container = mf.MeshFile()
+    container["mesh"] = m
+    if ext == "cgns":
+        opts = mf.CgnsWriteOptions(groups={"left": mf.CgnsSubRegion()})
+    else:
+        opts = mf.VtkhdfWriteOptions(groups={"left": mf.VtkhdfCellMask()})
+    container.write(path, mode="overwrite", options=opts)
 
     m2 = mf.UMesh.read(path)
     assert np.array_equal(
@@ -231,17 +237,18 @@ def test_med_node_field_roundtrip_with_unused_coords(tmp_path):
     )
 
 
-def test_cgns_skips_vector_fields(tmp_path):
+def test_cgns_vector_field_roundtrip(tmp_path):
     path = str(tmp_path / "vector.cgns")
     m = mf.UMesh(np.arange(30.0).reshape(10, 3))
+    values = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
     m.add_regular_block(
         "QUAD4",
         np.array([[0, 1, 2, 3], [1, 2, 3, 4]], dtype=np.uintp),
-        fields={"V": np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])},
+        fields={"V": values},
     )
     m.write(path)
     m2 = mf.UMesh.read(path)
-    assert "V" not in m2.fields
+    assert np.allclose(np.asarray(m2.fields["V"].values()["QUAD4"]), values)
 
 
 def test_vtkhdf_vector_field_roundtrip(tmp_path):
@@ -261,9 +268,12 @@ def test_cgns_rejects_unrepresentable_group_name(tmp_path):
     path = str(tmp_path / "bad-name.cgns")
     m = _field_group_mesh()
     m.groups["paroi_échauffée"] = {"QUAD4": np.array([0])}
+    container = mf.MeshFile()
+    container["mesh"] = m
+    opts = mf.CgnsWriteOptions(groups={"paroi_échauffée": mf.CgnsSubRegion()})
 
     with pytest.raises(ValueError, match="CGNS node name"):
-        m.write(path)
+        container.write(path, mode="overwrite", options=opts)
 
 
 def test_write_rejects_partially_defined_field(tmp_path):
@@ -306,7 +316,13 @@ def test_cgns_boundary_field_and_group_roundtrip(tmp_path):
         fields={"wall_flux": np.array([42.0])},
     )
     m.groups["bottom"] = {"QUAD4": np.array([0], dtype=np.uintp)}
-    m.write(path)
+    container = mf.MeshFile()
+    container["mesh"] = m
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(groups={"bottom": mf.CgnsSubRegion()}),
+    )
 
     m2 = mf.UMesh.read(path)
     assert np.array_equal(np.asarray(m2.fields["wall_flux"].values()["QUAD4"]), [42.0])

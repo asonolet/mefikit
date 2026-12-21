@@ -1,4 +1,4 @@
-//! MED file and selection bindings.
+//! Mesh-file and selection bindings.
 
 use std::collections::BTreeMap;
 
@@ -8,17 +8,17 @@ use mefikit::prelude as mf;
 
 use crate::error::boundary;
 use crate::ffi::bridge::{
-    MedElementCount, MedFieldInfo, MedMeshInfo, MedStepInfo, MedWriteMode, OptionalDimension,
+    ElementTypeCount, FileFieldInfo, MeshInfo, OptionalDimension, StepInfo, WriteMode,
 };
-use crate::ffi::{Error, MedFile, MedFileStructure, MedSelection, MeshSelection, UMesh};
+use crate::ffi::{Error, FileSelection, FileStructure, MeshFile, MeshSelection, UMesh};
 
-impl MedSelection {
+impl FileSelection {
     /// Selects every mesh, field and step.
     #[must_use]
     pub fn all() -> Box<Self> {
         Box::new(Self {
             all: true,
-            selection: mf::MedSelection::default(),
+            selection: mf::FileSelection::default(),
         })
     }
 
@@ -27,7 +27,7 @@ impl MedSelection {
     pub fn none() -> Box<Self> {
         Box::new(Self {
             all: false,
-            selection: mf::MedSelection::default(),
+            selection: mf::FileSelection::default(),
         })
     }
 
@@ -80,7 +80,7 @@ impl MedSelection {
     }
 
     /// Core selection, or `None` when everything is selected.
-    pub(crate) fn to_core(&self) -> Option<&mf::MedSelection> {
+    pub(crate) fn to_core(&self) -> Option<&mf::FileSelection> {
         (!self.all).then_some(&self.selection)
     }
 
@@ -169,11 +169,11 @@ impl MeshSelection {
     }
 }
 
-impl MedFile {
-    /// Reads every selected mesh from a MED file.
-    pub fn read(path: &str, selection: &MedSelection) -> Result<Box<Self>, Error> {
+impl MeshFile {
+    /// Reads every selected mesh from a mesh file.
+    pub fn read(path: &str, selection: &FileSelection) -> Result<Box<Self>, Error> {
         boundary(|| {
-            let file = mf::MedFile::read(path, selection.to_core())?;
+            let file = mf::MeshFile::read(path, selection.to_core(), None)?;
             let meshes = file
                 .meshes
                 .into_iter()
@@ -190,16 +190,16 @@ impl MedFile {
         selection: &MeshSelection,
     ) -> Result<Box<UMesh>, Error> {
         boundary(|| {
-            let mesh = mf::MedFile::read_mesh(path, mesh_name, selection.to_core())?;
+            let mesh = mf::MeshFile::read_mesh(path, mesh_name, selection.to_core(), None)?;
             Ok(Box::new(UMesh::from_core(mesh)))
         })
     }
 
-    /// Writes one named mesh to a MED file.
+    /// Writes one named mesh to a mesh file.
     pub fn write_mesh(
         path: &str,
         mesh_name: &str,
-        mode: MedWriteMode,
+        mode: WriteMode,
         mesh: &UMesh,
     ) -> Result<(), Error> {
         boundary(|| {
@@ -208,11 +208,11 @@ impl MedFile {
         })
     }
 
-    /// Reads MED metadata without loading mesh or field arrays.
-    pub fn inspect(path: &str) -> Result<Box<MedFileStructure>, Error> {
+    /// Reads file metadata without loading mesh or field arrays.
+    pub fn inspect(path: &str) -> Result<Box<FileStructure>, Error> {
         boundary(|| {
-            let structure = mf::MedFile::inspect(path)?;
-            Ok(Box::new(MedFileStructure { structure }))
+            let structure = mf::MeshFile::inspect(path, None)?;
+            Ok(Box::new(FileStructure { structure }))
         })
     }
 
@@ -225,7 +225,7 @@ impl MedFile {
     }
 
     /// Writes this container.
-    pub fn write(&self, path: &str, mode: MedWriteMode) -> Result<(), Error> {
+    pub fn write(&self, path: &str, mode: WriteMode) -> Result<(), Error> {
         boundary(|| {
             let meshes: Vec<(&str, &mf::UMesh)> = self
                 .meshes
@@ -270,7 +270,7 @@ impl MedFile {
     /// here instead.
     pub unsafe fn mesh<'a>(&'a self, name: &str) -> Result<&'a UMesh, Error> {
         self.meshes.get(name).ok_or_else(|| {
-            Error::InvalidArgument(format!("MED container has no mesh named {name:?}"))
+            Error::InvalidArgument(format!("file container has no mesh named {name:?}"))
         })
     }
 
@@ -283,7 +283,7 @@ impl MedFile {
     /// here instead.
     pub unsafe fn mesh_mut<'a>(&'a mut self, name: &str) -> Result<&'a mut UMesh, Error> {
         self.meshes.get_mut(name).ok_or_else(|| {
-            Error::InvalidArgument(format!("MED container has no mesh named {name:?}"))
+            Error::InvalidArgument(format!("file container has no mesh named {name:?}"))
         })
     }
 
@@ -296,12 +296,12 @@ impl MedFile {
     /// Removes a named mesh.
     pub fn remove(&mut self, name: &str) -> Result<(), Error> {
         self.meshes.remove(name).map(|_| ()).ok_or_else(|| {
-            Error::InvalidArgument(format!("MED container has no mesh named {name:?}"))
+            Error::InvalidArgument(format!("file container has no mesh named {name:?}"))
         })
     }
 }
 
-impl MedFileStructure {
+impl FileStructure {
     /// Number of meshes.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -328,7 +328,7 @@ impl MedFileStructure {
 
     /// Metadata for every mesh, in name order.
     #[must_use]
-    pub fn meshes(&self) -> Vec<MedMeshInfo> {
+    pub fn meshes(&self) -> Vec<MeshInfo> {
         self.structure
             .meshes
             .values()
@@ -339,7 +339,7 @@ impl MedFileStructure {
 
     /// Metadata for every field, in name order.
     #[must_use]
-    pub fn fields(&self) -> Vec<MedFieldInfo> {
+    pub fn fields(&self) -> Vec<FileFieldInfo> {
         self.structure
             .fields
             .values()
@@ -349,28 +349,28 @@ impl MedFileStructure {
     }
 
     /// Metadata for one named mesh.
-    pub fn mesh(&self, name: &str) -> Result<MedMeshInfo, Error> {
+    pub fn mesh(&self, name: &str) -> Result<MeshInfo, Error> {
         self.structure
             .meshes
             .get(name)
             .cloned()
             .map(Into::into)
-            .ok_or_else(|| Error::InvalidArgument(format!("MED file has no mesh named {name:?}")))
+            .ok_or_else(|| Error::InvalidArgument(format!("mesh file has no mesh named {name:?}")))
     }
 
     /// Metadata for one named field.
-    pub fn field(&self, name: &str) -> Result<MedFieldInfo, Error> {
+    pub fn field(&self, name: &str) -> Result<FileFieldInfo, Error> {
         self.structure
             .fields
             .get(name)
             .cloned()
             .map(Into::into)
-            .ok_or_else(|| Error::InvalidArgument(format!("MED file has no field named {name:?}")))
+            .ok_or_else(|| Error::InvalidArgument(format!("mesh file has no field named {name:?}")))
     }
 }
 
-impl From<mf::MedMeshInfo> for MedMeshInfo {
-    fn from(info: mf::MedMeshInfo) -> Self {
+impl From<mf::MeshInfo> for MeshInfo {
+    fn from(info: mf::MeshInfo) -> Self {
         Self {
             name: info.name,
             space_dimension: info.space_dimension,
@@ -379,7 +379,7 @@ impl From<mf::MedMeshInfo> for MedMeshInfo {
             element_types: info
                 .element_types
                 .into_iter()
-                .map(|(name, count)| MedElementCount { name, count })
+                .map(|(name, count)| ElementTypeCount { name, count })
                 .collect(),
             unsupported_element_types: info.unsupported_element_types,
             groups: info.groups,
@@ -387,24 +387,23 @@ impl From<mf::MedMeshInfo> for MedMeshInfo {
     }
 }
 
-impl From<mf::MedStepInfo> for MedStepInfo {
-    fn from(info: mf::MedStepInfo) -> Self {
+impl From<mf::StepInfo> for StepInfo {
+    fn from(info: mf::StepInfo) -> Self {
         Self {
             index: info.index,
-            iteration: info.iteration,
-            order: info.order,
             time: info.time,
         }
     }
 }
 
-impl From<mf::MedFieldInfo> for MedFieldInfo {
-    fn from(info: mf::MedFieldInfo) -> Self {
+impl From<mf::FieldInfo> for FileFieldInfo {
+    fn from(info: mf::FieldInfo) -> Self {
         Self {
             name: info.name,
             mesh_name: info.mesh_name,
-            dimension: OptionalDimension::from_core(info.dimension),
+            dimension: OptionalDimension::from_core(info.support.dimension()),
             components: info.components,
+            is_series: info.is_series,
             steps: info.steps.into_iter().map(Into::into).collect(),
         }
     }

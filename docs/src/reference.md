@@ -296,39 +296,43 @@ has no quadratic polygon type and raises `ValueError` for it. See the
 [Input/Output](./python_examples/input_output.md) notebook and the `.med`
 round-trip in [mefikit vs. medcoupling](./python_examples/compare_medcoupling.md).
 
-### Multi-mesh MED files
+### Multi-mesh mesh files
 
-`mf.MedFile` handles a complete `.med` file: named meshes, the fields of each
-mesh, time steps and element groups. A field belongs to one mesh and one
-topological dimension; field names are file-global, so the same name cannot be
-used on two meshes. `UMesh.read`/`write` remain the single-mesh convenience
-path and expect `.med` files with exactly one mesh.
+`mf.MeshFile` handles a complete `.med`, `.cgns` or `.vtkhdf` file: named
+meshes, the fields of each mesh, node fields, time steps and element groups.
+A field belongs to one mesh and one support (cell dimension or nodes); field
+names are file-global. `UMesh.read`/`write` remain the single-mesh convenience
+path and expect files with exactly one mesh.
 
 | Operation | Call |
 |---|---|
-| read the whole file | `container = mf.MedFile.read(path)` |
-| read one mesh directly | `mesh = mf.MedFile.read_mesh(path, "fluid")` |
-| metadata only | `structure = mf.MedFile.inspect(path)` |
+| read the whole file | `container = mf.MeshFile.read(path)` |
+| read one mesh directly | `mesh = mf.MeshFile.read_mesh(path, "fluid")` |
+| metadata only | `structure = mf.MeshFile.inspect(path)` |
 | write a new file | `container.write(path, mode="create")` |
 | replace a file | `container.write(path, mode="overwrite")` |
 | partial update | `container.write(path, mode="update")` |
 | add / replace a mesh | `container["fluid"] = mesh` |
 | list / index meshes | `container.keys()`, `container["fluid"]` |
 
-`inspect` returns `MedFileStructure` without loading coordinates or field
-arrays. `structure.meshes` maps mesh names to `MedMeshInfo`
-(`space_dimension`, `num_nodes`, `num_cells`, `element_types`,
-`unsupported_element_types`, `groups`); `structure.fields` maps field names to
-`MedFieldInfo` (`mesh_name`, `dimension`, `components`, `steps`). Each
-`MedStepInfo` carries the MED `iteration`, `order` and physical `time`.
-Unsupported MED element types (for example pyramids) are listed in
+`inspect` returns `FileStructure` without loading coordinates or field arrays.
+`structure.meshes` maps mesh names to `MeshInfo` (`space_dimension`,
+`num_nodes`, `num_cells`, `element_types`, `unsupported_element_types`,
+`groups`); `element_types` uses canonical mefikit names (`HEX8`, `QUAD4`, ...)
+for every format. `structure.fields` maps field names to `FieldInfo`
+(`mesh_name`, `support`, `dimension`, `components`, `is_series`, `steps`).
+Static fields have `is_series == false` and an empty `steps` list; time-series
+fields list their samples in field step order, each `StepInfo` carrying the
+zero-based `index` and physical `time`. Format-specific concepts such as MED
+iteration/sub-iteration are not exposed: the MED writer always writes
+`NOR=0`. Unsupported format element types are listed as opaque labels in
 `unsupported_element_types`; `read` skips them with a warning instead of
 failing.
 
 The `selection` argument of `read` is a dict keyed by mesh name:
 
 ```python
-container = mf.MedFile.read(
+container = mf.MeshFile.read(
     "case.med",
     {
         "fluid": {  # load this mesh ...
@@ -344,11 +348,69 @@ An empty outer dict loads no mesh. A mesh value of `None` loads every field and
 step; an empty dict loads only the mesh geometry and groups. Step selectors
 accept `None`/`...` (all steps), an integer (negative counts from the end), a
 Python `slice`, or a range/sequence of step indices. `read_mesh` takes the
-inner field dict directly: `mf.MedFile.read_mesh(path, "fluid", {"T": 0})`.
+inner field dict directly: `mf.MeshFile.read_mesh(path, "fluid", {"T": 0})`.
+Static fields accept `None`/`...` (load the field) or an empty sequence (skip
+it); selecting a step index or slice on a static field is an error.
 
-Update mode opens an existing file and replaces only the meshes present in the
-container; unloaded meshes and fields keep their on-disk data. Field names must
-be unique across the whole file.
+Update mode opens an existing file and replaces only the meshes/fields present
+in the container; unloaded meshes, fields and steps keep their on-disk data.
+
+### Standard CGNS and VTKHDF I/O
+
+CGNS and VTKHDF files contain standard nodes/datasets only. Element groups are
+converted explicitly at write time through format options:
+
+```python
+container = mf.MeshFile()
+container["fluid"] = mesh
+
+# CGNS: groups become standard ZoneBC_t / ZoneSubRegion_t nodes.
+container.write(
+    "case.cgns",
+    mode="overwrite",
+    options=mf.CgnsWriteOptions(
+        groups={
+            "wall": mf.CgnsBoundaryCondition("BCWall", location="face"),
+            "inlet": mf.CgnsBoundaryCondition("BCInflow", location="vertex"),
+            "source": mf.CgnsSubRegion(),
+        },
+        timeline=mf.TimelinePolicy.auto(),
+        missing_steps="nan",
+    ),
+)
+
+# VTKHDF: groups become standard CellData 0/1 masks.
+container.write(
+    "case.vtkhdf",
+    mode="overwrite",
+    options=mf.VtkhdfWriteOptions(
+        groups={"wall": mf.VtkhdfCellMask(), "source": mf.VtkhdfCellMask()},
+    ),
+)
+```
+
+The resolved mesh timeline is the union of the time-series field steps by
+default, with a warning when fields have different step lists and a documented
+fallback for missing VTKHDF steps (`missing_steps="nan"`, `"previous"`, a
+constant, or `"drop"`). Use `mf.TimelinePolicy.require_common()`,
+`from_field("T")` or `explicit([(0, 0.0), ...])` to control it explicitly.
+
+Mefikit-written files carry a small standard-valid manifest (CGNS
+`Descriptor_t`, VTKHDF top-level `/Mefikit` group outside `/VTKHDF`) recording
+the conversions; reading them inverts the conversions automatically. For
+third-party files, reading only standard geometry/fields/steps by default;
+non-standard conversions must be requested explicitly:
+
+```python
+container = mf.MeshFile.read(
+    "third_party.cgns",
+    options=mf.CgnsReadOptions(bc_to_groups=True, subregions_to_groups=True),
+)
+container = mf.MeshFile.read(
+    "third_party.vtkhdf",
+    options=mf.VtkhdfReadOptions(cell_mask_fields=["group_wall"]),
+)
+```
 
 ## Field transfers
 
