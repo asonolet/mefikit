@@ -401,3 +401,305 @@ def test_cgns_vertex_bc_and_standard_structure(tmp_path):
         )
         # No old mefikit group descriptor/extension nodes.
         assert "MefikitGroup" not in sub
+
+
+def test_cgns_heterogeneous_location_timelines_roundtrip(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["T_step_0_time_0"] = {"QUAD4": np.array([1.0])}
+    mesh.node_fields["N_step_0_time_1"] = np.array([1.0, 2.0, 3.0, 4.0])
+    path = str(tmp_path / "hetero.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite")
+
+    structure = mf.MeshFile.inspect(path)
+    assert [(s.index, s.time) for s in structure.fields["T"].steps] == [(0, 0.0)]
+    assert [(s.index, s.time) for s in structure.fields["N"].steps] == [(0, 1.0)]
+
+    loaded = mf.MeshFile.read(path)["mesh"]
+    assert set(loaded.fields) == {"T_step_0_time_0"}
+    assert set(loaded.node_fields) == {"N_step_0_time_1"}
+
+    partial = mf.MeshFile.read(path, {"mesh": {"N": -1}})["mesh"]
+    assert set(partial.fields) == set()
+    assert set(partial.node_fields) == {"N_step_0_time_1"}
+    np.testing.assert_allclose(
+        np.asarray(partial.node_fields["N_step_0_time_1"].numpy()).ravel(),
+        [1.0, 2.0, 3.0, 4.0],
+    )
+
+
+def test_vertex_bc_and_point_mask_top_dim_group_roundtrip(tmp_path):
+    coords = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("HEX8", np.array([[0, 1, 2, 3, 4, 5, 6, 7]], dtype=np.uintp))
+    mesh.groups["wall"] = {"HEX8": [0]}
+
+    for ext, options in [
+        (
+            "cgns",
+            mf.CgnsWriteOptions(
+                groups={"wall": mf.CgnsBoundaryCondition("BCWall", location="vertex")}
+            ),
+        ),
+        (
+            "vtkhdf",
+            mf.VtkhdfWriteOptions(groups={"wall": mf.VtkhdfPointMask()}),
+        ),
+    ]:
+        path = str(tmp_path / f"topdim.{ext}")
+        container = mf.MeshFile()
+        container["mesh"] = mesh
+        container.write(path, mode="overwrite", options=options)
+        structure = mf.MeshFile.inspect(path)
+        assert structure.meshes["mesh"].groups == ["wall"]
+        loaded = mf.MeshFile.read(path)["mesh"]
+        assert set(loaded.groups) == {"wall"}
+        assert list(loaded.groups["wall"].ids()["HEX8"]) == [0]
+
+
+def test_vtkhdf_previous_fill_before_first_step_is_nan(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["T_step_0_time_1"] = {"QUAD4": np.array([5.0])}
+    path = str(tmp_path / "previous.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        container.write(
+            path,
+            mode="overwrite",
+            options=mf.VtkhdfWriteOptions(
+                timeline=mf.TimelinePolicy.explicit([(0, 0.0), (0, 1.0)]),
+                missing_steps="previous",
+            ),
+        )
+    with h5py.File(path, "r") as handle:
+        values = handle["VTKHDF/CellData/T"][()]
+    assert np.isnan(values[0])
+    np.testing.assert_allclose(values[1], 5.0)
+
+
+def test_vtkhdf_mask_read_options_merge_with_manifest_and_prefix(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["mask_extra"] = {"QUAD4": np.array([1.0])}
+    path = str(tmp_path / "mask-option.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite")
+
+    options = mf.VtkhdfReadOptions(cell_mask_fields=["mask_extra"])
+    structure = mf.MeshFile.inspect(path, options=options)
+    assert structure.meshes["mesh"].groups == ["mask_extra"]
+    assert "mask_extra" not in structure.fields
+    loaded = mf.MeshFile.read(path, options=options)["mesh"]
+    assert set(loaded.groups) == {"mask_extra"}
+    assert list(loaded.groups["mask_extra"].ids()["QUAD4"]) == [0]
+    assert "mask_extra" not in loaded.fields
+
+    mesh2 = mf.UMesh(coords)
+    mesh2.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh2.groups["wall"] = {"QUAD4": [0]}
+    path2 = str(tmp_path / "mask-prefix.vtkhdf")
+    container2 = mf.MeshFile()
+    container2["mesh"] = mesh2
+    container2.write(
+        path2,
+        mode="overwrite",
+        options=mf.VtkhdfWriteOptions(
+            groups={"wall": mf.VtkhdfCellMask()}, write_manifest=False
+        ),
+    )
+    prefix_options = mf.VtkhdfReadOptions(cell_mask_prefix="group_")
+    structure2 = mf.MeshFile.inspect(path2, options=prefix_options)
+    assert structure2.meshes["mesh"].groups == ["wall"]
+    loaded2 = mf.MeshFile.read(path2, options=prefix_options)["mesh"]
+    assert set(loaded2.groups) == {"wall"}
+
+
+def test_cgns_scalar_arrays_for_vector_and_tensor_fields(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["velocity"] = {"QUAD4": np.array([[1.0, 2.0, 3.0]])}
+    mesh.fields["tensor"] = {"QUAD4": np.array([[[1.0, 2.0], [3.0, 4.0]]])}
+    for t, value in [(0.0, [1.0, 2.0, 3.0]), (0.5, [4.0, 5.0, 6.0])]:
+        mesh.time_series["vel"].add({"QUAD4": np.array([value], dtype=float)}, time=t)
+    path = str(tmp_path / "components.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        container.write(path, mode="overwrite")
+
+    with h5py.File(path, "r") as handle:
+        zone = handle["mesh/mesh"]
+        for solution_name in zone:
+            solution = zone[solution_name]
+            if solution.attrs.get("label") != np.bytes_(b"FlowSolution_t"):
+                continue
+            for child_name in solution:
+                child = solution[child_name]
+                if child.attrs.get("label") == np.bytes_(b"DataArray_t"):
+                    assert child[" data"].ndim == 1
+
+    loaded = mf.MeshFile.read(path)["mesh"]
+    np.testing.assert_allclose(
+        np.asarray(loaded.fields["velocity"].values()["QUAD4"]),
+        [[1.0, 2.0, 3.0]],
+    )
+    np.testing.assert_allclose(
+        np.asarray(loaded.fields["tensor"].values()["QUAD4"]),
+        [[[1.0, 2.0], [3.0, 4.0]]],
+    )
+    assert loaded.time_series["vel"].times() == [0.0, 0.5]
+    np.testing.assert_allclose(
+        np.asarray(loaded.time_series["vel"].at_time(0.5).values()["QUAD4"]),
+        [[4.0, 5.0, 6.0]],
+    )
+
+
+def test_cgns_lower_dim_fields_use_cellcenter_pointlist(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array(
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [2.0, 0.0], [2.0, 1.0]]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uintp)
+    )
+    mesh.add_regular_block("SEG2", np.array([[0, 1], [1, 4]], dtype=np.uintp))
+    mesh.fields["flux"] = {"SEG2": np.array([3.0, 4.0])}
+    path = str(tmp_path / "lower-dim.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        container.write(path, mode="overwrite")
+    with h5py.File(path, "r") as handle:
+        solutions = [
+            handle["mesh/mesh"][name]
+            for name in handle["mesh/mesh"]
+            if handle["mesh/mesh"][name].attrs.get("label")
+            == np.bytes_(b"FlowSolution_t")
+            and "flux" in handle["mesh/mesh"][name]
+        ]
+        assert len(solutions) == 1
+        solution = solutions[0]
+        assert bytes(solution["GridLocation/ data"][()]).strip() == b"CellCenter"
+        assert solution["PointList"].attrs["label"] == np.bytes_(b"IndexArray_t")
+        assert list(solution["PointList/ data"][()].ravel()) == [1, 2]
+    loaded = mf.MeshFile.read(path)["mesh"]
+    np.testing.assert_allclose(
+        np.asarray(loaded.fields["flux"].values()["SEG2"]), [3.0, 4.0]
+    )
+
+
+def _canonical_phed_faces(data, offsets):
+    cells = []
+    previous = 0
+    for end in offsets:
+        cell = data[previous:end]
+        previous = end
+        faces = []
+        for face in np.split(cell, np.flatnonzero(cell == np.iinfo(np.uintp).max)):
+            face = [int(node) for node in face if node != np.iinfo(np.uintp).max]
+            if not face:
+                continue
+            start = face.index(min(face))
+            # Keep the orientation but normalize the cyclic starting vertex.
+            faces.append(tuple(face[start:] + face[:start]))
+        cells.append(sorted(faces))
+    return cells
+
+
+def test_standard_polyhedron_roundtrip(tmp_path):
+    mesh = mf.build_cmesh(
+        np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3), [0.0, 1.0]
+    ).polyze()
+    original_data, original_offsets = mesh.blocks()["PHED"]
+    expected = _canonical_phed_faces(original_data, original_offsets)
+    for ext in ("cgns", "vtkhdf"):
+        path = str(tmp_path / f"poly.{ext}")
+        container = mf.MeshFile()
+        container["mesh"] = mesh
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            container.write(path, mode="overwrite")
+        loaded = mf.MeshFile.read(path)["mesh"]
+        assert loaded.block_types() == ["PHED"]
+        assert loaded.num_elements() == mesh.num_elements()
+        data, offsets = loaded.blocks()["PHED"]
+        np.testing.assert_array_equal(offsets, original_offsets)
+        assert _canonical_phed_faces(data, offsets) == expected
+
+
+def test_vtkhdf_composite_temporal_timelines_aligned(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+
+    def make(field, times):
+        mesh = mf.UMesh(coords)
+        mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+        for time in times:
+            mesh.time_series[field].add({"QUAD4": np.array([time])}, time=time)
+        return mesh
+
+    container = mf.MeshFile()
+    container["a"] = make("TA", [0.0, 1.0])
+    container["b"] = make("TB", [0.0, 2.0])
+    path = str(tmp_path / "composite-temporal.vtkhdf")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        container.write(path, mode="overwrite")
+
+    with h5py.File(path, "r") as handle:
+        vtk = handle["VTKHDF"]
+        assert bytes(vtk.attrs["Type"]) == b"MultiBlockDataSet"
+        values_a = vtk["a/Steps/Values"][()]
+        values_b = vtk["b/Steps/Values"][()]
+        np.testing.assert_allclose(values_a, [0.0, 1.0, 2.0])
+        np.testing.assert_allclose(values_b, values_a)
+
+    loaded = mf.MeshFile.read(path)
+    assert loaded["a"].time_series["TA"].times() == [0.0, 1.0]
+    assert loaded["b"].time_series["TB"].times() == [0.0, 2.0]
+
+
+def test_vtkhdf_flattens_tensor_arrays_and_restores_shape(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["tensor"] = {"QUAD4": np.array([[[1.0, 2.0], [3.0, 4.0]]])}
+    path = str(tmp_path / "tensor.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite")
+    with h5py.File(path, "r") as handle:
+        assert handle["VTKHDF/CellData/tensor"].shape == (1, 4)
+    loaded = mf.MeshFile.read(path)["mesh"]
+    assert np.asarray(loaded.fields["tensor"].values()["QUAD4"]).shape == (1, 2, 2)
+    np.testing.assert_allclose(
+        np.asarray(loaded.fields["tensor"].values()["QUAD4"]),
+        [[[1.0, 2.0], [3.0, 4.0]]],
+    )

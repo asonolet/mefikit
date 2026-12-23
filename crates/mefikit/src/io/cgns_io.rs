@@ -305,12 +305,17 @@ fn add_element_with_id(
     elements.insert_1based(global_1based, element_type, local);
 }
 
-fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIOError> {
+fn read_elements(
+    mesh: &mut UMesh,
+    zone: &Group,
+    omit_polyhedron_faces: bool,
+) -> Result<ElementMap, MefikitIOError> {
     let el_group = children_with_label(zone, "Elements_t")?;
     let mut elements = ElementMap::default();
 
     let mut pgon_offsets: Option<Vec<i64>> = None;
     let mut pgon_conn: Option<Vec<i64>> = None;
+    let mut pgon_range: Option<[i64; 2]> = None;
     let mut phed_offsets: Option<Vec<i64>> = None;
     let mut phed_conn: Option<Vec<i64>> = None;
     let mut phed_range: Option<[i64; 2]> = None;
@@ -329,21 +334,24 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
                     MefikitIOError::MalformedFile("PGON missing ElementStartOffset".to_string())
                 })?;
                 let n_cells = (range[1] - range[0] + 1) as usize;
-                for i in 0..n_cells {
-                    let start = offsets[i] as usize;
-                    let end = offsets[i + 1] as usize;
-                    let nodes: Vec<usize> =
-                        conn[start..end].iter().map(|&v| (v as usize) - 1).collect();
-                    add_element_with_id(
-                        mesh,
-                        &mut elements,
-                        ElementType::PGON,
-                        &nodes,
-                        range[0] + i as i64,
-                    );
+                if !omit_polyhedron_faces {
+                    for i in 0..n_cells {
+                        let start = offsets[i] as usize;
+                        let end = offsets[i + 1] as usize;
+                        let nodes: Vec<usize> =
+                            conn[start..end].iter().map(|&v| (v as usize) - 1).collect();
+                        add_element_with_id(
+                            mesh,
+                            &mut elements,
+                            ElementType::PGON,
+                            &nodes,
+                            range[0] + i as i64,
+                        );
+                    }
                 }
                 pgon_offsets = Some(offsets);
                 pgon_conn = Some(conn);
+                pgon_range = Some(range);
             }
             ElementType::PHED => {
                 phed_conn = Some(read_element_connectivity(element)?);
@@ -371,17 +379,31 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
         }
     }
 
-    if let (Some(p_off), Some(p_conn), Some(f_off), Some(f_conn), Some(f_range)) =
-        (phed_offsets, phed_conn, pgon_offsets, pgon_conn, phed_range)
-    {
+    if let (Some(p_off), Some(p_conn), Some(f_off), Some(f_conn), Some(f_range), Some(f_irange)) = (
+        phed_offsets,
+        phed_conn,
+        pgon_offsets,
+        pgon_conn,
+        phed_range,
+        pgon_range,
+    ) {
         let n_cells = p_off.len() - 1;
+        let n_faces = f_off.len().saturating_sub(1);
         for i in 0..n_cells {
             let start = p_off[i] as usize;
             let end = p_off[i + 1] as usize;
             let mut cell_nodes: Vec<usize> = Vec::new();
-            for &face_ref in &p_conn[start..end] {
+            let cell_faces = &p_conn[start..end];
+            for (face_pos, &face_ref) in cell_faces.iter().enumerate() {
                 let reversed = face_ref < 0;
-                let face_index = (face_ref.unsigned_abs() as usize) - 1;
+                let face_global = face_ref.unsigned_abs() as usize;
+                let face_start = f_irange[0].max(1) as usize;
+                if face_global < face_start || face_global - face_start >= n_faces {
+                    return Err(MefikitIOError::MalformedFile(format!(
+                        "PHED face reference {face_ref} is outside the PGON element range"
+                    )));
+                }
+                let face_index = face_global - face_start;
                 let node_start = f_off[face_index] as usize;
                 let node_end = f_off[face_index + 1] as usize;
                 let face: Vec<usize> = f_conn[node_start..node_end]
@@ -393,7 +415,9 @@ fn read_elements(mesh: &mut UMesh, zone: &Group) -> Result<ElementMap, MefikitIO
                 } else {
                     cell_nodes.extend(face.iter());
                 }
-                cell_nodes.push(usize::MAX);
+                if face_pos + 1 < cell_faces.len() {
+                    cell_nodes.push(usize::MAX);
+                }
             }
             add_element_with_id(
                 mesh,
@@ -428,13 +452,44 @@ fn grid_location_dim(location: &str, cell_dim: Dimension) -> Option<Dimension> {
     }
 }
 
-fn location_suffix(location: &str) -> &'static str {
-    match location {
-        "Vertex" => "V",
-        "CellCenter" => "C",
-        "FaceCenter" | "IFaceCenter" | "JFaceCenter" | "KFaceCenter" => "F",
-        "EdgeCenter" => "E",
-        _ => "X",
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum CgnsSolutionLocation {
+    Vertex,
+    Cells(Dimension),
+}
+
+impl CgnsSolutionLocation {
+    fn grid_location(self) -> &'static str {
+        match self {
+            Self::Vertex => "Vertex",
+            Self::Cells(_) => "CellCenter",
+        }
+    }
+
+    fn suffix(self, cell_dim: Dimension) -> String {
+        match self {
+            Self::Vertex => "V".to_string(),
+            Self::Cells(dim) if dim == cell_dim => "C".to_string(),
+            Self::Cells(dim) => format!("C{}", u8::from(dim)),
+        }
+    }
+
+    fn priority(self) -> u8 {
+        match self {
+            Self::Cells(Dimension::D3) => 0,
+            Self::Cells(Dimension::D2) => 1,
+            Self::Cells(Dimension::D1) => 2,
+            Self::Cells(Dimension::D0) => 3,
+            Self::Vertex => 4,
+        }
+    }
+}
+
+fn cgns_solution_location(spec: &FieldSpec) -> Option<CgnsSolutionLocation> {
+    match spec.support {
+        SeriesSupport::Node => Some(CgnsSolutionLocation::Vertex),
+        SeriesSupport::Cells(Dimension::D0) => None,
+        SeriesSupport::Cells(dim) => Some(CgnsSolutionLocation::Cells(dim)),
     }
 }
 
@@ -590,10 +645,10 @@ fn write_zone(
     validate_cgns_name(name)?;
     let zone = base.create_group(name)?;
     write_node_attrs(&zone, name, "Zone_t", "I8", 1)?;
-    zone.new_dataset::<i32>()
+    zone.new_dataset::<i64>()
         .shape([3, 1])
         .create(" data")?
-        .write(&arr2(&[[n_vertices as i32], [n_cells as i32], [0_i32]]))?;
+        .write(&arr2(&[[n_vertices as i64], [n_cells as i64], [0_i64]]))?;
     let zt = zone.create_group("ZoneType")?;
     write_node_attrs(&zt, "ZoneType", "ZoneType_t", "C1", 1)?;
     write_c1_data(&zt, "Unstructured")?;
@@ -656,7 +711,7 @@ fn face_orientation(canon: &[usize], face: &[usize]) -> i64 {
     }
 }
 
-fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> {
+fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<bool, MefikitIOError> {
     let mut ranges: Vec<(ElementType, i64, i64)> = Vec::new();
     let mut start = 1_i64;
     for (et, block) in mesh.blocks() {
@@ -665,6 +720,7 @@ fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> 
         start += n;
     }
     let mut face_map: BTreeMap<Vec<usize>, (i64, Vec<usize>)> = BTreeMap::new();
+    let mut synthetic_faces: Vec<Vec<usize>> = Vec::new();
     if let Some(&(_, pgon_start, _)) = ranges.iter().find(|(et, _, _)| *et == ElementType::PGON) {
         let block = mesh.block(ElementType::PGON).unwrap();
         for (i, el) in block.iter(mesh.coords()).enumerate() {
@@ -673,6 +729,27 @@ fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> 
             key.sort_unstable();
             face_map.insert(key, (pgon_start + i as i64, conn));
         }
+    } else if let Some(phed) = mesh.block(ElementType::PHED) {
+        // CGNS requires NFACE_n cells to reference face elements in an NGON_n
+        // section. When the mesh has no explicit PGON block, materialize the
+        // unique PHED faces as an NGON_n section and record it in the manifest
+        // so reading does not expose those helper elements as mesh cells.
+        let mut face_ids: BTreeMap<Vec<usize>, (i64, Vec<usize>)> = BTreeMap::new();
+        for el in phed.iter(mesh.coords()) {
+            for face in el.connectivity().split(|&x| x == usize::MAX) {
+                if face.is_empty() {
+                    continue;
+                }
+                let mut key = face.to_vec();
+                key.sort_unstable();
+                if let std::collections::btree_map::Entry::Vacant(slot) = face_ids.entry(key) {
+                    let index = synthetic_faces.len() as i64;
+                    slot.insert((start + index, face.to_vec()));
+                    synthetic_faces.push(face.to_vec());
+                }
+            }
+        }
+        face_map = face_ids;
     }
     for (et, r_start, r_end) in ranges {
         let block = mesh.block(et).unwrap();
@@ -743,7 +820,31 @@ fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> 
             }
         }
     }
-    Ok(())
+    if !synthetic_faces.is_empty() {
+        let section = zone.create_group("NGON_Faces")?;
+        write_node_attrs(&section, "NGON_Faces", "Elements_t", "I4", 1)?;
+        section
+            .new_dataset::<i32>()
+            .shape([2])
+            .create(" data")?
+            .write(&arr1(&[22_i32, 0_i32]))?;
+        let er = section.create_group("ElementRange")?;
+        write_node_attrs(&er, "ElementRange", "IndexRange_t", "I8", 1)?;
+        er.new_dataset::<i64>()
+            .shape([2])
+            .create(" data")?
+            .write(&arr1(&[start, start + synthetic_faces.len() as i64 - 1]))?;
+        let mut conn: Vec<i64> = Vec::new();
+        let mut offsets: Vec<i64> = vec![0];
+        for face in &synthetic_faces {
+            for &node in face {
+                conn.push(node as i64 + 1);
+            }
+            offsets.push(conn.len() as i64);
+        }
+        write_conn_and_offset(&section, &conn, &offsets)?;
+    }
+    Ok(!synthetic_faces.is_empty())
 }
 
 fn write_char_pointer_array(
@@ -803,11 +904,42 @@ fn read_char_pointer_array(group: &Group) -> Result<Vec<String>, MefikitIOError>
 fn read_data_array_f64(node: &Group) -> Result<ArrayD<f64>, MefikitIOError> {
     let ds = node.dataset(" data")?;
     let shape = ds.shape();
-    let data: Vec<f64> = ds
-        .as_reader()
-        .read_dyn::<f64>()?
-        .into_raw_vec_and_offset()
-        .0;
+    let type_attr = node
+        .attr("type")
+        .and_then(|a| a.as_reader().read_scalar::<FixedAscii<8>>())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|_| "R8".to_string());
+    let type_name = type_attr.trim().trim_matches('\0');
+    let data: Vec<f64> = if type_name.starts_with("R4") {
+        ds.as_reader()
+            .read_dyn::<f32>()?
+            .into_raw_vec_and_offset()
+            .0
+            .into_iter()
+            .map(f64::from)
+            .collect()
+    } else if type_name.starts_with("I4") {
+        ds.as_reader()
+            .read_dyn::<i32>()?
+            .into_raw_vec_and_offset()
+            .0
+            .into_iter()
+            .map(f64::from)
+            .collect()
+    } else if type_name.starts_with("I8") {
+        ds.as_reader()
+            .read_dyn::<i64>()?
+            .into_raw_vec_and_offset()
+            .0
+            .into_iter()
+            .map(|v| v as f64)
+            .collect()
+    } else {
+        ds.as_reader()
+            .read_dyn::<f64>()?
+            .into_raw_vec_and_offset()
+            .0
+    };
     ArrayD::from_shape_vec(IxDyn(&shape), data)
         .map_err(|e| MefikitIOError::MalformedFile(format!("invalid data array shape: {e}")))
 }
@@ -922,13 +1054,10 @@ fn read_time_metadata(base: &Group, zone: &Group) -> Result<Option<SolutionTime>
         return Ok(None);
     }
     let times = if let Ok(tv) = bid.group("TimeValues") {
-        let data: Vec<f64> = tv
-            .dataset(" data")?
-            .as_reader()
-            .read_dyn::<f64>()?
-            .into_raw_vec_and_offset()
-            .0;
-        data
+        read_data_array_f64(&tv)?
+            .iter()
+            .copied()
+            .collect::<Vec<f64>>()
     } else {
         (0..n_steps).map(|i| i as f64).collect()
     };
@@ -993,18 +1122,109 @@ struct CgnsFieldSteps {
     steps: Vec<CgnsFieldStep>,
 }
 
+fn cgns_array_to_base_map(manifest: Option<&MeshManifest>) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Some(m) = manifest {
+        for (base, rec) in &m.fields {
+            if rec.component_names.is_empty() {
+                map.insert(base.clone(), base.clone());
+            } else {
+                for name in &rec.component_names {
+                    map.insert(name.clone(), base.clone());
+                }
+            }
+        }
+    }
+    map
+}
+
+fn cgns_record_component_names(base: &str, rec: &FieldRecord) -> Vec<String> {
+    if rec.component_names.is_empty() {
+        vec![base.to_string()]
+    } else {
+        rec.component_names.clone()
+    }
+}
+
+fn cgns_support_from_record(support: SupportRecord) -> Result<FieldSupport, MefikitIOError> {
+    match support {
+        SupportRecord::Nodes => Ok(FieldSupport::Nodes),
+        SupportRecord::Cells { dimension } => {
+            let dim = Dimension::try_from(dimension as u8).map_err(MefikitIOError::Parse)?;
+            Ok(FieldSupport::Cells(dim))
+        }
+    }
+}
+
+fn cgns_series_support(support: FieldSupport) -> SeriesSupport {
+    match support {
+        FieldSupport::Nodes => SeriesSupport::Node,
+        FieldSupport::Cells(dim) => SeriesSupport::Cells(dim),
+    }
+}
+
+fn cgns_record_components(rec: &FieldRecord) -> usize {
+    if rec.trailing_shape.is_empty() {
+        rec.component_names.len().max(1)
+    } else {
+        rec.trailing_shape.iter().product::<usize>().max(1)
+    }
+}
+
+fn combine_cgns_components(comps: &[ArrayD<f64>], trailing_shape: &[usize]) -> Option<ArrayD<f64>> {
+    let first = comps.first()?;
+    let n_rows = *first.shape().first()?;
+    if comps
+        .iter()
+        .any(|c| c.ndim() != 1 || c.shape()[0] != n_rows)
+    {
+        return None;
+    }
+    let n_comp = comps.len();
+    if n_comp == 1 && trailing_shape.is_empty() {
+        return Some(comps[0].clone());
+    }
+    let trailing: Vec<usize> = if trailing_shape.is_empty() {
+        vec![n_comp]
+    } else {
+        trailing_shape.to_vec()
+    };
+    if trailing.iter().product::<usize>() != n_comp {
+        return None;
+    }
+    let mut shape = vec![n_rows];
+    shape.extend_from_slice(&trailing);
+    let values: Vec<f64> = if n_comp == 1 {
+        comps[0].iter().copied().collect()
+    } else {
+        let mut values = Vec::with_capacity(n_rows * n_comp);
+        for row in 0..n_rows {
+            for comp in comps {
+                values.push(comp[[row]]);
+            }
+        }
+        values
+    };
+    ArrayD::from_shape_vec(IxDyn(&shape), values).ok()
+}
+
 /// Builds the canonical per-field step list used by both inspect and partial reads.
 fn collect_cgns_field_steps(
     zone: &Group,
     time_meta: Option<&SolutionTime>,
     manifest: Option<&MeshManifest>,
 ) -> Result<BTreeMap<String, CgnsFieldSteps>, MefikitIOError> {
+    let array_to_base = cgns_array_to_base_map(manifest);
     let mut occurrences: BTreeMap<String, Vec<Option<(usize, TimePoint)>>> = BTreeMap::new();
     for solution in children_with_label(zone, "FlowSolution_t")? {
         let sol_name = cgns_name(&solution)?;
         let tp = time_meta.and_then(|tm| tm.by_name.get(&sol_name).cloned());
         for data_array in children_with_label(&solution, "DataArray_t")? {
-            let name = cgns_name(&data_array)?;
+            let array_name = cgns_name(&data_array)?;
+            let name = array_to_base
+                .get(&array_name)
+                .cloned()
+                .unwrap_or(array_name);
             occurrences.entry(name).or_default().push(tp.clone());
         }
     }
@@ -1063,6 +1283,128 @@ fn cgns_field_step_index(
         .position(|step| step.timeline_index == Some(*timeline_index) && step.point.same(point))
 }
 
+fn cgns_record_selected(
+    selection: Option<&BTreeMap<String, FieldStepSelection>>,
+    field_steps: &BTreeMap<String, CgnsFieldSteps>,
+    field_name: &str,
+    time_point: Option<&(usize, TimePoint)>,
+) -> bool {
+    let Some(fields) = selection else {
+        return true;
+    };
+    let Some(choice) = fields.get(field_name) else {
+        return false;
+    };
+    match choice {
+        FieldStepSelection::Static(false) => false,
+        FieldStepSelection::Static(true) => true,
+        FieldStepSelection::Indices(chosen) => {
+            let step_idx = field_steps
+                .get(field_name)
+                .and_then(|meta| cgns_field_step_index(meta, time_point))
+                .unwrap_or(0);
+            chosen.contains(&step_idx)
+        }
+    }
+}
+
+fn cgns_field_support_for_solution(
+    location: &str,
+    point_list: Option<&[usize]>,
+    elements: &ElementMap,
+    cell_dim: Dimension,
+) -> Option<FieldSupport> {
+    if location == "Vertex" {
+        return Some(FieldSupport::Nodes);
+    }
+    let by_location = match location {
+        "FaceCenter" | "IFaceCenter" | "JFaceCenter" | "KFaceCenter" => Some(Dimension::D2),
+        "EdgeCenter" => Some(Dimension::D1),
+        "CellCenter" => None,
+        _ => return None,
+    };
+    if let Some(dim) = by_location {
+        return Some(FieldSupport::Cells(dim));
+    }
+    if let Some(list) = point_list {
+        let rows = elements.rows(list.iter().copied())?;
+        let mut dims = rows.iter().map(|(et, _)| et.dimension());
+        let first = dims.next()?;
+        if dims.all(|dim| dim == first) {
+            Some(FieldSupport::Cells(first))
+        } else {
+            None
+        }
+    } else {
+        Some(FieldSupport::Cells(cell_dim))
+    }
+}
+
+struct SolutionGeometry<'a> {
+    elements: &'a ElementMap,
+    node_ids: &'a [usize],
+    cell_dim: Dimension,
+}
+
+fn attach_cgns_field(
+    mesh: &mut UMesh,
+    geometry: &SolutionGeometry<'_>,
+    location: &str,
+    point_list: Option<&[usize]>,
+    support: FieldSupport,
+    field_name: &str,
+    data: &ArrayD<f64>,
+) -> Result<(), MefikitIOError> {
+    let SolutionGeometry {
+        elements,
+        node_ids,
+        cell_dim,
+    } = *geometry;
+    if data.ndim() == 0 {
+        return Ok(());
+    }
+    match support {
+        FieldSupport::Nodes => {
+            let n_nodes = geometry_n_nodes(mesh);
+            let trailing: Vec<usize> = data.shape()[1..].to_vec();
+            let mut shape = vec![n_nodes];
+            shape.extend_from_slice(&trailing);
+            let mut full = ArrayD::from_elem(IxDyn(&shape), f64::NAN);
+            let rows: Vec<usize> = point_list.map_or_else(|| node_ids.to_vec(), |l| l.to_vec());
+            if data.shape()[0] != rows.len() {
+                return Ok(());
+            }
+            for (row, &node) in rows.iter().enumerate() {
+                if node < n_nodes {
+                    full.index_axis_mut(ndarray::Axis(0), node)
+                        .assign(&data.index_axis(ndarray::Axis(0), row));
+                }
+            }
+            mesh.set_node_field_from_coords(field_name, full.view())
+                .map_err(MefikitIOError::InvalidMesh)?;
+        }
+        FieldSupport::Cells(dim) => {
+            let rows: Vec<(ElementType, usize)> = match point_list {
+                Some(list) => {
+                    let Some(rows) = elements.rows(list.iter().copied()) else {
+                        return Ok(());
+                    };
+                    rows
+                }
+                None if location == "CellCenter" && dim == cell_dim => elements.rows_of_dim(dim),
+                None => elements.rows_of_dim(dim),
+            };
+            if rows.is_empty() {
+                return Ok(());
+            }
+            if let Ok(field) = field_from_type_local_rows(mesh, dim, &data.view(), &rows) {
+                mesh.update_field(field_name, field);
+            }
+        }
+    }
+    Ok(())
+}
+
 struct SolutionReadContext<'a> {
     elements: &'a ElementMap,
     node_ids: &'a [usize],
@@ -1087,6 +1429,13 @@ fn read_solution_fields(
         manifest,
         field_steps,
     } = *ctx;
+    let array_to_base = cgns_array_to_base_map(manifest);
+    let geometry = SolutionGeometry {
+        elements,
+        node_ids,
+        cell_dim,
+    };
+
     for solution in children_with_label(zone, "FlowSolution_t")? {
         let sol_name = cgns_name(&solution)?;
         let location = match solution.group("GridLocation") {
@@ -1104,75 +1453,97 @@ fn read_solution_fields(
             Err(_) => None,
         };
         let time_point = time_meta.and_then(|tm| tm.by_name.get(&sol_name));
+
+        let mut arrays: BTreeMap<String, ArrayD<f64>> = BTreeMap::new();
         for data_array in children_with_label(&solution, "DataArray_t")? {
             let name = cgns_name(&data_array)?;
-            if let Some(fields) = selection {
-                let Some(choice) = fields.get(&name) else {
-                    continue;
-                };
-                match choice {
-                    FieldStepSelection::Static(false) => continue,
-                    FieldStepSelection::Static(true) => {}
-                    FieldStepSelection::Indices(chosen) => {
-                        let step_idx = field_steps
-                            .get(&name)
-                            .and_then(|meta| cgns_field_step_index(meta, time_point))
-                            .unwrap_or(0);
-                        if !chosen.contains(&step_idx) {
-                            continue;
-                        }
-                    }
-                }
-            }
             let data = read_data_array_f64(&data_array)?;
-            if data.ndim() == 0 {
-                continue;
+            if data.ndim() > 0 {
+                arrays.insert(name, data);
             }
-            if location == "Vertex" {
-                let n_nodes = geometry_n_nodes(mesh);
-                let trailing: Vec<usize> = data.shape()[1..].to_vec();
-                let mut shape = vec![n_nodes];
-                shape.extend_from_slice(&trailing);
-                let mut full = ArrayD::from_elem(IxDyn(&shape), f64::NAN);
-                let rows: Vec<usize> = point_list.clone().unwrap_or_else(|| node_ids.to_vec());
-                if data.shape()[0] != rows.len() {
+        }
+        if arrays.is_empty() {
+            continue;
+        }
+
+        let mut processed: BTreeSet<String> = BTreeSet::new();
+        if let Some(m) = manifest {
+            for (base, rec) in &m.fields {
+                let component_names = cgns_record_component_names(base, rec);
+                if !component_names.iter().any(|name| arrays.contains_key(name)) {
                     continue;
                 }
-                for (row, &node) in rows.iter().enumerate() {
-                    if node < n_nodes {
-                        full.index_axis_mut(ndarray::Axis(0), node)
-                            .assign(&data.index_axis(ndarray::Axis(0), row));
+                let mut components = Vec::with_capacity(component_names.len());
+                let mut complete = true;
+                for component_name in &component_names {
+                    if let Some(data) = arrays.get(component_name) {
+                        processed.insert(component_name.clone());
+                        components.push(data.clone());
+                    } else {
+                        complete = false;
+                        break;
                     }
                 }
-                let field_name =
-                    read_field_name(&name, time_meta, time_point, manifest, SeriesSupport::Node);
-                mesh.set_node_field_from_coords(&field_name, full.view())
-                    .map_err(MefikitIOError::InvalidMesh)?;
-            } else {
-                let Some(target_dim) = grid_location_dim(&location, cell_dim) else {
-                    continue;
-                };
-                let rows: Option<Vec<(ElementType, usize)>> = match &point_list {
-                    Some(list) => elements.rows(list.iter().copied()),
-                    None if location == "CellCenter" => Some(elements.rows_of_dim(target_dim)),
-                    None => None,
-                };
-                let Some(rows) = rows else { continue };
-                if rows.is_empty() {
+                if !complete {
                     continue;
                 }
+                let Some(data) = combine_cgns_components(&components, &rec.trailing_shape) else {
+                    continue;
+                };
+                if !cgns_record_selected(selection, field_steps, base, time_point) {
+                    continue;
+                }
+                let support = cgns_support_from_record(rec.support)?;
                 let field_name = read_field_name(
-                    &name,
+                    base,
                     time_meta,
                     time_point,
                     manifest,
-                    SeriesSupport::Cells(target_dim),
+                    cgns_series_support(support),
                 );
-                if let Ok(field) = field_from_type_local_rows(mesh, target_dim, &data.view(), &rows)
-                {
-                    mesh.update_field(&field_name, field);
-                }
+                attach_cgns_field(
+                    mesh,
+                    &geometry,
+                    &location,
+                    point_list.as_deref(),
+                    support,
+                    &field_name,
+                    &data,
+                )?;
             }
+        }
+
+        for (name, data) in &arrays {
+            if processed.contains(name) || array_to_base.contains_key(name) {
+                continue;
+            }
+            if !cgns_record_selected(selection, field_steps, name, time_point) {
+                continue;
+            }
+            let Some(support) = cgns_field_support_for_solution(
+                &location,
+                point_list.as_deref(),
+                elements,
+                cell_dim,
+            ) else {
+                continue;
+            };
+            let field_name = read_field_name(
+                name,
+                time_meta,
+                time_point,
+                manifest,
+                cgns_series_support(support),
+            );
+            attach_cgns_field(
+                mesh,
+                &geometry,
+                &location,
+                point_list.as_deref(),
+                support,
+                &field_name,
+                data,
+            )?;
         }
     }
     Ok(())
@@ -1217,13 +1588,28 @@ fn read_field_name(
     base_name.to_string()
 }
 
+fn manifest_group_elements(ids: &ElementIds) -> BTreeMap<ElementType, Vec<usize>> {
+    ids.iter_blocks()
+        .map(|(et, indices)| (*et, indices.to_vec()))
+        .collect()
+}
+
+fn rows_from_manifest_elements(
+    elements: &BTreeMap<ElementType, Vec<usize>>,
+) -> Vec<(ElementType, usize)> {
+    elements
+        .iter()
+        .flat_map(|(et, indices)| indices.iter().map(move |&local| (*et, local)))
+        .collect()
+}
+
 fn read_groups_standard(
     base: &Group,
     zone: &Group,
     elements: &ElementMap,
     mesh: &mut UMesh,
     options: Option<&CgnsReadOptions>,
-) -> Result<(), MefikitIOError> {
+) -> Result<BTreeMap<String, ElementIds>, MefikitIOError> {
     let mut groups: BTreeMap<String, ElementIds> = BTreeMap::new();
     let convert_bc = options.is_some_and(|o| o.bc_to_groups);
     let convert_sub = options.is_some_and(|o| o.subregions_to_groups);
@@ -1310,8 +1696,7 @@ fn read_groups_standard(
         }
     }
 
-    mesh.set_groups(groups);
-    Ok(())
+    Ok(groups)
 }
 
 fn rows_from_vertex_set(
@@ -1343,7 +1728,7 @@ fn read_groups_from_manifest(
     elements: &ElementMap,
     mesh: &mut UMesh,
     manifest: &MeshManifest,
-) -> Result<(), MefikitIOError> {
+) -> Result<BTreeMap<String, ElementIds>, MefikitIOError> {
     let mut groups: BTreeMap<String, ElementIds> = BTreeMap::new();
     for (group_name, record) in &manifest.groups {
         let mut rows: Vec<(ElementType, usize)> = Vec::new();
@@ -1351,30 +1736,35 @@ fn read_groups_from_manifest(
             GroupRecord::CgnsBoundary {
                 location,
                 node_names,
+                elements: membership,
                 ..
             } => {
-                let zone_bc = zone.group("ZoneBC").ok();
-                for node_name in node_names {
-                    let node = match &zone_bc {
-                        Some(zb) => zb.group(node_name),
-                        None => zone.group(node_name),
-                    };
-                    let Ok(node) = node else { continue };
-                    let Ok(pl) = node.group("PointList") else {
-                        continue;
-                    };
-                    let values: Vec<usize> = read_index_array(&pl)?
-                        .into_iter()
-                        .filter(|&v| v >= 1)
-                        .map(|v| (v - 1) as usize)
-                        .collect();
-                    if location == "Vertex" {
-                        let mut add = |_n: String, r: Vec<(ElementType, usize)>| {
-                            rows.extend(r);
+                if !membership.is_empty() {
+                    rows.extend(rows_from_manifest_elements(membership));
+                } else {
+                    let zone_bc = zone.group("ZoneBC").ok();
+                    for node_name in node_names {
+                        let node = match &zone_bc {
+                            Some(zb) => zb.group(node_name),
+                            None => zone.group(node_name),
                         };
-                        rows_from_vertex_set(mesh, elements, &values, &mut add, String::new());
-                    } else if let Some(mut r) = elements.rows(values) {
-                        rows.append(&mut r);
+                        let Ok(node) = node else { continue };
+                        let Ok(pl) = node.group("PointList") else {
+                            continue;
+                        };
+                        let values: Vec<usize> = read_index_array(&pl)?
+                            .into_iter()
+                            .filter(|&v| v >= 1)
+                            .map(|v| (v - 1) as usize)
+                            .collect();
+                        if location == "Vertex" {
+                            let mut add = |_n: String, r: Vec<(ElementType, usize)>| {
+                                rows.extend(r);
+                            };
+                            rows_from_vertex_set(mesh, elements, &values, &mut add, String::new());
+                        } else if let Some(mut r) = elements.rows(values) {
+                            rows.append(&mut r);
+                        }
                     }
                 }
             }
@@ -1440,8 +1830,7 @@ fn read_groups_from_manifest(
             groups.insert(group_name.clone(), ids);
         }
     }
-    mesh.set_groups(groups);
-    Ok(())
+    Ok(groups)
 }
 
 fn read_zone_mesh(
@@ -1461,7 +1850,8 @@ fn read_zone_mesh(
     }
     let coords = read_coordinates(zone, base_dim.phys_dim)?;
     let mut mesh = UMesh::new(coords.into_shared());
-    let elements = read_elements(&mut mesh, zone)?;
+    let omit_polyhedron_faces = manifest.is_some_and(|m| m.synthetic_polyhedron_faces);
+    let elements = read_elements(&mut mesh, zone, omit_polyhedron_faces)?;
     let cell_dim = Dimension::try_from(base_dim.cell_dim as u8).map_err(MefikitIOError::Parse)?;
 
     let field_meta = collect_cgns_field_steps(zone, time_meta, manifest)?;
@@ -1501,11 +1891,16 @@ fn read_zone_mesh(
     };
     read_solution_fields(zone, &mut mesh, &read_ctx)?;
 
-    if let Some(m) = manifest {
-        read_groups_from_manifest(zone, &elements, &mut mesh, m)?;
+    let mut groups = if let Some(m) = manifest {
+        read_groups_from_manifest(zone, &elements, &mut mesh, m)?
     } else {
-        read_groups_standard(base, zone, &elements, &mut mesh, options)?;
+        BTreeMap::new()
+    };
+    let standard_groups = read_groups_standard(base, zone, &elements, &mut mesh, options)?;
+    for (name, ids) in standard_groups {
+        groups.entry(name).or_insert(ids);
     }
+    mesh.set_groups(groups);
     Ok(mesh)
 }
 
@@ -1657,6 +2052,7 @@ fn inspect_internal(
 
             let mut element_types = BTreeMap::new();
             let mut unsupported = Vec::new();
+            let mut element_sections: Vec<(usize, usize, Dimension)> = Vec::new();
             let mut num_cells = 0usize;
             for section in children_with_label(&zone, "Elements_t")? {
                 let code = read_element_type(&section)?;
@@ -1666,34 +2062,40 @@ fn inspect_internal(
                 match CGNS_MAPPING.to_element(code as u32) {
                     Ok(et) => {
                         *element_types.entry(et.name().to_string()).or_insert(0) += count;
+                        if range[0] > 0 && range[1] >= range[0] {
+                            element_sections.push((
+                                (range[0] - 1) as usize,
+                                (range[1] - 1) as usize,
+                                et.dimension(),
+                            ));
+                        }
                     }
                     Err(_) => unsupported.push(format!("CGNS_{code}")),
                 }
             }
 
-            let mut groups: Vec<String> = Vec::new();
-            if let Some(m) = &manifest_for_base {
-                groups = m.groups.keys().cloned().collect();
-            } else {
-                if options.is_some_and(|o| o.bc_to_groups)
-                    && let Ok(zone_bc) = zone.group("ZoneBC")
-                {
-                    for bc in children_with_label(&zone_bc, "BC_t")? {
-                        if let Ok(n) = cgns_name(&bc) {
-                            groups.push(n);
-                        }
+            let mut groups: Vec<String> = manifest_for_base
+                .as_ref()
+                .map(|m| m.groups.keys().cloned().collect())
+                .unwrap_or_default();
+            if options.is_some_and(|o| o.bc_to_groups)
+                && let Ok(zone_bc) = zone.group("ZoneBC")
+            {
+                for bc in children_with_label(&zone_bc, "BC_t")? {
+                    if let Ok(n) = cgns_name(&bc) {
+                        groups.push(n);
                     }
                 }
-                if options.is_some_and(|o| o.subregions_to_groups || o.families_to_groups) {
-                    for sr in children_with_label(&zone, "ZoneSubRegion_t")? {
-                        if let Ok(n) = cgns_name(&sr) {
-                            groups.push(n);
-                        }
-                    }
-                }
-                groups.sort();
-                groups.dedup();
             }
+            if options.is_some_and(|o| o.subregions_to_groups || o.families_to_groups) {
+                for sr in children_with_label(&zone, "ZoneSubRegion_t")? {
+                    if let Ok(n) = cgns_name(&sr) {
+                        groups.push(n);
+                    }
+                }
+            }
+            groups.sort();
+            groups.dedup();
 
             structure.meshes.insert(
                 mesh_name.clone(),
@@ -1711,43 +2113,128 @@ fn inspect_internal(
             let time_meta = read_time_metadata(&base, &zone)?;
             let field_meta =
                 collect_cgns_field_steps(&zone, time_meta.as_ref(), manifest_for_base.as_ref())?;
+            let array_to_base = cgns_array_to_base_map(manifest_for_base.as_ref());
             for solution in children_with_label(&zone, "FlowSolution_t")? {
                 let sol_name = cgns_name(&solution)?;
                 let location = match solution.group("GridLocation") {
                     Ok(g) => read_c1_data(&g).unwrap_or_else(|_| "Vertex".to_string()),
                     Err(_) => "Vertex".to_string(),
                 };
-                let support = if location == "Vertex" {
-                    FieldSupport::Nodes
-                } else if let Some(dim) = grid_location_dim(&location, cell_dim) {
-                    FieldSupport::Cells(dim)
-                } else {
-                    continue;
+                let point_list: Option<Vec<usize>> = match solution.group("PointList") {
+                    Ok(g) => Some(
+                        read_index_array(&g)?
+                            .into_iter()
+                            .filter(|&v| v >= 1)
+                            .map(|v| (v - 1) as usize)
+                            .collect(),
+                    ),
+                    Err(_) => None,
                 };
                 let tp = time_meta
                     .as_ref()
                     .and_then(|tm| tm.by_name.get(&sol_name))
                     .map(|(_, p)| p.clone());
+                let tp_ref = tp.as_ref().map(|p| (0usize, p.clone()));
+
+                let mut shapes: BTreeMap<String, Vec<usize>> = BTreeMap::new();
                 for data_array in children_with_label(&solution, "DataArray_t")? {
                     let name = cgns_name(&data_array)?;
-                    let shape = data_array.dataset(" data")?.shape();
+                    let shape = data_array.dataset(" data")?.shape().to_vec();
+                    shapes.insert(name, shape);
+                }
+                let mut processed: BTreeSet<String> = BTreeSet::new();
+
+                if let Some(m) = manifest_for_base.as_ref() {
+                    for (base_name, rec) in &m.fields {
+                        let component_names = cgns_record_component_names(base_name, rec);
+                        if !component_names.iter().any(|name| shapes.contains_key(name)) {
+                            continue;
+                        }
+                        for name in &component_names {
+                            if shapes.contains_key(name) {
+                                processed.insert(name.clone());
+                            }
+                        }
+                        let support = cgns_support_from_record(rec.support)?;
+                        let components = cgns_record_components(rec);
+                        let field_name = read_field_name(
+                            base_name,
+                            time_meta.as_ref(),
+                            tp_ref.as_ref(),
+                            manifest_for_base.as_ref(),
+                            cgns_series_support(support),
+                        );
+                        let key = crate::tools::timeseries::FieldKey::parse(&field_name)
+                            .map(|k| k.base)
+                            .unwrap_or_else(|| field_name.clone());
+                        let meta = field_meta.get(base_name);
+                        let is_series = meta.is_some_and(|m| m.is_series);
+                        let steps: Vec<StepInfo> = meta
+                            .map(|m| {
+                                m.steps
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, step)| StepInfo {
+                                        index,
+                                        time: step.time,
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        structure
+                            .fields
+                            .entry(key.clone())
+                            .or_insert_with(|| FieldInfo {
+                                name: key,
+                                mesh_name: mesh_name.clone(),
+                                support,
+                                components,
+                                is_series,
+                                steps,
+                            });
+                    }
+                }
+
+                for (name, shape) in &shapes {
+                    if processed.contains(name) || array_to_base.contains_key(name) {
+                        continue;
+                    }
+                    let support = if location == "Vertex" {
+                        FieldSupport::Nodes
+                    } else if location == "CellCenter" {
+                        if let Some(list) = point_list.as_deref() {
+                            let mut dims = list.iter().filter_map(|global| {
+                                element_sections.iter().find_map(|(start, end, dim)| {
+                                    (*start <= *global && *global <= *end).then_some(*dim)
+                                })
+                            });
+                            let Some(first) = dims.next() else {
+                                continue;
+                            };
+                            if !dims.all(|dim| dim == first) {
+                                continue;
+                            }
+                            FieldSupport::Cells(first)
+                        } else {
+                            FieldSupport::Cells(cell_dim)
+                        }
+                    } else if let Some(dim) = grid_location_dim(&location, cell_dim) {
+                        FieldSupport::Cells(dim)
+                    } else {
+                        continue;
+                    };
                     let components: usize = shape.iter().skip(1).product::<usize>().max(1);
-                    let time_point = tp.clone();
-                    let tp_ref = time_point.as_ref().map(|p| (0usize, p.clone()));
                     let field_name = read_field_name(
-                        &name,
+                        name,
                         time_meta.as_ref(),
                         tp_ref.as_ref(),
                         manifest_for_base.as_ref(),
-                        match support {
-                            FieldSupport::Nodes => SeriesSupport::Node,
-                            FieldSupport::Cells(d) => SeriesSupport::Cells(d),
-                        },
+                        cgns_series_support(support),
                     );
-                    let base_name = crate::tools::timeseries::FieldKey::parse(&field_name)
+                    let key = crate::tools::timeseries::FieldKey::parse(&field_name)
                         .map(|k| k.base)
                         .unwrap_or_else(|| field_name.clone());
-                    let meta = field_meta.get(&name);
+                    let meta = field_meta.get(name);
                     let is_series = meta.is_some_and(|m| m.is_series);
                     let steps: Vec<StepInfo> = meta
                         .map(|m| {
@@ -1763,9 +2250,9 @@ fn inspect_internal(
                         .unwrap_or_default();
                     structure
                         .fields
-                        .entry(base_name.clone())
+                        .entry(key.clone())
                         .or_insert_with(|| FieldInfo {
-                            name: base_name.clone(),
+                            name: key,
                             mesh_name: mesh_name.clone(),
                             support,
                             components,
@@ -1788,6 +2275,12 @@ pub fn inspect(
 }
 
 // ── CGNS writer ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug)]
+struct CgnsFieldLayout {
+    component_names: Vec<String>,
+    trailing_shape: Vec<usize>,
+}
 
 fn write_field_data(
     mesh: &UMeshView,
@@ -1816,6 +2309,134 @@ fn write_field_data(
     }
 }
 
+fn field_spec_trailing_shape(mesh: &UMeshView, spec: &FieldSpec) -> Option<Vec<usize>> {
+    let names: Vec<String> = if spec.is_series {
+        spec.steps
+            .iter()
+            .map(|point| super::timeline::field_name(spec, point))
+            .collect()
+    } else {
+        vec![spec.name.clone()]
+    };
+    match spec.support {
+        SeriesSupport::Cells(dim) => names.into_iter().find_map(|name| {
+            let field = mesh.field(&name, Some(dim))?;
+            let array = field.0.values().next()?;
+            (array.ndim() > 0).then(|| array.shape()[1..].to_vec())
+        }),
+        SeriesSupport::Node => names.into_iter().find_map(|name| {
+            let view = mesh.node_field(&name)?;
+            (view.values.ndim() > 0).then(|| view.values.shape()[1..].to_vec())
+        }),
+    }
+}
+
+fn unique_cgns_component_name(
+    base: &str,
+    component: usize,
+    used: &mut BTreeSet<String>,
+) -> Result<String, MefikitIOError> {
+    for extra in 0.. {
+        let suffix = if extra == 0 {
+            format!("_{component}")
+        } else {
+            format!("_{component}_{extra}")
+        };
+        let max_stem = 32usize.saturating_sub(suffix.len());
+        if max_stem == 0 {
+            return Err(MefikitIOError::Encode(format!(
+                "cannot derive a CGNS component name for {base:?} at component {component}"
+            )));
+        }
+        let stem = &base[..base.len().min(max_stem)];
+        let candidate = format!("{stem}{suffix}");
+        validate_cgns_name(&candidate)?;
+        if used.insert(candidate.clone()) {
+            return Ok(candidate);
+        }
+    }
+    unreachable!()
+}
+
+fn build_cgns_field_layouts(
+    mesh: &UMeshView,
+    specs: &[FieldSpec],
+) -> Result<BTreeMap<String, CgnsFieldLayout>, MefikitIOError> {
+    let mut used: BTreeSet<String> = specs.iter().map(|spec| spec.name.clone()).collect();
+    let mut layouts = BTreeMap::new();
+    for spec in specs {
+        if cgns_solution_location(spec).is_none() {
+            continue;
+        }
+        let Some(trailing_shape) = field_spec_trailing_shape(mesh, spec) else {
+            continue;
+        };
+        validate_cgns_name(&spec.name)?;
+        let n_components = trailing_shape.iter().product::<usize>().max(1);
+        let component_names = if n_components <= 1 {
+            vec![spec.name.clone()]
+        } else {
+            let mut names = Vec::with_capacity(n_components);
+            for component in 0..n_components {
+                names.push(unique_cgns_component_name(
+                    &spec.name, component, &mut used,
+                )?);
+            }
+            names
+        };
+        layouts.insert(
+            spec.name.clone(),
+            CgnsFieldLayout {
+                component_names,
+                trailing_shape,
+            },
+        );
+    }
+    Ok(layouts)
+}
+
+fn split_cgns_components(
+    field_name: &str,
+    flat: &ArrayD<f64>,
+    layout: &CgnsFieldLayout,
+) -> Result<Vec<(String, ArrayD<f64>)>, MefikitIOError> {
+    if flat.ndim() == 0 {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "field {field_name:?} has no element axis"
+        )));
+    }
+    if flat.shape()[1..] != layout.trailing_shape[..] {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "field {field_name:?} changes its trailing shape between steps"
+        )));
+    }
+    let n_rows = flat.shape()[0];
+    let n_components = layout.component_names.len();
+    let trailing_product = layout.trailing_shape.iter().product::<usize>().max(1);
+    if n_components != trailing_product {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "field {field_name:?} has inconsistent component metadata"
+        )));
+    }
+    let standard = flat.as_standard_layout();
+    let mut out = Vec::with_capacity(n_components);
+    if n_components == 1 {
+        let values: Vec<f64> = standard.iter().copied().collect();
+        let data = ArrayD::from_shape_vec(IxDyn(&[n_rows]), values)?;
+        out.push((layout.component_names[0].clone(), data));
+    } else {
+        let rows = standard
+            .view()
+            .into_shape_with_order((n_rows, n_components))?;
+        for component in 0..n_components {
+            let values: Vec<f64> = (0..n_rows).map(|row| rows[[row, component]]).collect();
+            let data = ArrayD::from_shape_vec(IxDyn(&[n_rows]), values)?;
+            out.push((layout.component_names[component].clone(), data));
+        }
+    }
+    Ok(out)
+}
+
 fn write_fields_and_time(
     base: &Group,
     zone: &Group,
@@ -1830,23 +2451,21 @@ fn write_fields_and_time(
     let resolved = resolve_timeline(&specs, &options.timeline)?;
     report.warnings.extend(resolved.warnings.clone());
     manifest.timeline = resolved.timeline.clone();
+    let layouts = build_cgns_field_layouts(mesh, &specs)?;
 
-    let mut static_by_location: BTreeMap<&'static str, Vec<&FieldSpec>> = BTreeMap::new();
-    let mut series_by_location: BTreeMap<&'static str, Vec<&FieldSpec>> = BTreeMap::new();
+    let mut static_by_location: BTreeMap<CgnsSolutionLocation, Vec<&FieldSpec>> = BTreeMap::new();
+    let mut series_by_location: BTreeMap<CgnsSolutionLocation, Vec<&FieldSpec>> = BTreeMap::new();
     for spec in &specs {
-        let location = match spec.support {
-            SeriesSupport::Node => "Vertex",
-            SeriesSupport::Cells(dim) => {
-                let Some(loc) = cgns_grid_location(dim, cell_dim) else {
-                    report.warnings.push(format!(
-                        "CGNS cannot represent field {:?} on dimension {dim:?}; skipped",
-                        spec.name
-                    ));
-                    continue;
-                };
-                loc
-            }
+        let Some(location) = cgns_solution_location(spec) else {
+            report.warnings.push(format!(
+                "CGNS cannot represent field {:?} on dimension {:?}; skipped",
+                spec.name, spec.support
+            ));
+            continue;
         };
+        if !layouts.contains_key(&spec.name) {
+            continue;
+        }
         if spec.is_series {
             series_by_location.entry(location).or_default().push(spec);
         } else {
@@ -1855,25 +2474,18 @@ fn write_fields_and_time(
     }
 
     let mut write_solution = |sol_name: &str,
-                              location: &str,
+                              location: CgnsSolutionLocation,
                               specs: &[&FieldSpec],
                               point: Option<&TimePoint>|
      -> Result<(), MefikitIOError> {
         let solution = write_named_group(zone, sol_name, "FlowSolution_t", "MT")?;
-        write_grid_location(&solution, location)?;
+        write_grid_location(&solution, location.grid_location())?;
         match location {
-            "Vertex" => {
+            CgnsSolutionLocation::Vertex => {
                 let ids: Vec<usize> = mesh.node_support_ids();
                 write_point_list(&solution, &ids)?;
             }
-            _ => {
-                let dim = if location == "CellCenter" {
-                    cell_dim
-                } else if location == "FaceCenter" {
-                    Dimension::D2
-                } else {
-                    Dimension::D1
-                };
+            CgnsSolutionLocation::Cells(dim) => {
                 write_point_list(&solution, &global_ids_of_dim(&layout, dim))?;
             }
         }
@@ -1883,11 +2495,15 @@ fn write_fields_and_time(
             {
                 continue;
             }
+            let Some(field_layout) = layouts.get(&spec.name) else {
+                continue;
+            };
             let Some(flat) = write_field_data(mesh, spec, point) else {
                 continue;
             };
-            validate_cgns_name(&spec.name)?;
-            write_data_array(&solution, &spec.name, &flat)?;
+            for (name, data) in split_cgns_components(&spec.name, &flat, field_layout)? {
+                write_data_array(&solution, &name, &data)?;
+            }
             let support_record = match spec.support {
                 SeriesSupport::Cells(dim) => SupportRecord::Cells {
                     dimension: usize::from(u8::from(dim)),
@@ -1914,6 +2530,8 @@ fn write_fields_and_time(
                     support: support_record,
                     is_series: spec.is_series,
                     steps,
+                    component_names: field_layout.component_names.clone(),
+                    trailing_shape: field_layout.trailing_shape.clone(),
                 },
             );
         }
@@ -1921,59 +2539,59 @@ fn write_fields_and_time(
     };
 
     for (location, specs) in &static_by_location {
-        let sol_name = format!("Solution_Static_{}", location_suffix(location));
-        write_solution(&sol_name, location, specs, None)?;
+        let sol_name = format!("Solution_Static_{}", location.suffix(cell_dim));
+        write_solution(&sol_name, *location, specs, None)?;
     }
 
     if !resolved.timeline.is_empty() {
-        let mut primary_rows: Vec<String> = Vec::new();
-        let mut location_rows: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-        let mut location_order: Vec<&'static str> = Vec::new();
-        for specs in series_by_location.values() {
-            for spec in specs {
-                let loc = match spec.support {
-                    SeriesSupport::Node => "Vertex",
-                    SeriesSupport::Cells(dim) => cgns_grid_location(dim, cell_dim).unwrap(),
-                };
-                if !location_order.contains(&loc) {
-                    location_order.push(loc);
-                }
-            }
-        }
-        let priority = |loc: &str| match loc {
-            "CellCenter" => 0,
-            "FaceCenter" => 1,
-            "EdgeCenter" => 2,
-            "Vertex" => 3,
-            _ => 4,
-        };
-        location_order.sort_by_key(|l| priority(l));
+        let mut primary_rows: Vec<String> = Vec::with_capacity(resolved.timeline.len());
+        let mut location_order: Vec<CgnsSolutionLocation> =
+            series_by_location.keys().copied().collect();
+        location_order.sort_by_key(|location| location.priority());
+        let mut location_rows: BTreeMap<String, Vec<String>> = location_order
+            .iter()
+            .map(|location| {
+                (
+                    location.suffix(cell_dim),
+                    Vec::with_capacity(resolved.timeline.len()),
+                )
+            })
+            .collect();
 
         for (step_idx, point) in resolved.timeline.iter().enumerate() {
-            let mut step_names = Vec::new();
-            for loc in &location_order {
-                let specs = series_by_location.get(loc).cloned().unwrap_or_default();
+            let mut step_names: Vec<(CgnsSolutionLocation, String)> = Vec::new();
+            for location in &location_order {
+                let suffix = location.suffix(cell_dim);
+                let specs = series_by_location
+                    .get(location)
+                    .cloned()
+                    .unwrap_or_default();
                 let present: Vec<&FieldSpec> = specs
                     .iter()
                     .copied()
-                    .filter(|s| has_step(s, point))
+                    .filter(|spec| has_step(spec, point))
                     .collect();
                 if present.is_empty() {
+                    location_rows
+                        .get_mut(&suffix)
+                        .expect("location_rows was initialized")
+                        .push("Null".to_string());
                     continue;
                 }
-                let sol_name = format!("Solution_{step_idx}_{}", location_suffix(loc));
-                write_solution(&sol_name, loc, &present, Some(point))?;
-                step_names.push((*loc, sol_name));
+                let sol_name = format!("Solution_{step_idx}_{suffix}");
+                write_solution(&sol_name, *location, &present, Some(point))?;
+                location_rows
+                    .get_mut(&suffix)
+                    .expect("location_rows was initialized")
+                    .push(sol_name.clone());
+                step_names.push((*location, sol_name));
             }
             let primary = step_names
                 .iter()
-                .min_by_key(|(loc, _)| priority(loc))
-                .map(|(_, n)| n.clone())
-                .unwrap_or_default();
+                .min_by_key(|(location, _)| location.priority())
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| "Null".to_string());
             primary_rows.push(primary);
-            for (loc, name) in &step_names {
-                location_rows.entry(loc).or_default().push(name.clone());
-            }
         }
 
         let n_steps = resolved.timeline.len();
@@ -2003,15 +2621,20 @@ fn write_fields_and_time(
             .shape([iterations.len()])
             .create(" data")?
             .write(&Array1::from(iterations))?;
+        let simulation_type = base.create_group("SimulationType")?;
+        write_node_attrs(
+            &simulation_type,
+            "SimulationType",
+            "SimulationType_t",
+            "C1",
+            1,
+        )?;
+        write_c1_data(&simulation_type, "TimeAccurate")?;
 
         let zid = write_named_group(zone, "ZoneIterativeData", "ZoneIterativeData_t", "MT")?;
         write_char_pointer_array(&zid, "FlowSolutionPointers", &primary_rows)?;
-        for (loc, rows) in location_rows {
-            let name = format!("FlowSolutionPointers_{}", location_suffix(loc));
-            if name == "FlowSolutionPointers_V" && location_order.first().is_some_and(|l| *l == loc)
-            {
-                // still write unambiguous per-location pointer for reader inversion
-            }
+        for (suffix, rows) in location_rows {
+            let name = format!("FlowSolutionPointers_{suffix}");
             write_char_pointer_array(&zid, &name, &rows)?;
         }
     }
@@ -2125,6 +2748,7 @@ fn write_groups(
                             location: format!("{location:?}"),
                             node_names,
                             family: family.clone(),
+                            elements: manifest_group_elements(&mesh.group_elements(&name)),
                         },
                     );
                 }
@@ -2320,9 +2944,10 @@ fn write_cgns_fresh(
         let n_vertices = view.coords().nrows();
         let zone = write_zone(&base, mesh_name, n_vertices, n_cells)?;
         write_coords(&zone, &view)?;
-        write_elements(&zone, &view)?;
+        let synthetic_polyhedron_faces = write_elements(&zone, &view)?;
         let mut mesh_manifest = MeshManifest {
             space_dimension: Some(view.space_dimension()),
+            synthetic_polyhedron_faces,
             ..Default::default()
         };
         let _has_time = write_fields_and_time(
