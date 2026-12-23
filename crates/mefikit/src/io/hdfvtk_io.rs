@@ -27,8 +27,8 @@ use super::manifest::{
     parse_optional_manifest,
 };
 use super::timeline::{
-    FieldSpec, MissingStepFill, SeriesSupport, TimePoint, TimelinePolicy, collect_field_specs,
-    has_step, resolve_timeline,
+    FieldSpec, MissingStepFill, SeriesSupport, TimePoint, TimelinePolicy, TimelineResolution,
+    collect_field_specs, has_step, resolve_timeline,
 };
 use super::vtk_io::VTK_MAPPING;
 use crate::mesh::{Dimension, ElementIds, ElementLike, ElementType, UMesh, UMeshView};
@@ -107,28 +107,6 @@ fn validate_dataset_name(name: &str) -> Result<(), MefikitIOError> {
     Ok(())
 }
 
-fn write_field_attribute(
-    dataset: &hdf5_metno::Dataset,
-    shape: &[usize],
-) -> Result<(), MefikitIOError> {
-    let attribute = match shape {
-        [_] => Some("Scalars"),
-        [_, 1] => Some("Scalars"),
-        [_, 3] => Some("Vectors"),
-        _ => None,
-    };
-    if let Some(attribute) = attribute {
-        let ascii = FixedAscii::<8>::from_ascii(attribute)
-            .map_err(|e| MefikitIOError::Encode(e.to_string()))?;
-        dataset
-            .new_attr::<FixedAscii<8>>()
-            .shape(())
-            .create("Attribute")?
-            .write_scalar(&ascii)?;
-    }
-    Ok(())
-}
-
 fn write_str_attr(group: &Group, name: &str, value: &str) -> Result<(), MefikitIOError> {
     let ascii =
         FixedAscii::<32>::from_ascii(value).map_err(|e| MefikitIOError::Encode(e.to_string()))?;
@@ -145,7 +123,7 @@ fn write_version(group: &Group) -> Result<(), MefikitIOError> {
         .new_attr::<i64>()
         .shape([2])
         .create("Version")?
-        .write(&arr1(&[2i64, 0]))?;
+        .write(&arr1(&[2i64, 5]))?;
     Ok(())
 }
 
@@ -184,7 +162,7 @@ fn options_from_manifest(manifest: &Manifest) -> VtkhdfWriteOptions {
                 GroupRecord::VtkhdfCellMask { field_name } => VtkhdfGroupTarget::CellMask {
                     name: Some(field_name.clone()),
                 },
-                GroupRecord::VtkhdfPointMask { field_name } => VtkhdfGroupTarget::PointMask {
+                GroupRecord::VtkhdfPointMask { field_name, .. } => VtkhdfGroupTarget::PointMask {
                     name: Some(field_name.clone()),
                 },
                 _ => continue,
@@ -236,10 +214,40 @@ fn scatter_node_field(mesh: &UMeshView, name: &str) -> Option<ArrayD<f64>> {
         .ok()
 }
 
+fn flatten_field_trailing(data: ArrayD<f64>) -> Result<ArrayD<f64>, MefikitIOError> {
+    if data.ndim() <= 2 {
+        return Ok(data);
+    }
+    let rows = data.shape()[0];
+    let components: usize = data.shape()[1..].iter().product();
+    let standard = data.as_standard_layout().to_owned();
+    Ok(standard
+        .into_shape_with_order(IxDyn(&[rows, components]))?
+        .into_dyn())
+}
+
+fn restore_field_trailing(
+    data: ArrayD<f64>,
+    trailing: &[usize],
+) -> Result<ArrayD<f64>, MefikitIOError> {
+    if trailing.is_empty() || data.ndim() == 0 {
+        return Ok(data);
+    }
+    let rows = data.shape()[0];
+    let mut shape = vec![rows];
+    shape.extend_from_slice(trailing);
+    if shape.iter().product::<usize>() != data.len() {
+        return Ok(data);
+    }
+    let standard = data.as_standard_layout().to_owned();
+    Ok(standard.into_shape_with_order(IxDyn(&shape))?.into_dyn())
+}
+
 fn write_steps_group(
     block: &Group,
     timeline: &[TimePoint],
     offsets_by_kind: &BTreeMap<(&'static str, String), Vec<i64>>,
+    has_polyhedron: bool,
 ) -> Result<(), MefikitIOError> {
     if timeline.is_empty() {
         return Ok(());
@@ -283,6 +291,19 @@ fn write_steps_group(
         .shape([timeline.len(), 1])
         .create("ConnectivityIdOffsets")?
         .write(&Array2::from_shape_vec((timeline.len(), 1), flat)?)?;
+    if has_polyhedron {
+        for name in [
+            "FaceConnectivityOffsets",
+            "FaceOffsetsOffsets",
+            "PolyhedronToFaceIdOffsets",
+        ] {
+            steps
+                .new_dataset::<i64>()
+                .shape([timeline.len()])
+                .create(name)?
+                .write(&Array1::from(vec![0i64; timeline.len()]))?;
+        }
+    }
     let cell_offsets = steps.create_group("CellDataOffsets")?;
     let point_offsets = steps.create_group("PointDataOffsets")?;
     for ((kind, name), offsets) in offsets_by_kind {
@@ -304,13 +325,23 @@ fn write_block(
     block: &Group,
     mesh: &UMeshView,
     options: &VtkhdfWriteOptions,
+    timeline_override: Option<&[TimePoint]>,
     manifest: &mut MeshManifest,
     report: &mut WriteReport,
 ) -> Result<(), MefikitIOError> {
     let layout = BlockLayout::new(mesh);
     let specs = collect_field_specs(mesh)?;
-    let resolved = resolve_timeline(&specs, &options.timeline)?;
-    report.warnings.extend(resolved.warnings.clone());
+    let resolved = match timeline_override {
+        Some(timeline) => TimelineResolution {
+            timeline: timeline.to_vec(),
+            warnings: Vec::new(),
+        },
+        None => {
+            let resolved = resolve_timeline(&specs, &options.timeline)?;
+            report.warnings.extend(resolved.warnings.clone());
+            resolved
+        }
+    };
     manifest.timeline = resolved.timeline.clone();
     manifest.space_dimension = Some(mesh.space_dimension());
     let src = mesh.coords();
@@ -324,6 +355,11 @@ fn write_block(
     let mut types: Vec<u8> = Vec::new();
     let mut offsets: Vec<i64> = vec![0];
     let mut connectivity: Vec<i64> = Vec::new();
+    let mut face_connectivity: Vec<i64> = Vec::new();
+    let mut face_offsets: Vec<i64> = vec![0];
+    let mut polyhedron_to_faces: Vec<i64> = Vec::new();
+    let mut polyhedron_offsets: Vec<i64> = vec![0];
+    let mut has_polyhedron = false;
     let mut cells: Vec<(ElementType, usize)> = Vec::new();
     let mut element_types = BTreeMap::new();
     for (et, block_ref) in mesh.blocks() {
@@ -337,8 +373,32 @@ fn write_block(
                 ))
             })?;
             types.push(code as u8);
-            connectivity.extend(conn.iter().map(|&x| x as i64));
-            offsets.push(connectivity.len() as i64);
+            if el.element_type() == ElementType::PHED {
+                has_polyhedron = true;
+                let mut vertices: Vec<usize> = conn
+                    .iter()
+                    .copied()
+                    .filter(|&node| node != usize::MAX)
+                    .collect();
+                vertices.sort_unstable();
+                vertices.dedup();
+                connectivity.extend(vertices.iter().map(|&node| node as i64));
+                offsets.push(connectivity.len() as i64);
+                for face in conn.split(|&node| node == usize::MAX) {
+                    if face.is_empty() {
+                        continue;
+                    }
+                    let face_id = (face_offsets.len() - 1) as i64;
+                    face_connectivity.extend(face.iter().map(|&node| node as i64));
+                    face_offsets.push(face_connectivity.len() as i64);
+                    polyhedron_to_faces.push(face_id);
+                }
+                polyhedron_offsets.push(polyhedron_to_faces.len() as i64);
+            } else {
+                connectivity.extend(conn.iter().map(|&node| node as i64));
+                offsets.push(connectivity.len() as i64);
+                polyhedron_offsets.push(polyhedron_to_faces.len() as i64);
+            }
             cells.push((el.element_type(), el.index()));
         }
     }
@@ -385,6 +445,45 @@ fn write_block(
         .shape([connectivity.len()])
         .create("Connectivity")?
         .write(&Array1::from(connectivity))?;
+    if has_polyhedron {
+        for (name, value) in [
+            ("NumberOfFaces", face_offsets.len() as i64 - 1),
+            (
+                "NumberOfPolyhedronToFaceIds",
+                polyhedron_to_faces.len() as i64,
+            ),
+            (
+                "NumberOfFaceConnectivityIds",
+                face_connectivity.len() as i64,
+            ),
+        ] {
+            block
+                .new_dataset::<i64>()
+                .shape([1])
+                .create(name)?
+                .write(&arr1(&[value]))?;
+        }
+        block
+            .new_dataset::<i64>()
+            .shape([face_connectivity.len()])
+            .create("FaceConnectivity")?
+            .write(&Array1::from(face_connectivity))?;
+        block
+            .new_dataset::<i64>()
+            .shape([face_offsets.len()])
+            .create("FaceOffsets")?
+            .write(&Array1::from(face_offsets))?;
+        block
+            .new_dataset::<i64>()
+            .shape([polyhedron_to_faces.len()])
+            .create("PolyhedronToFaces")?
+            .write(&Array1::from(polyhedron_to_faces))?;
+        block
+            .new_dataset::<i64>()
+            .shape([polyhedron_offsets.len()])
+            .create("PolyhedronOffsets")?
+            .write(&Array1::from(polyhedron_offsets))?;
+    }
 
     let cell_data = block.create_group("CellData")?;
     let point_data = block.create_group("PointData")?;
@@ -429,18 +528,21 @@ fn write_block(
                 continue;
             };
             validate_dataset_name(&spec.name)?;
+            let trailing_shape = values.shape()[1..].to_vec();
+            let values = flatten_field_trailing(values)?;
             let dataset = parent
                 .new_dataset::<f64>()
                 .shape(values.shape())
                 .create(spec.name.as_str())?;
             dataset.write(&values)?;
-            write_field_attribute(&dataset, values.shape())?;
             manifest.fields.insert(
                 spec.name.clone(),
                 FieldRecord {
                     support: support_record(spec.support),
                     is_series: false,
                     steps: Vec::new(),
+                    component_names: Vec::new(),
+                    trailing_shape,
                 },
             );
             continue;
@@ -487,18 +589,22 @@ fn write_block(
             ));
         }
         let n_components: usize = first_block.shape()[1..].iter().product();
+        let recorded_trailing_shape = first_block.shape()[1..].to_vec();
         let mut trailing_shape = first_block.shape()[1..].to_vec();
         if trailing_shape.is_empty() {
             trailing_shape.push(1);
         }
         let trailing_len = n_components.max(1);
-        let mut all = ArrayD::<f64>::zeros(IxDyn(&{
-            let mut shape = vec![resolved.timeline.len() * n_rows];
-            if first_block.ndim() > 1 {
-                shape.extend_from_slice(&first_block.shape()[1..]);
-            }
-            shape
-        }));
+        let mut all = ArrayD::from_elem(
+            IxDyn(&{
+                let mut shape = vec![resolved.timeline.len() * n_rows];
+                if first_block.ndim() > 1 {
+                    shape.extend_from_slice(&first_block.shape()[1..]);
+                }
+                shape
+            }),
+            f64::NAN,
+        );
         let mut offsets = Vec::with_capacity(resolved.timeline.len());
         let mut prev_block: Option<ArrayD<f64>> = None;
         for (step_idx, point) in resolved.timeline.iter().enumerate() {
@@ -527,6 +633,7 @@ fn write_block(
         }
         let _ = (trailing_len, trailing_shape, n_components);
         validate_dataset_name(&spec.name)?;
+        all = flatten_field_trailing(all)?;
         let flat_shape = all.shape().to_vec();
         let writes_shape = if flat_shape.len() == 2 && flat_shape[1] == 1 {
             // Store pure scalars as 1-D like static scalars.
@@ -541,7 +648,6 @@ fn write_block(
             .shape(all.shape())
             .create(spec.name.as_str())?;
         dataset.write(&all)?;
-        write_field_attribute(&dataset, all.shape())?;
         offsets_by_kind.insert((kind, spec.name.clone()), offsets);
         manifest.fields.insert(
             spec.name.clone(),
@@ -559,12 +665,14 @@ fn write_block(
                         })
                     })
                     .collect(),
+                component_names: Vec::new(),
+                trailing_shape: recorded_trailing_shape,
             },
         );
         let _ = name_at;
     }
 
-    write_steps_group(block, &resolved.timeline, &offsets_by_kind)?;
+    write_steps_group(block, &resolved.timeline, &offsets_by_kind, has_polyhedron)?;
 
     // Group conversions.
     let mut group_names = mesh.group_names();
@@ -606,7 +714,17 @@ fn write_block(
                     .clone()
                     .unwrap_or_else(|| format!("group_{group_name}"));
                 validate_dataset_name(&field_name)?;
+                if cell_data.dataset(&field_name).is_ok() || point_data.dataset(&field_name).is_ok()
+                {
+                    return Err(MefikitIOError::InvalidMesh(format!(
+                        "group mask name {field_name:?} collides with a field name"
+                    )));
+                }
                 let ids = mesh.group_elements(&group_name);
+                let elements: BTreeMap<ElementType, Vec<usize>> = ids
+                    .iter_blocks()
+                    .map(|(et, indices)| (*et, indices.to_vec()))
+                    .collect();
                 let mut nodes = BTreeSet::new();
                 for (et, indices) in ids.iter_blocks() {
                     let block_ref = mesh.block(*et).unwrap();
@@ -629,9 +747,13 @@ fn write_block(
                     .shape([values.len()])
                     .create(field_name.as_str())?
                     .write(&Array1::from(values))?;
-                manifest
-                    .groups
-                    .insert(group_name, GroupRecord::VtkhdfPointMask { field_name });
+                manifest.groups.insert(
+                    group_name,
+                    GroupRecord::VtkhdfPointMask {
+                        field_name,
+                        elements,
+                    },
+                );
             }
         }
     }
@@ -684,9 +806,23 @@ fn write_vtkhdf_fresh(
     if meshes.len() == 1 {
         let (mesh_name, mesh) = meshes[0];
         let mut mesh_manifest = MeshManifest::default();
-        write_block(&vtk, &mesh.view(), options, &mut mesh_manifest, &mut report)?;
+        write_block(
+            &vtk,
+            &mesh.view(),
+            options,
+            None,
+            &mut mesh_manifest,
+            &mut report,
+        )?;
         manifest.meshes.insert(mesh_name.to_string(), mesh_manifest);
     } else {
+        let mut all_specs = Vec::new();
+        for &(_, mesh) in meshes {
+            all_specs.extend(collect_field_specs(&mesh.view())?);
+        }
+        let resolved = resolve_timeline(&all_specs, &options.timeline)?;
+        report.warnings.extend(resolved.warnings.clone());
+        let timeline = resolved.timeline;
         write_version(&vtk)?;
         write_str_attr(&vtk, "Type", "MultiBlockDataSet")?;
         for &(mesh_name, mesh) in meshes {
@@ -700,6 +836,7 @@ fn write_vtkhdf_fresh(
                 &block,
                 &mesh.view(),
                 options,
+                Some(&timeline),
                 &mut mesh_manifest,
                 &mut report,
             )?;
@@ -733,6 +870,22 @@ fn read_block_mesh(
     let offsets: Array1<usize> = block.dataset("Offsets")?.read()?;
     let conn: Array1<i64> = block.dataset("Connectivity")?.read()?;
     let types: Array1<usize> = block.dataset("Types")?.read()?;
+    let face_connectivity: Option<Vec<i64>> = block
+        .dataset("FaceConnectivity")
+        .ok()
+        .and_then(|ds| ds.as_reader().read_1d::<i64>().ok().map(|a| a.to_vec()));
+    let face_offsets: Option<Vec<i64>> = block
+        .dataset("FaceOffsets")
+        .ok()
+        .and_then(|ds| ds.as_reader().read_1d::<i64>().ok().map(|a| a.to_vec()));
+    let polyhedron_to_faces: Option<Vec<i64>> = block
+        .dataset("PolyhedronToFaces")
+        .ok()
+        .and_then(|ds| ds.as_reader().read_1d::<i64>().ok().map(|a| a.to_vec()));
+    let polyhedron_offsets: Option<Vec<i64>> = block
+        .dataset("PolyhedronOffsets")
+        .ok()
+        .and_then(|ds| ds.as_reader().read_1d::<i64>().ok().map(|a| a.to_vec()));
 
     let space_dim = manifest
         .and_then(|m| m.space_dimension)
@@ -746,17 +899,68 @@ fn read_block_mesh(
     let mut mesh = UMesh::new(coords.into_shared());
     let mut cells: Vec<(ElementType, usize)> = Vec::with_capacity(types.len());
     let mut dims = BTreeSet::new();
+    let has_polyhedron = face_connectivity.is_some()
+        && face_offsets.is_some()
+        && polyhedron_to_faces.is_some()
+        && polyhedron_offsets.is_some();
     for i in 0..types.len() {
-        let start = offsets[i];
-        let end = offsets[i + 1];
         let el_type = VTK_MAPPING.to_element(types[i] as u32)?;
         dims.insert(el_type.dimension());
         let local = mesh.block(el_type).map_or(0, |b| b.len());
-        let cell_conn: Vec<usize> = conn
-            .slice(s![start..end])
-            .iter()
-            .map(|&x| x as usize)
-            .collect();
+        let cell_conn: Vec<usize> = if el_type == ElementType::PHED && has_polyhedron {
+            let face_connectivity = face_connectivity.as_ref().unwrap();
+            let face_offsets = face_offsets.as_ref().unwrap();
+            let polyhedron_to_faces = polyhedron_to_faces.as_ref().unwrap();
+            let polyhedron_offsets = polyhedron_offsets.as_ref().unwrap();
+            let start = *polyhedron_offsets.get(i).unwrap_or(&0) as usize;
+            let end = *polyhedron_offsets.get(i + 1).unwrap_or(&0) as usize;
+            let mut nodes = Vec::new();
+            let cell_faces = &polyhedron_to_faces[start..end];
+            for (face_pos, &face_ref) in cell_faces.iter().enumerate() {
+                let reversed = face_ref < 0;
+                let face_id = if reversed {
+                    (-face_ref - 1) as usize
+                } else {
+                    face_ref as usize
+                };
+                let fs = *face_offsets.get(face_id).ok_or_else(|| {
+                    MefikitIOError::MalformedFile(format!(
+                        "VTKHDF polyhedron references missing face {face_id}"
+                    ))
+                })? as usize;
+                let fe = *face_offsets.get(face_id + 1).ok_or_else(|| {
+                    MefikitIOError::MalformedFile(format!(
+                        "VTKHDF polyhedron references missing face {face_id}"
+                    ))
+                })? as usize;
+                let mut face: Vec<usize> = face_connectivity[fs..fe]
+                    .iter()
+                    .map(|&node| node as usize)
+                    .collect();
+                if reversed {
+                    face.reverse();
+                }
+                nodes.extend(face);
+                if face_pos + 1 < cell_faces.len() {
+                    nodes.push(usize::MAX);
+                }
+            }
+            nodes
+        } else {
+            if el_type == ElementType::PHED {
+                return Err(MefikitIOError::MalformedFile(
+                    "VTKHDF polyhedron cell requires FaceConnectivity/FaceOffsets/\
+                     PolyhedronToFaces/PolyhedronOffsets datasets"
+                        .to_string(),
+                ));
+            }
+            let start = offsets[i];
+            let end = offsets[i + 1];
+            conn.slice(s![start..end])
+                .iter()
+                .map(|&x| x as usize)
+                .collect()
+        };
         mesh.add_element(el_type, &cell_conn, None);
         cells.push((el_type, local));
     }
@@ -772,7 +976,7 @@ fn read_block_mesh(
         for record in m.groups.values() {
             match record {
                 GroupRecord::VtkhdfCellMask { field_name }
-                | GroupRecord::VtkhdfPointMask { field_name } => {
+                | GroupRecord::VtkhdfPointMask { field_name, .. } => {
                     converted_masks.insert(field_name.clone());
                 }
                 _ => {}
@@ -887,8 +1091,21 @@ fn read_block_mesh(
                         }
                     }
                 }
-                GroupRecord::VtkhdfPointMask { field_name } => {
-                    if let Ok(ds) = block.group("PointData").and_then(|g| g.dataset(field_name))
+                GroupRecord::VtkhdfPointMask {
+                    field_name,
+                    elements,
+                } => {
+                    if !elements.is_empty() {
+                        let rows: Vec<(ElementType, usize)> = elements
+                            .iter()
+                            .flat_map(|(et, ids)| ids.iter().map(move |&local| (*et, local)))
+                            .collect();
+                        let ids = element_ids_from_type_local_rows(rows);
+                        if !ids.is_empty() {
+                            groups.insert(group_name.clone(), ids);
+                        }
+                    } else if let Ok(ds) =
+                        block.group("PointData").and_then(|g| g.dataset(field_name))
                         && let Ok(values) = ds.as_reader().read_1d::<f64>()
                     {
                         let vertex_set: BTreeSet<usize> = values
@@ -908,7 +1125,8 @@ fn read_block_mesh(
                 _ => {}
             }
         }
-    } else if let Some(opts) = options {
+    }
+    if let Some(opts) = options {
         let convert_point: BTreeSet<&str> =
             opts.point_mask_fields.iter().map(String::as_str).collect();
         if let Ok(cd) = block.group("CellData") {
@@ -960,7 +1178,11 @@ fn read_block_mesh(
                     if let Some(rows) = rows_from_vertex_set(&mesh, &cells, &vertex_set) {
                         let ids = element_ids_from_type_local_rows(rows);
                         if !ids.is_empty() {
-                            groups.insert(name, ids);
+                            let group_name = name
+                                .strip_prefix("group_")
+                                .unwrap_or(name.as_str())
+                                .to_string();
+                            groups.insert(group_name, ids);
                         }
                     }
                 }
@@ -1160,6 +1382,11 @@ fn read_cell_field(ctx: CellFieldReadContext<'_>, mesh: &mut UMesh) -> Result<()
             .iter()
             .map(|&(_, et, local)| (et, local))
             .collect();
+        let values = if let Some(rec) = manifest {
+            restore_field_trailing(values, &rec.trailing_shape)?
+        } else {
+            values
+        };
         if let Ok(field) = field_from_type_local_rows(mesh, dim, &values.view(), &rows) {
             let field_name = field_base_and_series_name(name, is_series, point);
             mesh.update_field(&field_name, field);
@@ -1213,6 +1440,11 @@ fn read_point_field(
         if view.shape().first().copied().unwrap_or(0) != n_points {
             continue;
         }
+        let view = if let Some(rec) = manifest {
+            restore_field_trailing(view, &rec.trailing_shape)?
+        } else {
+            view
+        };
         let field_name = field_base_and_series_name(name, is_series, point);
         mesh.set_node_field_from_coords(&field_name, view.view())
             .map_err(MefikitIOError::InvalidMesh)?;
@@ -1426,18 +1658,24 @@ fn inspect_block(
         .map(|m| m.groups.keys().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
     if let Some(opts) = options {
-        for f in &opts.cell_mask_fields {
-            groups.push(f.strip_prefix("group_").unwrap_or(f).to_string());
+        if let Ok(cd) = block.group("CellData") {
+            for f in &opts.cell_mask_fields {
+                if cd.dataset(f).is_ok() {
+                    groups.push(f.strip_prefix("group_").unwrap_or(f).to_string());
+                }
+            }
+            if let Some(prefix) = &opts.cell_mask_prefix {
+                for name in cd.member_names()? {
+                    if name.starts_with(prefix) && cd.dataset(&name).is_ok() {
+                        groups.push(name.strip_prefix("group_").unwrap_or(&name).to_string());
+                    }
+                }
+            }
         }
-        for f in &opts.point_mask_fields {
-            groups.push(f.strip_prefix("group_").unwrap_or(f).to_string());
-        }
-        if let Some(prefix) = &opts.cell_mask_prefix
-            && let Ok(cd) = block.group("CellData")
-        {
-            for name in cd.member_names()? {
-                if name.starts_with(prefix) {
-                    groups.push(name);
+        if let Ok(pd) = block.group("PointData") {
+            for f in &opts.point_mask_fields {
+                if pd.dataset(f).is_ok() {
+                    groups.push(f.strip_prefix("group_").unwrap_or(f).to_string());
                 }
             }
         }
@@ -1467,7 +1705,7 @@ fn inspect_block(
         for record in m.groups.values() {
             match record {
                 GroupRecord::VtkhdfCellMask { field_name }
-                | GroupRecord::VtkhdfPointMask { field_name } => {
+                | GroupRecord::VtkhdfPointMask { field_name, .. } => {
                     converted_masks.insert(field_name.clone());
                 }
                 _ => {}

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::MefikitIOError;
 use super::timeline::TimePoint;
+use crate::mesh::ElementType;
 
 /// Current manifest schema version.
 pub const MANIFEST_VERSION: u32 = 1;
@@ -75,6 +76,9 @@ pub struct MeshManifest {
     /// Resolved file timeline.
     #[serde(default)]
     pub timeline: Vec<TimePoint>,
+    /// Whether an NGON_n face section was synthesized for a PHED-only mesh.
+    #[serde(default)]
+    pub synthetic_polyhedron_faces: bool,
     /// Group conversions, keyed by original group name.
     #[serde(default)]
     pub groups: BTreeMap<String, GroupRecord>,
@@ -92,6 +96,12 @@ pub struct FieldRecord {
     pub is_series: bool,
     /// Original steps and their resolved timeline index.
     pub steps: Vec<StepRecord>,
+    /// Standard scalar array node names, one per field component.
+    #[serde(default)]
+    pub component_names: Vec<String>,
+    /// Original trailing shape of the field values (after the first axis).
+    #[serde(default)]
+    pub trailing_shape: Vec<usize>,
 }
 
 /// Serializable field support.
@@ -129,6 +139,9 @@ pub enum GroupRecord {
         node_names: Vec<String>,
         /// Optional family name.
         family: Option<String>,
+        /// Exact original element membership (canonical element type -> local ids).
+        #[serde(default)]
+        elements: BTreeMap<ElementType, Vec<usize>>,
     },
     /// CGNS zone subregions.
     CgnsSubRegion {
@@ -156,6 +169,9 @@ pub enum GroupRecord {
     VtkhdfPointMask {
         /// Standard PointData field name.
         field_name: String,
+        /// Exact original element membership (canonical element type -> local ids).
+        #[serde(default)]
+        elements: BTreeMap<ElementType, Vec<usize>>,
     },
 }
 
