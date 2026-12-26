@@ -11,6 +11,7 @@ use mefikit::prelude as mf;
 use mefikit::tools::{
     MeshSelect,
     fieldexpr::{FieldExpr, MeshEvalUpdatable, MeshEvaluable},
+    timeseries::FieldNameInfo,
 };
 
 use super::element::{etype_to_str, try_str_to_etype};
@@ -806,6 +807,26 @@ impl PyFieldRef {
 
 #[pymethods]
 impl PyFieldRef {
+    #[getter]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[getter]
+    pub fn base(&self) -> String {
+        FieldNameInfo::from_name(&self.name).base
+    }
+
+    #[getter]
+    pub fn step(&self) -> Option<u64> {
+        FieldNameInfo::from_name(&self.name).step
+    }
+
+    #[getter]
+    pub fn time(&self) -> Option<f64> {
+        FieldNameInfo::from_name(&self.name).time
+    }
+
     #[getter]
     pub fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         self.with_resolved(py, |py, _m, _dim, field| {

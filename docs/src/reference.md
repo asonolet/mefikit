@@ -54,6 +54,7 @@ Unless a tool's own documentation says otherwise, mefikit algorithms assume
 | per-etype values | `ref.values()` | `{etype: array}` |
 | single array | `ref.numpy()` | one array when the mesh has one element type |
 | metadata | `ref.shape`, `ref.dimension()`, `len(ref)` | component shape, mesh dimension, element count |
+| provenance | `ref.name`, `ref.base`, `ref.step`, `ref.time` | for a plain field `base` is the field name; `step`/`time` are `None` unless the name is a time-series step |
 
 Accepted values for creation and writes:
 
@@ -133,7 +134,10 @@ base into `TimeSeries` handles.
 | index | `s[0]` (step only) | `TypeError` for float keys; use `at_time` / `nearest` for times |
 
 Static, non-stepped fields are unaffected and live in `mesh.fields` alongside
-the encoded step names.
+the encoded step names. Every `FieldRef` also exposes its provenance: `name` is
+the stored field name, `base` is the series base for a step (or the field name
+for a plain field), and `step`/`time` are the decoded step number and timestamp
+(or `None` for a plain field).
 
 ## The groups mapping
 
