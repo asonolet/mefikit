@@ -181,6 +181,98 @@ def test_iteration(ts):
     assert np.allclose(pairs[0][1].numpy().ravel(), 10.0)
 
 
+# --- field metadata ---
+
+
+def test_fieldref_metadata_plain_field(quad2):
+    quad2.fields["temperature"] = 42.0
+    ref = quad2.fields["temperature"]
+    assert ref.name == "temperature"
+    assert ref.base == "temperature"
+    assert ref.step is None
+    assert ref.time is None
+
+
+def test_fieldref_metadata_step(ts):
+    ref = ts.at(1)
+    assert ref.name == "T_step_1_time_0.5"
+    assert ref.base == "T"
+    assert ref.step == 1
+    assert ref.time == pytest.approx(0.5)
+
+
+def test_fieldref_metadata_all_access_paths(ts):
+    refs = [
+        ts.at(1),
+        ts.at_time(0.5),
+        ts.nearest(0.4),
+        ts[1],
+    ]
+    for ref in refs:
+        assert (ref.name, ref.base, ref.step, ref.time) == (
+            "T_step_1_time_0.5",
+            "T",
+            1,
+            0.5,
+        )
+
+    item = ts.items()[1]
+    assert item[:2] == (1, pytest.approx(0.5))
+    assert item[2].step == 1
+    assert item[2].time == pytest.approx(0.5)
+
+    time, ref = list(ts)[1]
+    assert time == pytest.approx(0.5)
+    assert ref.step == 1
+    assert ref.time == pytest.approx(0.5)
+
+    latest = ts.latest()
+    assert (latest.name, latest.base, latest.step, latest.time) == (
+        "T_step_2_time_1",
+        "T",
+        2,
+        1.0,
+    )
+
+
+def test_fieldref_metadata_from_raw_field_name(quad2):
+    for t in (1.0 / 3.0, -1e-5, 0.0):
+        ref = quad2.time_series["T"].add(1.0, time=t)
+        raw = quad2.fields[ref.name]
+        assert raw.name == ref.name
+        assert raw.base == "T"
+        assert raw.step == ref.step
+        assert raw.time == pytest.approx(t, rel=0.0, abs=0.0)
+
+
+def test_fieldref_metadata_duplicate_time_steps(quad2):
+    a = quad2.time_series["T"].add(1.0, time=0.5)
+    b = quad2.time_series["T"].add(2.0, time=0.5)
+    assert (a.step, a.time) == (0, 0.5)
+    assert (b.step, b.time) == (1, 0.5)
+
+
+def test_fieldref_metadata_legacy_and_malformed(quad2):
+    quad2.fields["T_iter_3_time_0.01"] = 1.0
+    legacy = quad2.fields["T_iter_3_time_0.01"]
+    assert (legacy.base, legacy.step, legacy.time) == ("T", 3, 0.01)
+
+    quad2.fields["foo_step_x_time_y"] = 1.0
+    malformed = quad2.fields["foo_step_x_time_y"]
+    assert malformed.base == "foo_step_x_time_y"
+    assert malformed.step is None
+    assert malformed.time is None
+
+
+def test_fieldref_metadata_is_name_bound(quad2):
+    ref = quad2.time_series["T"].add(1.0, time=0.0)
+    quad2.time_series["T"].set_time(0, 2.5)
+    assert ref.name == "T_step_0_time_0"
+    assert ref.time == pytest.approx(0.0)
+    with pytest.raises(KeyError):
+        ref.numpy()
+
+
 # --- mutation ---
 
 

@@ -82,6 +82,39 @@ impl Display for FieldKey {
     }
 }
 
+/// Metadata derived from a stored field name.
+///
+/// For a time-series step, `base` is the series base and `step`/`time` are the
+/// decoded step number and timestamp. For any other field, `base` is the field
+/// name itself and `step`/`time` are `None`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldNameInfo {
+    /// Series base for a time-series step, otherwise the field name itself.
+    pub base: String,
+    /// Step number when the name encodes a time-series step.
+    pub step: Option<u64>,
+    /// Time stamp when the name encodes a time-series step.
+    pub time: Option<f64>,
+}
+
+impl FieldNameInfo {
+    /// Derives metadata from a stored field name.
+    pub fn from_name(name: &str) -> Self {
+        match FieldKey::parse(name) {
+            Some(key) => Self {
+                base: key.base,
+                step: Some(key.step),
+                time: Some(key.time),
+            },
+            None => Self {
+                base: name.to_owned(),
+                step: None,
+                time: None,
+            },
+        }
+    }
+}
+
 /// One step of a resolved time series.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimeStep {
@@ -243,6 +276,43 @@ mod tests {
         let name = "heat_flux_step_0_time_0.1";
         assert_eq!(FieldKey::parse(name).unwrap().base, "heat_flux");
         assert_eq!(FieldKey::new("heat_flux", 0, 0.1).name(), name);
+    }
+
+    #[test]
+    fn field_name_info_for_plain_fields_uses_the_name_as_base() {
+        for name in ["temperature", "heat_flux", "T_step_2", "T_step_x_time_y"] {
+            assert_eq!(
+                FieldNameInfo::from_name(name),
+                FieldNameInfo {
+                    base: name.to_owned(),
+                    step: None,
+                    time: None,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn field_name_info_for_series_steps() {
+        let info = FieldNameInfo::from_name("heat_flux_step_2_time_0.25");
+        assert_eq!(info.base, "heat_flux");
+        assert_eq!(info.step, Some(2));
+        assert_eq!(info.time, Some(0.25));
+
+        let legacy = FieldNameInfo::from_name("T_iter_3_time_0.01");
+        assert_eq!(legacy.base, "T");
+        assert_eq!(legacy.step, Some(3));
+        assert_eq!(legacy.time, Some(0.01));
+    }
+
+    #[test]
+    fn field_name_info_time_roundtrips() {
+        for time in [0.0, 1.0 / 3.0, -1e-5, 1.5] {
+            let name = FieldKey::new("T", 7, time).name();
+            let info = FieldNameInfo::from_name(&name);
+            assert_eq!(info.step, Some(7));
+            assert_eq!(info.time, Some(time));
+        }
     }
 
     #[test]
