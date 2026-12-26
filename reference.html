@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-0c118fb4.js";
+            window.path_to_searchindex_js = "searchindex-a05c72ae.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-3dcbf833.js"></script>
@@ -228,6 +228,7 @@ output.</li>
 <tr><td>per-etype values</td><td><code>ref.values()</code></td><td><code>{etype: array}</code></td></tr>
 <tr><td>single array</td><td><code>ref.numpy()</code></td><td>one array when the mesh has one element type</td></tr>
 <tr><td>metadata</td><td><code>ref.shape</code>, <code>ref.dimension()</code>, <code>len(ref)</code></td><td>component shape, mesh dimension, element count</td></tr>
+<tr><td>provenance</td><td><code>ref.name</code>, <code>ref.base</code>, <code>ref.step</code>, <code>ref.time</code></td><td>for a plain field <code>base</code> is the field name; <code>step</code>/<code>time</code> are <code>None</code> unless the name is a time-series step</td></tr>
 </tbody>
 </table>
 </div>
@@ -314,7 +315,10 @@ base into <code>TimeSeries</code> handles.</p>
 </table>
 </div>
 <p>Static, non-stepped fields are unaffected and live in <code>mesh.fields</code> alongside
-the encoded step names.</p>
+the encoded step names. Every <code>FieldRef</code> also exposes its provenance: <code>name</code> is
+the stored field name, <code>base</code> is the series base for a step (or the field name
+for a plain field), and <code>step</code>/<code>time</code> are the decoded step number and timestamp
+(or <code>None</code> for a plain field).</p>
 <h2 id="the-groups-mapping"><a class="header" href="#the-groups-mapping">The groups mapping</a></h2>
 <p><code>mesh.groups</code> behaves like a dict keyed by group name. Each entry is a
 <code>GroupRef</code>.</p>
