@@ -746,3 +746,116 @@ def test_standard_roundtrip_sparse_steps_and_substeps(tmp_path, ext):
     np.testing.assert_array_equal(
         loaded.fields["T_step_10_time_1_substep_2"].values()["QUAD4"], [2.0]
     )
+
+
+@pytest.mark.parametrize("ext", ["cgns", "vtkhdf"])
+def test_standard_sparse_steps_are_chronological(tmp_path, ext):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["T_step_10_time_0"] = {"QUAD4": np.array([10.0])}
+    mesh.fields["T_step_7_time_0.5"] = {"QUAD4": np.array([7.0])}
+    mesh.fields["T_step_4_time_1"] = {"QUAD4": np.array([4.0])}
+
+    path = str(tmp_path / f"chrono.{ext}")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite")
+
+    structure = mf.MeshFile.inspect(path)
+    assert [(s.index, s.time) for s in structure.fields["T"].steps] == [
+        (0, 0.0),
+        (1, 0.5),
+        (2, 1.0),
+    ]
+
+    loaded = mf.MeshFile.read(path)["mesh"].time_series["T"]
+    assert loaded.steps() == [10, 7, 4]
+    assert loaded.times() == [0.0, 0.5, 1.0]
+    np.testing.assert_allclose(
+        [ref.values()["QUAD4"][0] for ref in loaded], [10.0, 7.0, 4.0]
+    )
+
+    for selection, expected_step, expected_time, expected_value in [
+        (0, 10, 0.0, 10.0),
+        (1, 7, 0.5, 7.0),
+        (-1, 4, 1.0, 4.0),
+    ]:
+        partial = mf.MeshFile.read(path, {"mesh": {"T": selection}})["mesh"]
+        series = partial.time_series["T"]
+        assert series.steps() == [expected_step]
+        assert series.times() == [expected_time]
+        np.testing.assert_allclose(series[0].values()["QUAD4"][0], expected_value)
+
+
+@pytest.mark.parametrize("ext", ["cgns", "vtkhdf"])
+def test_standard_without_manifest_uses_dense_chronological_labels(tmp_path, ext):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["T_step_10_time_0"] = {"QUAD4": np.array([10.0])}
+    mesh.fields["T_step_4_time_1"] = {"QUAD4": np.array([4.0])}
+
+    if ext == "cgns":
+        options = mf.CgnsWriteOptions(write_manifest=False)
+    else:
+        options = mf.VtkhdfWriteOptions(write_manifest=False)
+    path = str(tmp_path / f"standard.{ext}")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite", options=options)
+
+    if ext == "cgns":
+        h5py = pytest.importorskip("h5py")
+        with h5py.File(path, "r") as handle:
+            iterations = handle["mesh"]["BaseIterativeData"]["IterationValues"][
+                " data"
+            ][()]
+        np.testing.assert_array_equal(iterations, [0, 1])
+
+    loaded = mf.MeshFile.read(path)["mesh"].time_series["T"]
+    assert loaded.steps() == [0, 1]
+    assert loaded.times() == [0.0, 1.0]
+    assert loaded.substeps() == [None, None]
+    np.testing.assert_allclose(
+        [ref.values()["QUAD4"][0] for ref in loaded], [10.0, 4.0]
+    )
+
+
+@pytest.mark.parametrize("ext", ["cgns", "vtkhdf"])
+def test_explicit_timeline_accepts_substeps(tmp_path, ext):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["T_step_10_time_0_substep_1"] = {"QUAD4": np.array([1.0])}
+    mesh.fields["T_step_10_time_0_substep_2"] = {"QUAD4": np.array([2.0])}
+
+    options_cls = mf.CgnsWriteOptions if ext == "cgns" else mf.VtkhdfWriteOptions
+    path = str(tmp_path / f"explicit-substeps.{ext}")
+    options = options_cls(
+        timeline=mf.TimelinePolicy.explicit([(10, 0.0, 1), (10, 0.0, 2)])
+    )
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite", options=options)
+
+    structure = mf.MeshFile.inspect(path)
+    assert [(s.index, s.time, s.substep) for s in structure.fields["T"].steps] == [
+        (0, 0.0, 1),
+        (1, 0.0, 2),
+    ]
+    loaded = mf.MeshFile.read(path)["mesh"].time_series["T"]
+    assert loaded.steps() == [10, 10]
+    assert loaded.times() == [0.0, 0.0]
+    assert loaded.substeps() == [1, 2]
+    np.testing.assert_allclose([ref.values()["QUAD4"][0] for ref in loaded], [1.0, 2.0])
+
+    single_path = str(tmp_path / f"explicit-single-substep.{ext}")
+    single_options = options_cls(timeline=mf.TimelinePolicy.explicit([(10, 0.0, 2)]))
+    with pytest.warns(UserWarning, match="outside the explicit timeline"):
+        container.write(single_path, mode="overwrite", options=single_options)
+    single = mf.MeshFile.read(single_path)["mesh"].time_series["T"]
+    assert single.steps() == [10]
+    assert single.substeps() == [2]
+    assert single.times() == [0.0]
+    np.testing.assert_allclose(single[0].values()["QUAD4"], [2.0])

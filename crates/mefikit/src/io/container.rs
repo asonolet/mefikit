@@ -54,7 +54,8 @@ pub enum WriteMode {
 /// One time sample in a field's time series.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepInfo {
-    /// Zero-based index in the field's step order.
+    /// Zero-based index in the field's step order. CGNS and VTKHDF list
+    /// samples chronologically; MED lists them in MED iteration/order order.
     pub index: usize,
     /// Physical time.
     pub time: f64,
@@ -113,7 +114,8 @@ pub struct FieldInfo {
     pub components: usize,
     /// Whether the field is a time series.
     pub is_series: bool,
-    /// Time samples, in the field's step order. Empty for static fields.
+    /// Time samples, in the field's step order (chronological for CGNS/VTKHDF,
+    /// MED iteration/order for MED). Empty for static fields.
     pub steps: Vec<StepInfo>,
 }
 

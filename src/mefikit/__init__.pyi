@@ -561,7 +561,9 @@ class TimelinePolicy:
     @staticmethod
     def from_field(name: str) -> TimelinePolicy: ...
     @staticmethod
-    def explicit(points: Sequence[tuple[int, float]]) -> TimelinePolicy: ...
+    def explicit(
+        points: Sequence[tuple[int, float] | tuple[int, float, int | None]],
+    ) -> TimelinePolicy: ...
 
 @final
 class CgnsBoundaryCondition:

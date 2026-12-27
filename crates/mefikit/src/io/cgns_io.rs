@@ -1232,7 +1232,7 @@ fn collect_cgns_field_steps(
     let mut result = BTreeMap::new();
     for (name, occurrences) in occurrences {
         let (is_series, steps) = if let Some(rec) = manifest.and_then(|m| m.fields.get(&name)) {
-            let steps = if rec.is_series {
+            let mut steps: Vec<CgnsFieldStep> = if rec.is_series {
                 rec.steps
                     .iter()
                     .map(|s| CgnsFieldStep {
@@ -1244,6 +1244,12 @@ fn collect_cgns_field_steps(
             } else {
                 Vec::new()
             };
+            steps.sort_by(|a, b| {
+                a.time
+                    .total_cmp(&b.time)
+                    .then_with(|| a.point.step.cmp(&b.point.step))
+                    .then_with(|| a.point.substep.cmp(&b.point.substep))
+            });
             (rec.is_series, steps)
         } else {
             let mut temporal: Vec<(usize, TimePoint)> = Vec::new();
@@ -1258,10 +1264,11 @@ fn collect_cgns_field_steps(
                 temporal.sort_by(|a, b| a.1.time.total_cmp(&b.1.time).then_with(|| a.0.cmp(&b.0)));
                 let steps = temporal
                     .into_iter()
-                    .map(|(timeline_index, point)| CgnsFieldStep {
+                    .enumerate()
+                    .map(|(index, (timeline_index, point))| CgnsFieldStep {
                         timeline_index: Some(timeline_index),
                         time: point.time,
-                        point,
+                        point: TimePoint::new(index as u64, point.time),
                     })
                     .collect();
                 (true, steps)
@@ -1279,7 +1286,6 @@ fn cgns_field_step_index(
     let (timeline_index, point) = time_point?;
     field_steps.steps.iter().position(|step| {
         step.timeline_index == Some(*timeline_index)
-            && step.point.step == point.step
             && ((step.point.time == 0.0 && point.time == 0.0) || step.point.time == point.time)
     })
 }
@@ -1497,10 +1503,10 @@ fn read_solution_fields(
                 let support = cgns_support_from_record(rec.support)?;
                 let field_name = read_field_name(
                     base,
-                    time_meta,
                     time_point,
                     manifest,
                     cgns_series_support(support),
+                    field_steps,
                 );
                 attach_cgns_field(
                     mesh,
@@ -1531,10 +1537,10 @@ fn read_solution_fields(
             };
             let field_name = read_field_name(
                 name,
-                time_meta,
                 time_point,
                 manifest,
                 cgns_series_support(support),
+                field_steps,
             );
             attach_cgns_field(
                 mesh,
@@ -1556,10 +1562,10 @@ fn geometry_n_nodes(mesh: &UMesh) -> usize {
 
 fn read_field_name(
     base_name: &str,
-    time_meta: Option<&SolutionTime>,
     time_point: Option<&(usize, TimePoint)>,
     manifest: Option<&MeshManifest>,
     support: SeriesSupport,
+    field_steps: &BTreeMap<String, CgnsFieldSteps>,
 ) -> String {
     if let Some(m) = manifest
         && let Some(rec) = m.fields.get(base_name)
@@ -1583,7 +1589,25 @@ fn read_field_name(
             return base_name.to_string();
         }
     }
-    let _ = time_meta;
+    if let Some(meta) = field_steps.get(base_name) {
+        if !meta.is_series {
+            return base_name.to_string();
+        }
+        if let Some(tp) = time_point
+            && let Some(step) = meta
+                .steps
+                .iter()
+                .find(|step| step.timeline_index == Some(tp.0))
+        {
+            return crate::tools::timeseries::FieldKey::new(
+                base_name,
+                step.point.step,
+                step.point.time,
+            )
+            .with_substep(step.point.substep)
+            .name();
+        }
+    }
     if let Some((_, tp)) = time_point {
         return crate::tools::timeseries::FieldKey::new(base_name, tp.step, tp.time)
             .with_substep(tp.substep)
@@ -2134,11 +2158,9 @@ fn inspect_internal(
                     ),
                     Err(_) => None,
                 };
-                let tp = time_meta
+                let tp_ref = time_meta
                     .as_ref()
-                    .and_then(|tm| tm.by_name.get(&sol_name))
-                    .map(|(_, p)| p.clone());
-                let tp_ref = tp.as_ref().map(|p| (0usize, p.clone()));
+                    .and_then(|tm| tm.by_name.get(&sol_name).cloned());
 
                 let mut shapes: BTreeMap<String, Vec<usize>> = BTreeMap::new();
                 for data_array in children_with_label(&solution, "DataArray_t")? {
@@ -2163,10 +2185,10 @@ fn inspect_internal(
                         let components = cgns_record_components(rec);
                         let field_name = read_field_name(
                             base_name,
-                            time_meta.as_ref(),
                             tp_ref.as_ref(),
                             manifest_for_base.as_ref(),
                             cgns_series_support(support),
+                            &field_meta,
                         );
                         let key = crate::tools::timeseries::FieldKey::parse(&field_name)
                             .map(|k| k.base)
@@ -2231,10 +2253,10 @@ fn inspect_internal(
                     let components: usize = shape.iter().skip(1).product::<usize>().max(1);
                     let field_name = read_field_name(
                         name,
-                        time_meta.as_ref(),
                         tp_ref.as_ref(),
                         manifest_for_base.as_ref(),
                         cgns_series_support(support),
+                        &field_meta,
                     );
                     let key = crate::tools::timeseries::FieldKey::parse(&field_name)
                         .map(|k| k.base)
@@ -2602,12 +2624,15 @@ fn write_fields_and_time(
         }
 
         let n_steps = resolved.timeline.len();
+        let n_steps_i32 = i32::try_from(n_steps).map_err(|_| {
+            MefikitIOError::Encode("CGNS timeline exceeds the I4 step-count range".to_string())
+        })?;
         let bid = base.create_group("BaseIterativeData")?;
         write_node_attrs(&bid, "BaseIterativeData", "BaseIterativeData_t", "I4", 1)?;
         bid.new_dataset::<i32>()
             .shape([1])
             .create(" data")?
-            .write(&arr1(&[n_steps as i32]))?;
+            .write(&arr1(&[n_steps_i32]))?;
         let time_values = bid.create_group("TimeValues")?;
         write_node_attrs(&time_values, "TimeValues", "DataArray_t", "R8", 1)?;
         let times: Vec<f64> = resolved.timeline.iter().map(|p| p.time).collect();
@@ -2618,11 +2643,7 @@ fn write_fields_and_time(
             .write(&Array1::from(times))?;
         let iteration_values = bid.create_group("IterationValues")?;
         write_node_attrs(&iteration_values, "IterationValues", "DataArray_t", "I4", 1)?;
-        let iterations: Vec<i32> = resolved
-            .timeline
-            .iter()
-            .map(|p| i32::try_from(p.step).unwrap_or(i32::MAX))
-            .collect();
+        let iterations: Vec<i32> = (0..n_steps_i32).collect();
         iteration_values
             .new_dataset::<i32>()
             .shape([iterations.len()])

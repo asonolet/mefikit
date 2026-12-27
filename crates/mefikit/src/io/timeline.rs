@@ -66,7 +66,8 @@ pub struct FieldSpec {
     pub support: SeriesSupport,
     /// Whether the base field is a time series.
     pub is_series: bool,
-    /// Original steps for time-series fields, sorted by `(step, time, substep)`.
+    /// Original steps for time-series fields, sorted chronologically by
+    /// `(time, step, substep)`.
     pub steps: Vec<TimePoint>,
 }
 
@@ -80,7 +81,7 @@ pub enum TimelinePolicy {
     RequireCommon,
     /// Use the steps of this base field.
     FromField(String),
-    /// Use an explicit list of `(step, time)` entries.
+    /// Use an explicit list of `(step, time, substep)` timeline entries.
     Explicit(Vec<TimePoint>),
 }
 
@@ -170,12 +171,7 @@ pub fn collect_field_specs(mesh: &UMeshView) -> Result<Vec<FieldSpec>, MefikitIO
         });
     }
     for ((name, support), mut points) in series {
-        points.sort_by(|a, b| {
-            a.step
-                .cmp(&b.step)
-                .then_with(|| a.time.total_cmp(&b.time))
-                .then_with(|| a.substep.cmp(&b.substep))
-        });
+        sort_by_time(&mut points);
         points.dedup_by(|a, b| a.same(b));
         specs.push(FieldSpec {
             name,

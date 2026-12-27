@@ -1284,7 +1284,7 @@ fn field_steps_for_dataset(
     if let Some(rec) = manifest
         && rec.is_series
     {
-        return rec
+        let mut steps: Vec<(usize, TimePoint)> = rec
             .steps
             .iter()
             .map(|s| {
@@ -1295,11 +1295,18 @@ fn field_steps_for_dataset(
             })
             .filter(|(idx, _)| *idx < timeline.len())
             .collect();
+        steps.sort_by(|a, b| {
+            a.1.time
+                .total_cmp(&b.1.time)
+                .then_with(|| a.1.step.cmp(&b.1.step))
+                .then_with(|| a.1.substep.cmp(&b.1.substep))
+        });
+        return steps;
     }
     timeline
         .iter()
         .enumerate()
-        .map(|(i, p)| (i, p.clone()))
+        .map(|(i, p)| (i, TimePoint::new(i as u64, p.time)))
         .collect()
 }
 
@@ -1782,7 +1789,20 @@ fn inspect_block(
             let is_series = rec.map(|r| r.is_series).unwrap_or(is_temporal);
             let steps: Vec<(f64, Option<u64>)> = if is_series {
                 if let Some(rec) = rec {
-                    rec.steps.iter().map(|s| (s.time, s.substep)).collect()
+                    let mut steps: Vec<(f64, Option<u64>, u64)> = rec
+                        .steps
+                        .iter()
+                        .map(|s| (s.time, s.substep, s.step))
+                        .collect();
+                    steps.sort_by(|a, b| {
+                        a.0.total_cmp(&b.0)
+                            .then_with(|| a.2.cmp(&b.2))
+                            .then_with(|| a.1.cmp(&b.1))
+                    });
+                    steps
+                        .into_iter()
+                        .map(|(time, substep, _)| (time, substep))
+                        .collect()
                 } else {
                     timeline.iter().map(|p| (p.time, p.substep)).collect()
                 }

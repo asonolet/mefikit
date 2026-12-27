@@ -440,3 +440,34 @@ def test_med_sparse_iterations_and_substeps(tmp_path):
     with h5py.File(out, "r") as handle:
         u = handle["CHA/U"]
         assert [int(u[name].attrs["NOR"]) for name in u if name != "NOM"] == [0, 0]
+
+
+def test_med_inspect_and_selection_follow_med_step_order(tmp_path):
+    mesh = mf.build_cmesh([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+    mesh.fields["T_step_10_time_0"] = {"HEX8": np.array([10.0])}
+    mesh.fields["T_step_4_time_1"] = {"HEX8": np.array([4.0])}
+
+    path = tmp_path / "order.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    structure = mf.MeshFile.inspect(str(path))
+    assert [(s.index, s.time) for s in structure.fields["T"].steps] == [
+        (0, 1.0),
+        (1, 0.0),
+    ]
+
+    loaded = mf.MeshFile.read(str(path))["mesh"].time_series["T"]
+    assert loaded.steps() == [10, 4]
+    assert loaded.times() == [0.0, 1.0]
+
+    first = mf.MeshFile.read(str(path), {"mesh": {"T": 0}})["mesh"].time_series["T"]
+    assert first.steps() == [4]
+    assert first.times() == [1.0]
+    np.testing.assert_allclose(first[0].values()["HEX8"], [4.0])
+
+    second = mf.MeshFile.read(str(path), {"mesh": {"T": 1}})["mesh"].time_series["T"]
+    assert second.steps() == [10]
+    assert second.times() == [0.0]
+    np.testing.assert_allclose(second[0].values()["HEX8"], [10.0])

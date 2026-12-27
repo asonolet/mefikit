@@ -344,11 +344,17 @@ path and expect files with exactly one mesh.
 for every format. `structure.fields` maps field names to `FieldInfo`
 (`mesh_name`, `support`, `dimension`, `components`, `is_series`, `steps`).
 Static fields have `is_series == false` and an empty `steps` list; time-series
-fields list their samples in chronological order, each `StepInfo` carrying the
-zero-based `index`, physical `time`, and optional `substep` (the MED order label
-when it varies across the field's steps, otherwise `None`). The MED writer maps
-the mefikit step label to `NDT` and the optional substep to `NOR` (`0` when
-absent). Unsupported format element types are listed as opaque labels in
+fields list their samples in the format's canonical order, each `StepInfo`
+carrying the zero-based `index`, physical `time`, and optional `substep`:
+CGNS and VTKHDF list samples chronologically, while MED lists them in MED
+iteration/order (`NDT`/`NOR`) order. For MED, `substep` is the order label when
+it varies across the field's steps, otherwise `None`. The MED writer maps the
+mefikit step label to `NDT` and the optional substep to `NOR` (`0` when
+absent). CGNS and VTKHDF standard metadata contain only the chronological
+timeline/time values; their optional mefikit manifest preserves original sparse
+`step`/`substep` labels for exact mefikit round-trip. Reading a standard CGNS
+or VTKHDF file without a manifest assigns each field dense chronological labels
+`0..len-1`. Unsupported format element types are listed as opaque labels in
 `unsupported_element_types`; `read` skips them with a warning instead of
 failing.
 
@@ -417,12 +423,18 @@ default, with a warning when fields have different step lists and a documented
 fallback for missing VTKHDF steps (`missing_steps="nan"`, `"previous"`, a
 constant, or `"drop"`). Use `mf.TimelinePolicy.require_common()`,
 `from_field("T")` or `explicit([(0, 0.0), ...])` to control it explicitly.
+Explicit entries accept `(step, time)` or `(step, time, substep)` so
+duplicate-time substeps can be addressed.
 
-Mefikit-written files carry a small standard-valid manifest (CGNS
-`Descriptor_t`, VTKHDF top-level `/Mefikit` group outside `/VTKHDF`) recording
-the conversions; reading them inverts the conversions automatically. For
-third-party files, reading only standard geometry/fields/steps by default;
-non-standard conversions must be requested explicitly:
+CGNS writes `IterationValues` as contiguous timeline indices `0..N-1` and
+VTKHDF writes timestamps in standard `Steps/Values`; substeps are not encoded
+in standard CGNS or VTKHDF metadata. Mefikit-written files also carry a small
+standard-valid manifest (CGNS `Descriptor_t`, VTKHDF top-level `/Mefikit` group
+outside `/VTKHDF`) recording the conversions and original sparse step/substep
+provenance; reading them inverts the conversions and restores original labels
+automatically. For third-party files, reading only standard
+geometry/fields/steps by default; non-standard conversions must be requested
+explicitly:
 
 ```python
 container = mf.MeshFile.read(

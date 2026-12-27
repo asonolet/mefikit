@@ -242,15 +242,19 @@ impl PyTimelinePolicy {
         for item in points.try_iter()? {
             let item = item?;
             let tuple = item.cast::<PyTuple>()?;
-            if tuple.len() != 2 {
+            if tuple.len() != 2 && tuple.len() != 3 {
                 return Err(PyValueError::new_err(
-                    "explicit timeline entries must be (step, time) pairs",
+                    "explicit timeline entries must be (step, time) or (step, time, substep)",
                 ));
             }
-            out.push(mefikit::io::TimePoint::new(
-                tuple.get_item(0)?.extract()?,
-                tuple.get_item(1)?.extract()?,
-            ));
+            let step: u64 = tuple.get_item(0)?.extract()?;
+            let time: f64 = tuple.get_item(1)?.extract()?;
+            let substep: Option<u64> = if tuple.len() == 3 {
+                tuple.get_item(2)?.extract()?
+            } else {
+                None
+            };
+            out.push(mefikit::io::TimePoint::new(step, time).with_substep(substep));
         }
         Ok(Self {
             inner: TimelinePolicy::Explicit(out),
