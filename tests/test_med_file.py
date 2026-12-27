@@ -491,3 +491,53 @@ def test_med_rejects_step_or_substep_above_i64(tmp_path):
     substep_container["mesh"] = substep_mesh
     with pytest.raises(ValueError, match="signed 64-bit"):
         substep_container.write(str(tmp_path / "huge-substep.med"))
+
+
+def test_med_distinguishes_absent_substep_from_zero_substep(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    mesh = mf.build_cmesh([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+    series = mesh.time_series["T"]
+    series.insert(0.0, 1.0, step=0)
+    series.insert(1.0, 2.0, step=0, substep=0)
+
+    path = tmp_path / "none-vs-zero-substep.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    structure = mf.MeshFile.inspect(str(path))
+    assert [(s.time, s.substep) for s in structure.fields["T"].steps] == [
+        (0.0, None),
+        (1.0, 0),
+    ]
+    loaded = mf.MeshFile.read(str(path))["mesh"].time_series["T"]
+    assert loaded.times() == [0.0, 1.0]
+    assert loaded.substeps() == [None, 0]
+    np.testing.assert_allclose([ref.values()["HEX8"][0] for ref in loaded], [1.0, 2.0])
+
+    with h5py.File(path, "r") as handle:
+        steps = [name for name in handle["CHA/T"] if name != "NOM"]
+        assert sorted(int(handle["CHA/T"][name].attrs["NOR"]) for name in steps) == [
+            -1,
+            0,
+        ]
+        assert "Mefikit" in handle
+
+
+def test_med_preserves_uniform_explicit_substeps(tmp_path):
+    mesh = mf.build_cmesh([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+    series = mesh.time_series["T"]
+    for step, value in [(0, 1.0), (1, 2.0)]:
+        series.insert(float(step), value, step=step, substep=0)
+
+    path = tmp_path / "uniform-zero-substeps.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    structure = mf.MeshFile.inspect(str(path))
+    assert [s.substep for s in structure.fields["T"].steps] == [0, 0]
+    loaded = mf.MeshFile.read(str(path))["mesh"].time_series["T"]
+    assert loaded.substeps() == [0, 0]
+    assert loaded.steps() == [0, 1]
+    np.testing.assert_allclose([ref.values()["HEX8"][0] for ref in loaded], [1.0, 2.0])

@@ -349,10 +349,14 @@ Static fields have `is_series == false` and an empty `steps` list; time-series
 fields list their samples in the format's canonical order, each `StepInfo`
 carrying the zero-based `index`, physical `time`, and optional `substep`:
 CGNS and VTKHDF list samples chronologically, while MED lists them in MED
-iteration/order (`NDT`/`NOR`) order. For MED, `substep` is the order label when
-it varies across the field's steps, otherwise `None`. The MED writer maps the
-mefikit step label to `NDT` and the optional substep to `NOR` (`0` when
-absent). CGNS and VTKHDF standard metadata contain only the chronological
+iteration/order (`NDT`/`NOR`) order. The MED writer maps the mefikit step label
+to `NDT` and an explicit substep to `NOR`; an absent substep becomes `NOR=0`
+when all steps lack a substep, and `NOR=-1` when other steps use explicit
+substeps. MED files written by mefikit carry a small `/Mefikit/manifest`
+dataset with the exact optional substep per step, so `substep=None` and
+`substep=0` remain distinct. For standard MED files without that manifest,
+`substep` is the order label when it varies across the field's steps, otherwise
+`None`. CGNS and VTKHDF standard metadata contain only the chronological
 timeline/time values; their optional mefikit manifest preserves original sparse
 `step`/`substep` labels for exact mefikit round-trip. Reading a standard CGNS
 or VTKHDF file without a manifest assigns each field dense chronological labels
