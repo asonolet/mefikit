@@ -904,14 +904,22 @@ fn read_block_mesh(
     };
 
     let mut mesh = UMesh::new(coords.into_shared());
-    let mut cells: Vec<(ElementType, usize)> = Vec::with_capacity(types.len());
+    let mut cells: Vec<Option<(ElementType, usize)>> = Vec::with_capacity(types.len());
     let mut dims = BTreeSet::new();
+    let mut unsupported_seen = BTreeSet::new();
     let has_polyhedron = face_connectivity.is_some()
         && face_offsets.is_some()
         && polyhedron_to_faces.is_some()
         && polyhedron_offsets.is_some();
     for i in 0..types.len() {
-        let el_type = VTK_MAPPING.to_element(types[i] as u32)?;
+        let code = types[i];
+        let Ok(el_type) = VTK_MAPPING.to_element(code as u32) else {
+            if unsupported_seen.insert(code) {
+                eprintln!("warning: skipping unsupported VTKHDF element code {code}");
+            }
+            cells.push(None);
+            continue;
+        };
         dims.insert(el_type.dimension());
         let local = mesh.block(el_type).map_or(0, |b| b.len());
         let cell_conn: Vec<usize> = if el_type == ElementType::PHED && has_polyhedron {
@@ -969,7 +977,7 @@ fn read_block_mesh(
                 .collect()
         };
         mesh.add_element(el_type, &cell_conn, None);
-        cells.push((el_type, local));
+        cells.push(Some((el_type, local)));
     }
     let cell_dim = if dims.len() == 1 {
         dims.iter().next().copied()
@@ -978,13 +986,16 @@ fn read_block_mesh(
     };
 
     // Determine which CellData/PointData names are masks to convert to groups.
-    let mut converted_masks: BTreeSet<String> = BTreeSet::new();
+    let mut converted_cell_masks: BTreeSet<String> = BTreeSet::new();
+    let mut converted_point_masks: BTreeSet<String> = BTreeSet::new();
     if let Some(m) = manifest {
         for record in m.groups.values() {
             match record {
-                GroupRecord::VtkhdfCellMask { field_name }
-                | GroupRecord::VtkhdfPointMask { field_name, .. } => {
-                    converted_masks.insert(field_name.clone());
+                GroupRecord::VtkhdfCellMask { field_name } => {
+                    converted_cell_masks.insert(field_name.clone());
+                }
+                GroupRecord::VtkhdfPointMask { field_name, .. } => {
+                    converted_point_masks.insert(field_name.clone());
                 }
                 _ => {}
             }
@@ -992,17 +1003,17 @@ fn read_block_mesh(
     }
     if let Some(opts) = options {
         for f in &opts.cell_mask_fields {
-            converted_masks.insert(f.clone());
+            converted_cell_masks.insert(f.clone());
         }
         for f in &opts.point_mask_fields {
-            converted_masks.insert(f.clone());
+            converted_point_masks.insert(f.clone());
         }
         if let Some(prefix) = &opts.cell_mask_prefix
             && let Ok(cd) = block.group("CellData")
         {
             for name in cd.member_names()? {
                 if name.starts_with(prefix) {
-                    converted_masks.insert(name);
+                    converted_cell_masks.insert(name);
                 }
             }
         }
@@ -1016,7 +1027,7 @@ fn read_block_mesh(
     // Read CellData fields.
     if let Ok(cell_data) = block.group("CellData") {
         for name in cell_data.member_names()? {
-            if converted_masks.contains(&name) {
+            if converted_cell_masks.contains(&name) {
                 continue;
             }
             if let Some(sel) = field_selection
@@ -1036,7 +1047,7 @@ fn read_block_mesh(
                     data: &data,
                     block,
                     cells: &cells,
-                    n_cells: n_cells_len(&cells),
+                    n_cells: types.len(),
                     cell_dim,
                     manifest: manifest.and_then(|m| m.fields.get(&name)),
                     selection: field_selection.and_then(|f| f.get(&name)),
@@ -1049,7 +1060,7 @@ fn read_block_mesh(
     // Read PointData fields.
     if let Ok(point_data) = block.group("PointData") {
         for name in point_data.member_names()? {
-            if converted_masks.contains(&name) {
+            if converted_point_masks.contains(&name) {
                 continue;
             }
             if let Some(sel) = field_selection
@@ -1090,7 +1101,7 @@ fn read_block_mesh(
                             .iter()
                             .enumerate()
                             .filter(|(_, v)| **v != 0.0)
-                            .filter_map(|(i, _)| cells.get(i).copied())
+                            .filter_map(|(i, _)| cells.get(i).copied().flatten())
                             .collect();
                         let ids = element_ids_from_type_local_rows(rows);
                         if !ids.is_empty() {
@@ -1153,7 +1164,7 @@ fn read_block_mesh(
                         .iter()
                         .enumerate()
                         .filter(|(_, v)| **v != 0.0)
-                        .filter_map(|(i, _)| cells.get(i).copied())
+                        .filter_map(|(i, _)| cells.get(i).copied().flatten())
                         .collect();
                     let ids = element_ids_from_type_local_rows(rows);
                     if !ids.is_empty() {
@@ -1204,18 +1215,17 @@ fn read_block_mesh(
     Ok(mesh)
 }
 
-fn n_cells_len(cells: &[(ElementType, usize)]) -> usize {
-    cells.len()
-}
-
 fn rows_from_vertex_set(
     mesh: &UMesh,
-    cells: &[(ElementType, usize)],
+    cells: &[Option<(ElementType, usize)>],
     vertex_set: &BTreeSet<usize>,
 ) -> Option<Vec<(ElementType, usize)>> {
     let top_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
     let mut rows = Vec::new();
-    for &(et, local) in cells {
+    for cell in cells {
+        let Some((et, local)) = *cell else {
+            continue;
+        };
         if et.dimension() >= top_dim {
             continue;
         }
@@ -1324,7 +1334,7 @@ struct CellFieldReadContext<'a> {
     name: &'a str,
     data: &'a ArrayD<f64>,
     block: &'a Group,
-    cells: &'a [(ElementType, usize)],
+    cells: &'a [Option<(ElementType, usize)>],
     n_cells: usize,
     cell_dim: Option<Dimension>,
     manifest: Option<&'a FieldRecord>,
@@ -1368,12 +1378,9 @@ fn read_cell_field(ctx: CellFieldReadContext<'_>, mesh: &mut UMesh) -> Result<()
     let global_rows_for_dim: Vec<(usize, ElementType, usize)> = cells
         .iter()
         .enumerate()
-        .filter_map(|(global, &(et, local))| {
-            if et.dimension() == dim {
-                Some((global, et, local))
-            } else {
-                None
-            }
+        .filter_map(|(global, cell)| {
+            let (et, local) = (*cell)?;
+            (et.dimension() == dim).then_some((global, et, local))
         })
         .collect();
 
@@ -1644,17 +1651,22 @@ fn inspect_block(
         .ok()
         .and_then(|d| d.shape().first().copied())
         .unwrap_or(0);
-    let n_cells = block
-        .dataset("NumberOfCells")
-        .ok()
-        .and_then(|d| d.as_reader().read_1d::<i64>().ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(0) as usize;
     let types: Vec<usize> = block
         .dataset("Types")
         .ok()
         .and_then(|d| d.as_reader().read_1d::<usize>().ok().map(|v| v.to_vec()))
         .unwrap_or_default();
+    let n_cells = if types.is_empty() {
+        block
+            .dataset("NumberOfCells")
+            .ok()
+            .and_then(|d| d.as_reader().read_1d::<i64>().ok())
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0)
+            .max(0) as usize
+    } else {
+        types.len()
+    };
     let mut element_types = BTreeMap::new();
     let mut unsupported = Vec::new();
     let mut dims = BTreeSet::new();
@@ -1721,27 +1733,30 @@ fn inspect_block(
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| read_timeline(block).unwrap_or_default());
 
-    let mut converted_masks: BTreeSet<String> = BTreeSet::new();
+    let mut converted_cell_masks: BTreeSet<String> = BTreeSet::new();
+    let mut converted_point_masks: BTreeSet<String> = BTreeSet::new();
     if let Some(m) = manifest {
         for record in m.groups.values() {
             match record {
-                GroupRecord::VtkhdfCellMask { field_name }
-                | GroupRecord::VtkhdfPointMask { field_name, .. } => {
-                    converted_masks.insert(field_name.clone());
+                GroupRecord::VtkhdfCellMask { field_name } => {
+                    converted_cell_masks.insert(field_name.clone());
+                }
+                GroupRecord::VtkhdfPointMask { field_name, .. } => {
+                    converted_point_masks.insert(field_name.clone());
                 }
                 _ => {}
             }
         }
     }
     if let Some(opts) = options {
-        converted_masks.extend(opts.cell_mask_fields.iter().cloned());
-        converted_masks.extend(opts.point_mask_fields.iter().cloned());
+        converted_cell_masks.extend(opts.cell_mask_fields.iter().cloned());
+        converted_point_masks.extend(opts.point_mask_fields.iter().cloned());
         if let Some(prefix) = &opts.cell_mask_prefix
             && let Ok(cd) = block.group("CellData")
         {
             for name in cd.member_names()? {
                 if name.starts_with(prefix) {
-                    converted_masks.insert(name);
+                    converted_cell_masks.insert(name);
                 }
             }
         }
@@ -1750,6 +1765,11 @@ fn inspect_block(
     for (group_name, kind) in [("CellData", "cell"), ("PointData", "point")] {
         let Ok(data_group) = block.group(group_name) else {
             continue;
+        };
+        let converted_masks = if kind == "cell" {
+            &converted_cell_masks
+        } else {
+            &converted_point_masks
         };
         for name in data_group.member_names()? {
             if converted_masks.contains(&name) {

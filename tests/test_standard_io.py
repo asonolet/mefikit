@@ -859,3 +859,85 @@ def test_explicit_timeline_accepts_substeps(tmp_path, ext):
     assert single.substeps() == [2]
     assert single.times() == [0.0]
     np.testing.assert_allclose(single[0].values()["QUAD4"], [2.0])
+
+
+def test_vtkhdf_read_skips_unsupported_element_codes(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    path = str(tmp_path / "unsupported.vtkhdf")
+    with h5py.File(path, "w") as handle:
+        vtk = handle.create_group("VTKHDF")
+        vtk.attrs.create("Type", np.bytes_("UnstructuredGrid"))
+        vtk.attrs.create("Version", np.array([2, 5], dtype=np.int64))
+        vtk.create_dataset(
+            "Points",
+            data=np.array(
+                [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            ),
+        )
+        vtk.create_dataset("Types", data=np.array([5, 13], dtype=np.uint8))
+        vtk.create_dataset("Offsets", data=np.array([0, 3, 7], dtype=np.int64))
+        vtk.create_dataset(
+            "Connectivity", data=np.array([0, 1, 2, 0, 1, 2, 3], dtype=np.int64)
+        )
+
+    structure = mf.MeshFile.inspect(path)
+    assert structure.meshes["mesh"].element_types == {"TRI3": 1}
+    assert structure.meshes["mesh"].unsupported_element_types == ["VTK_13"]
+
+    loaded = mf.MeshFile.read(path)["mesh"]
+    assert loaded.block_types() == ["TRI3"]
+    assert loaded.num_elements() == 1
+
+
+def test_vtkhdf_inspect_num_cells_falls_back_to_types(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    path = str(tmp_path / "no-count.vtkhdf")
+    with h5py.File(path, "w") as handle:
+        vtk = handle.create_group("VTKHDF")
+        vtk.attrs.create("Type", np.bytes_("UnstructuredGrid"))
+        vtk.attrs.create("Version", np.array([2, 5], dtype=np.int64))
+        vtk.create_dataset(
+            "Points",
+            data=np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        )
+        vtk.create_dataset("Types", data=np.array([5], dtype=np.uint8))
+        vtk.create_dataset("Offsets", data=np.array([0, 3], dtype=np.int64))
+        vtk.create_dataset("Connectivity", data=np.array([0, 1, 2], dtype=np.int64))
+
+    structure = mf.MeshFile.inspect(path)
+    assert structure.meshes["mesh"].num_cells == 1
+    assert mf.MeshFile.read(path)["mesh"].num_elements() == 1
+
+
+def test_vtkhdf_cell_and_point_mask_names_are_independent(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    path = str(tmp_path / "mask-names.vtkhdf")
+    with h5py.File(path, "w") as handle:
+        vtk = handle.create_group("VTKHDF")
+        vtk.attrs.create("Type", np.bytes_("UnstructuredGrid"))
+        vtk.attrs.create("Version", np.array([2, 5], dtype=np.int64))
+        vtk.create_dataset(
+            "Points",
+            data=np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        )
+        vtk.create_dataset("Types", data=np.array([5], dtype=np.uint8))
+        vtk.create_dataset("Offsets", data=np.array([0, 3], dtype=np.int64))
+        vtk.create_dataset("Connectivity", data=np.array([0, 1, 2], dtype=np.int64))
+        cell_data = vtk.create_group("CellData")
+        cell_data.create_dataset("group_wall", data=np.array([1.0]))
+        point_data = vtk.create_group("PointData")
+        point_data.create_dataset("group_wall", data=np.array([1.0, 2.0, 3.0]))
+
+    options = mf.VtkhdfReadOptions(cell_mask_fields=["group_wall"])
+    structure = mf.MeshFile.inspect(path, options=options)
+    assert "group_wall" in structure.fields
+    assert structure.fields["group_wall"].support == "nodes"
+    assert structure.meshes["mesh"].groups == ["wall"]
+
+    loaded = mf.MeshFile.read(path, options=options)["mesh"]
+    assert "group_wall" not in loaded.fields
+    assert "group_wall" in loaded.node_fields
+    np.testing.assert_allclose(
+        np.asarray(loaded.node_fields["group_wall"].numpy()).ravel(), [1.0, 2.0, 3.0]
+    )
+    assert set(loaded.groups) == {"wall"}
