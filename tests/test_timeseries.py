@@ -184,10 +184,11 @@ def test_items(ts):
 
 
 def test_iteration(ts):
-    pairs = list(ts)
-    assert len(pairs) == 3
-    assert pairs[0][0] == pytest.approx(0.0)
-    assert np.allclose(pairs[0][1].numpy().ravel(), 10.0)
+    refs = list(ts)
+    assert len(refs) == 3
+    assert refs[0].time == pytest.approx(0.0)
+    assert np.allclose(refs[0].numpy().ravel(), 10.0)
+    assert [ref.step for ref in refs] == [0, 1, 2]
 
 
 # --- field metadata ---
@@ -232,10 +233,9 @@ def test_fieldref_metadata_all_access_paths(ts):
     assert item[2].step == 1
     assert item[2].time == pytest.approx(0.5)
 
-    time, ref = list(ts)[1]
-    assert time == pytest.approx(0.5)
-    assert ref.step == 1
+    ref = list(ts)[1]
     assert ref.time == pytest.approx(0.5)
+    assert ref.step == 1
 
     latest = ts.latest()
     assert (latest.name, latest.base, latest.step, latest.time) == (
@@ -369,6 +369,96 @@ def test_slice_creates_time_subseries(quad2):
         s.slice("early", 0.0, 1.0)
     with pytest.raises(ValueError, match="greater"):
         s.slice("bad", 1.0, 0.0)
+
+
+def test_positional_index_and_label_lookup_are_distinct(quad2):
+    s = quad2.time_series["T"]
+    s.insert(0.0, 10.0, step=10)
+    s.insert(1.0, 20.0, step=20)
+    s.insert(0.5, 15.0, step=30)
+
+    assert len(s) == 3
+    assert s[0].step == 10
+    assert s[1].step == 30
+    assert s[2].step == 20
+    assert s[-1].step == 20
+    assert s[2].time == pytest.approx(1.0)
+    assert s.at(20).time == pytest.approx(1.0)
+    assert s.index(30) == 1
+    assert [ref.step for ref in s] == [10, 30, 20]
+    assert [step for step, _, _ in s.items()] == [10, 30, 20]
+    with pytest.raises(KeyError):
+        s.index(99)
+    with pytest.raises(IndexError):
+        s[3]
+    with pytest.raises(IndexError):
+        s[-4]
+
+
+def test_remove_and_substep_lookup(quad2):
+    s = quad2.time_series["T"]
+    s.insert(0.0, 1.0, step=10, substep=1)
+    s.insert(0.5, 2.0, step=10, substep=2)
+    assert s.at(10, substep=2).time == pytest.approx(0.5)
+    with pytest.raises(ValueError, match="ambiguous"):
+        s.at(10)
+    with pytest.raises(ValueError, match="ambiguous"):
+        s.index(10)
+    assert s.index(10, substep=1) == 0
+    with pytest.raises(KeyError):
+        s.at(10, substep=3)
+    with pytest.raises(ValueError, match="ambiguous"):
+        s.set_time(10, 0.25)
+    s.set_time(10, 0.25, substep=2)
+    assert s.at(10, substep=2).time == pytest.approx(0.25)
+
+    s.remove(10, substep=1)
+    assert len(s) == 1
+    assert s[0].substep == 2
+
+
+def test_positional_delitem_and_pop(quad2):
+    s = quad2.time_series["T"]
+    s.insert(0.0, 1.0, step=10)
+    s.insert(1.0, 2.0, step=20)
+    s.insert(2.0, 3.0, step=30)
+
+    del s[1]
+    assert [ref.step for ref in s] == [10, 30]
+    removed = s.pop(0)
+    assert np.allclose(removed["QUAD4"], 1.0)
+    assert [ref.step for ref in s] == [30]
+    with pytest.raises(IndexError):
+        del s[2]
+
+
+def test_prepend_auto_step_never_collides(quad2):
+    s = quad2.time_series["T"]
+    s.insert(0.0, 1.0, step=10)
+    s.insert(1.0, 2.0, step=9)
+    ref = s.prepend(3.0, time=-1.0)
+    assert ref.step == 11
+    assert [(r.step, r.time) for r in s] == [(11, -1.0), (10, 0.0), (9, 1.0)]
+
+
+def test_init_with_explicit_step_labels(quad2):
+    s = quad2.time_series["T"]
+    s.init([0.0, 0.5, 1.0], 2.0, steps=[0, 3, 6])
+    assert s.steps() == [0, 3, 6]
+    assert s.times() == [0.0, 0.5, 1.0]
+    assert s[0].step == 0 and s[2].step == 6
+    with pytest.raises(ValueError, match="different number"):
+        s.init([0.0, 1.0], 1.0, steps=[0])
+    with pytest.raises(ValueError, match="duplicate step"):
+        s.init([0.0, 1.0], 1.0, steps=[2, 2])
+
+
+def test_append_accepts_explicit_step(quad2):
+    s = quad2.time_series["T"]
+    ref = s.append(1.0, time=0.0, step=7)
+    assert ref.step == 7
+    with pytest.raises(ValueError, match="already exists"):
+        s.append(2.0, time=1.0, step=7)
 
 
 # --- mutation ---

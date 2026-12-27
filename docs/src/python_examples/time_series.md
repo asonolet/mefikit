@@ -11,9 +11,11 @@ import mefikit as mf
 
 ## Creating a time series
 
-A time series is a set of fields sharing a common **base name**, each step stored as a field
-named `"<base>_step_<n>_time_<t>"`. Steps are numbered automatically (`0, 1, 2, ...`), and the
-time stamps are yours to choose: they need not be sorted nor unique.
+A time series is a set of fields sharing a common **base name**, each sample stored as a
+field named `"<base>_step_<n>_time_<t>"` (optionally suffixed with `"_substep_<s>"`).
+Step labels are sparse persistent identifiers: they are allocated automatically
+(`max + 1`) or passed explicitly, and are never renumbered. Timestamps must be
+non-decreasing; equal timestamps are allowed.
 
 
 ```python
@@ -72,7 +74,10 @@ mesh.fields.keys()  # the same data, seen as raw steps
 ## Step access
 
 `mesh.time_series` maps base names to `TimeSeries` handles. A handle knows its base, the
-dimension it lives on, and its ordered steps.
+dimension it lives on, and its ordered steps. There are three distinct access axes:
+positions `s[i]` are dense chronological indices, `s.at(step, substep=None)` looks up a
+sparse persistent `(step, substep)` identity, and `s.at_time(t)` / `s.nearest(t)` use
+physical time.
 
 
 ```python
@@ -117,7 +122,7 @@ s.times()
 
 
 ```python
-s.at(0).numpy()  # exact step
+s.at(0).numpy()  # persistent step label
 ```
 
 
@@ -165,7 +170,9 @@ s.latest().numpy()  # last step
 
 
 ```python
-s[1]  # int -> step
+s[1]  # positional index -> second chronological sample
+s.at(1)  # persistent step label lookup
+s.index(1)  # current dense position of label 1
 s.nearest(0.9)  # float lookups go through nearest()/at_time()
 ```
 
@@ -180,21 +187,21 @@ s.nearest(0.9)  # float lookups go through nearest()/at_time()
 
 
 ```python
-list(s)  # (time, FieldRef) pairs, in step order
+list(s)  # FieldRefs in chronological order
 ```
 
 
 
 
-    [(0.0, FieldRef("T_step_0_time_0")),
-     (0.5, FieldRef("T_step_1_time_0.5")),
-     (1.0, FieldRef("T_step_2_time_1"))]
+    [FieldRef("T_step_0_time_0"),
+     FieldRef("T_step_1_time_0.5"),
+     FieldRef("T_step_2_time_1")]
 
 
 
 
 ```python
-s.items()  # (step, time, FieldRef) triples
+s.items()  # (step, time, FieldRef) triples, chronological
 ```
 
 
@@ -232,8 +239,9 @@ s  # compact repr
 
 ## Growing a series
 
-`add` appends the next step (`max step + 1`) with the given time. Values accept the same inputs
-as `fields`: scalars, arrays, per-block dicts, field expressions,
+`add` appends a new sample at a non-decreasing time. By default it allocates the next
+persistent label (`max step + 1`); `step=` and `substep=` accept explicit labels. Values
+accept the same inputs as `fields`: scalars, arrays, per-block dicts, field expressions.
 
 
 ```python
@@ -275,9 +283,10 @@ s.at(3).numpy()
 
 `append`, `prepend`, `insert` and `slice` keep time ordered non-decreasingly
 (constant times are allowed). Step labels are stable sparse identifiers: they are
-not renumbered when steps are inserted or removed. `insert` places the new step
-chronologically at the given time and accepts an explicit `step`/`substep`.
-
+not renumbered when steps are inserted or removed; `s[i]` is always the dense
+chronological position, `s.at(step)` is the label lookup (and `s.index(step)` the
+reverse), and `insert` places the new step chronologically at the given time with an
+optional explicit `step`/`substep`.
 
 
 ```python
@@ -320,6 +329,18 @@ removed["QUAD4"], ordered.times(), ordered.steps()
 
 
     (array([2., 2., 2., 2.]), [-1.0, 0.0], [2, 0])
+
+
+
+
+```python
+ordered[0].step, ordered.at(0).time, ordered.index(0)
+```
+
+
+
+
+    (2, 0.0, 1)
 
 
 
@@ -375,7 +396,8 @@ mesh.fields["thermal_avg"].numpy(), mesh.fields["thermal_int"].numpy()
 
 ## Mutating steps
 
-Timestamps can be rewritten in place, and steps removed again.
+Timestamps can be rewritten in place subject to chronological order, and steps
+can be removed by label (`remove`), positional index (`del s[i]`), or popped.
 
 
 ```python
@@ -403,11 +425,11 @@ print(s.steps(), s.times())
     [0, 2, 3] [-0.1, 1.0, 1.5]
 
 
-`TimeSeries` is also subscript-settable / deletable through dunder methods.
+`del s[i]` removes by positional index; use `s.remove(step)` for label-based removal.
 
 
 ```python
-del s[3]
+del s[2]  # positional index -> removes last step
 print(s.steps(), s.times())
 ```
 
@@ -478,6 +500,8 @@ print(sorted(mesh.fields.keys()))
 
 ## Limitations
 
-Time series are a light naming scheme over ordinary fields: they do **not** model MED's
-multi-step fields. MED import/export currently only handle the first step of a series; a
-conversion with time-stepping is not provided (yet).
+Time series are a light naming scheme over ordinary fields: each sample is a separate
+field rather than a dedicated temporal mesh object, and mefikit is not a solver or
+time-stepping engine. Standard I/O maps the series to each format's temporal layout;
+MED iteration (`NDT`) maps to `step` and varying sub-iteration (`NOR`) to the optional
+`substep`.

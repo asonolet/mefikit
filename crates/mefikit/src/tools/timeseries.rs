@@ -1,10 +1,16 @@
 //! Time-series fields.
 //!
-//! A time series is a set of fields sharing a common `<base>` name, each step
-//! stored as an ordinary field named `<base>_step_<n>_time_<t>`. [`FieldKey`]
-//! turns those names into `(base, step, time)` triples and back. Because the
-//! step is part of the name, timestamps can be changed freely and two steps may
-//! share a time without ever colliding.
+//! A time series is a set of fields sharing a common `<base>` name, each sample
+//! stored as an ordinary field named
+//! `<base>_step_<step>_time_<time>[_substep_<substep>]`. [`FieldKey`] turns
+//! those names into `(base, step, time, substep)` keys and back.
+//!
+//! The three concepts stay distinct: `time` is the physical ordering axis
+//! (finite and non-decreasing, equal timestamps allowed), `step`/`substep` are
+//! sparse persistent identity labels that are never renumbered, and a dense
+//! chronological index (`0..len`) is derived on demand. Because the identity is
+//! part of the name, timestamps can be changed freely and two samples may share
+//! a time without colliding.
 
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
@@ -22,7 +28,9 @@ use crate::tools::fieldexpr::{self, FieldExpr};
 pub struct FieldKey {
     /// Base name shared by all the steps of the series.
     pub base: String,
-    /// Step number; strictly increasing within a series.
+    /// Sparse persistent step label; unique together with `substep`.
+    ///
+    /// It is not a list position or a chronological rank.
     pub step: u64,
     /// Time stamp of the step, stored with Rust's shortest round-trip form.
     pub time: f64,
@@ -146,7 +154,7 @@ impl FieldNameInfo {
 /// One step of a resolved time series.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimeStep {
-    /// Step number of this step.
+    /// Sparse persistent step label of this step.
     pub step: u64,
     /// Time stamp of this step.
     pub time: f64,
@@ -156,14 +164,47 @@ pub struct TimeStep {
     pub name: String,
 }
 
-/// Returns the step whose time is closest to `time`, prefering the lower step
-/// number when two steps are equidistant.
+/// Outcome of looking up a step by its persistent `(step, substep)` identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepLookupError {
+    /// No step matches the requested identity.
+    NotFound,
+    /// Several steps share the requested step label and no substep was given.
+    Ambiguous,
+}
+
+/// Returns the chronological index of the step with the given persistent
+/// `(step, substep)` identity.
+///
+/// When `substep` is `None`, a single step with that `step` label is accepted;
+/// if several substeps share the label the lookup is ambiguous.
+pub fn find_step_index(
+    steps: &[TimeStep],
+    step: u64,
+    substep: Option<u64>,
+) -> Result<usize, StepLookupError> {
+    let mut matches = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.step == step && substep.is_none_or(|sub| s.substep == Some(sub)));
+    let Some((index, _)) = matches.next() else {
+        return Err(StepLookupError::NotFound);
+    };
+    if matches.next().is_some() {
+        return Err(StepLookupError::Ambiguous);
+    }
+    Ok(index)
+}
+
+/// Returns the step whose time is closest to `time`, preferring the lower
+/// `(step, substep)` label when two steps are equidistant.
 pub fn nearest_step(steps: &[TimeStep], time: f64) -> Option<&TimeStep> {
     steps.iter().min_by(|a, b| {
         (a.time - time)
             .abs()
             .total_cmp(&(b.time - time).abs())
             .then_with(|| a.step.cmp(&b.step))
+            .then_with(|| a.substep.cmp(&b.substep))
     })
 }
 
@@ -306,14 +347,14 @@ pub fn validate_time_grid(times: &[f64]) -> Result<(), String> {
     Ok(())
 }
 
-/// Validates a retiming operation against neighbouring steps.
-pub fn validate_time_change(steps: &[TimeStep], step: u64, time: f64) -> Result<(), String> {
+/// Validates a retiming operation against the neighbouring chronological steps.
+pub fn validate_time_change(steps: &[TimeStep], index: usize, time: f64) -> Result<(), String> {
     if !time.is_finite() {
         return Err("time must be finite".to_string());
     }
-    let Some(index) = steps.iter().position(|s| s.step == step) else {
-        return Err(format!("no step {step}"));
-    };
+    if index >= steps.len() {
+        return Err(format!("step index {index} is out of range"));
+    }
     if index > 0 && time < steps[index - 1].time {
         return Err(format!(
             "time {time} would decrease below previous time {}",
@@ -327,6 +368,17 @@ pub fn validate_time_change(steps: &[TimeStep], step: u64, time: f64) -> Result<
         ));
     }
     Ok(())
+}
+
+/// Parameters controlling step labels during [`UMesh::replace_time_series`].
+#[derive(Clone, Copy, Debug)]
+pub struct InitStepSpec<'a> {
+    /// Optional explicit step labels, one per timestamp.
+    pub steps: Option<&'a [u64]>,
+    /// First consecutive step label when `steps` is `None`.
+    pub start_step: u64,
+    /// Optional substep label applied to every initialized step.
+    pub substep: Option<u64>,
 }
 
 impl UMesh {
@@ -359,13 +411,19 @@ impl UMesh {
         base: &str,
         dim: Option<Dimension>,
         times: &[f64],
-        start_step: u64,
-        substep: Option<u64>,
+        step_spec: InitStepSpec<'_>,
         values: Vec<FieldArcD>,
     ) -> Result<Dimension, String> {
         validate_time_grid(times)?;
         if values.len() != times.len() {
             return Err("init received a different number of values and timestamps".to_string());
+        }
+        if let Some(steps) = step_spec.steps
+            && steps.len() != times.len()
+        {
+            return Err(
+                "init received a different number of step labels and timestamps".to_string(),
+            );
         }
         let dim = self.time_series_dim(base, dim)?;
         let old_steps = self
@@ -374,11 +432,23 @@ impl UMesh {
             .unwrap_or_default();
         let old_names: std::collections::BTreeSet<String> =
             old_steps.iter().map(|s| s.name.clone()).collect();
+        let mut seen_keys: std::collections::BTreeSet<(u64, Option<u64>)> =
+            std::collections::BTreeSet::new();
         let mut new_fields = Vec::with_capacity(times.len());
         for (i, (&time, value)) in times.iter().zip(values).enumerate() {
-            let step = start_step
-                .checked_add(i as u64)
-                .ok_or_else(|| "step number overflow in init".to_string())?;
+            let substep = step_spec.substep;
+            let step = match step_spec.steps {
+                Some(steps) => steps[i],
+                None => step_spec
+                    .start_step
+                    .checked_add(i as u64)
+                    .ok_or_else(|| "step number overflow in init".to_string())?,
+            };
+            if !seen_keys.insert((step, substep)) {
+                return Err(format!(
+                    "duplicate step/substep identity ({step}, {substep:?}) in init"
+                ));
+            }
             let name = FieldKey::new(base, step, time).with_substep(substep).name();
             if value.dimension() != Some(dim) {
                 return Err(format!(
@@ -452,35 +522,36 @@ impl UMesh {
             }
             TimeSeriesPlacement::Insert => {}
         }
-        let step = match step {
-            Some(step) => {
-                if steps.iter().any(|s| s.step == step && s.substep == substep) {
-                    return Err(format!(
-                        "a step with step={step} and substep={substep:?} already exists in time series '{base}'"
-                    ));
-                }
-                step
+        if let Some(step) = step {
+            if steps.iter().any(|s| s.step == step && s.substep == substep) {
+                return Err(format!(
+                    "a step with step={step} and substep={substep:?} already exists in time series '{base}'"
+                ));
             }
-            None => match placement {
-                TimeSeriesPlacement::Prepend => match steps.first() {
-                    Some(first) if first.step > 0 => first.step - 1,
-                    Some(_) => self.next_step(base, Some(dim)),
-                    None => 0,
-                },
-                TimeSeriesPlacement::Append | TimeSeriesPlacement::Insert => {
-                    self.next_step(base, Some(dim))
-                }
-            },
-        };
-        let key = FieldKey::new(base, step, time).with_substep(substep);
-        let name = key.name();
-        let collides = self
-            .blocks()
-            .any(|(et, block)| et.dimension() == dim && block.fields.contains_key(name.as_str()));
-        if collides {
-            return Err(format!("a field named '{name}' already exists"));
+            let key = FieldKey::new(base, step, time).with_substep(substep);
+            let name = key.name();
+            if self.blocks().any(|(et, block)| {
+                et.dimension() == dim && block.fields.contains_key(name.as_str())
+            }) {
+                return Err(format!("a field named '{name}' already exists"));
+            }
+            return Ok((dim, key));
         }
-        Ok((dim, key))
+        let mut step = self.next_step(base, Some(dim));
+        loop {
+            let key = FieldKey::new(base, step, time).with_substep(substep);
+            let name = key.name();
+            let used = steps.iter().any(|s| s.step == step && s.substep == substep);
+            let collides = self.blocks().any(|(et, block)| {
+                et.dimension() == dim && block.fields.contains_key(name.as_str())
+            });
+            if !used && !collides {
+                return Ok((dim, key));
+            }
+            step = step
+                .checked_add(1)
+                .ok_or_else(|| "step number overflow while allocating a new step".to_string())?;
+        }
     }
 
     /// Copies the steps of `base` whose time lies in `[start, end]` into a new
@@ -1159,6 +1230,40 @@ mod tests {
             },
         ];
         assert_eq!(nearest_step(&steps, 0.45).unwrap().step, 1);
+    }
+
+    #[test]
+    fn lookup_step_by_label_and_substep() {
+        let steps = vec![
+            TimeStep {
+                step: 10,
+                time: 0.0,
+                substep: Some(1),
+                name: "a".into(),
+            },
+            TimeStep {
+                step: 10,
+                time: 0.5,
+                substep: Some(2),
+                name: "b".into(),
+            },
+            TimeStep {
+                step: 20,
+                time: 1.0,
+                substep: None,
+                name: "c".into(),
+            },
+        ];
+        assert_eq!(find_step_index(&steps, 20, None), Ok(2));
+        assert_eq!(find_step_index(&steps, 10, Some(2)), Ok(1));
+        assert_eq!(
+            find_step_index(&steps, 10, None),
+            Err(StepLookupError::Ambiguous)
+        );
+        assert_eq!(
+            find_step_index(&steps, 10, Some(3)),
+            Err(StepLookupError::NotFound)
+        );
     }
 
     #[test]

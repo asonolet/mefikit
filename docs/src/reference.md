@@ -119,28 +119,35 @@ MED order label). The `mesh.time_series` mapping groups them by base into
 `TimeSeries` handles. `s.substeps()` returns the optional substep values, and
 `FieldRef.substep` exposes the substep of an individual step.
 
+Samples are ordered chronologically by `(time, step, substep)`. Three access axes
+stay distinct: `s[i]` is the dense `0..len(s)-1` index in that order,
+`step`/`substep` are sparse persistent identity labels stored in the field names
+(never renumbered), and `time` is the physical timestamp. Timestamps must be
+finite and non-decreasing; equal timestamps are allowed. The identity of a sample
+is `(step, substep)`.
+
 | Operation | Call | Notes |
 |---|---|---|
 | list bases | `mesh.time_series.keys()` / `items()` / `len()` / `name in mesh.time_series` | sorted |
 | get a series | `s = mesh.time_series["T"]` | factory: creates a handle even before the series exists |
-| append a step | `s.add(value, time=0.5, dim=None)` / `s.append(...)` | non-decreasing time; step = max + 1; returns a `FieldRef` |
-| prepend a step | `s.prepend(value, time=...)` | time must not exceed the first step |
-| insert by time | `s.insert(time, value, step=None, dim=None, substep=None)` | chronological; preserves sparse step labels |
+| append a step | `s.add(value, time=0.5, dim=None, step=None, substep=None)` / `s.append(...)` | non-decreasing time; auto label = max + 1; returns a `FieldRef` |
+| prepend a step | `s.prepend(value, time=..., dim=None, step=None, substep=None)` | time must not exceed the first step; auto label = max + 1 |
+| insert by time | `s.insert(time, value, step=None, dim=None, substep=None)` | chronological; explicit or auto `(step, substep)`; duplicate identity rejected |
 | slice to a new series | `s.slice(name, start=None, end=None)` | copies steps with `start <= time <= end`; preserves step/substep labels |
-| pop endpoint | `s.pop_front()` / `s.pop_back()` | removes and returns the endpoint step values |
-| series metadata | `s.base`, `s.dim()`, `s.steps()`, `s.times()`, `s.substeps()` | chronological; times are non-decreasing and may repeat |
-| get a step | `s.at(step)` / `s.at_time(t)` | `KeyError` if absent |
-| closest step | `s.nearest(t)` | ties go to the lower step |
-| last step | `s.latest()` | chronologically last step |
-| re-stamp | `s.set_time(step, t)` | must preserve neighbouring time order |
-| remove | `s.remove(step)` / `del s[step]` | `KeyError` if absent |
+| positional access | `s[i]` / `s[-i]` / `for ref in s:` | dense chronological index; returns `FieldRef`s |
+| label access | `s.at(step, substep=None)` / `s.index(step, substep=None)` | sparse persistent `(step, substep)` identity; `index` returns dense position; ambiguous step needs `substep` |
+| series metadata | `s.base`, `s.dim()`, `s.steps()`, `s.times()`, `s.substeps()` | chronological columns; times are non-decreasing and may repeat |
+| get by time | `s.at_time(t)` / `s.nearest(t)` / `s.latest()` | exact / closest / chronologically last step |
+| re-stamp | `s.set_time(step, time, substep=None)` | must preserve neighbouring time order |
+| remove by label | `s.remove(step, substep=None)` | `KeyError` if absent |
+| remove by position | `del s[i]`, `s.pop(index=-1)`, `s.pop_front()`, `s.pop_back()` | returns removed values as `{etype: array}` for `pop` methods |
 | evaluate at time | `s.interpolate(t, method="linear", extrapolate="error")` | lazy `Field`; methods `linear`, `nearest`, `previous`; extrapolation `error` or `clamp` |
 | integrate over time | `s.integral(start=None, end=None)` | lazy `Field`; exact piecewise-linear integral, endpoints interpolated |
 | average over time | `s.mean(start=None, end=None)` | lazy `Field`; time average |
-| initialize/replace | `s.init(times, value, *, start_step=0, dim=None)` | value/evaluated expression (`mf.T` allowed) at each timestamp |
+| initialize/replace | `s.init(times, value, *, steps=None, start_step=0, dim=None)` | value/evaluated expression (`mf.T` allowed) at each timestamp; explicit `steps` allows sparse labels |
 | rename | `s.rename("T2")` | moves every step; the handle follows |
-| iterate | `list(s)` → `(time, FieldRef)`, `s.items()` → `(step, time, FieldRef)` | chronological time order |
-| index | `s[0]` (step only) | `TypeError` for float keys; use `at_time` / `nearest` for times |
+| iterate | `list(s)` → `FieldRef`s, `s.items()` → `(step, time, FieldRef)` triples | chronological time order |
+| membership | `step in s` | checks persistent step labels |
 
 Static, non-stepped fields are unaffected and live in `mesh.fields` alongside
 the encoded step names. Every `FieldRef` also exposes its provenance: `name` is
@@ -337,10 +344,11 @@ path and expect files with exactly one mesh.
 for every format. `structure.fields` maps field names to `FieldInfo`
 (`mesh_name`, `support`, `dimension`, `components`, `is_series`, `steps`).
 Static fields have `is_series == false` and an empty `steps` list; time-series
-fields list their samples in field step order, each `StepInfo` carrying the
-zero-based `index` and physical `time`. Format-specific concepts such as MED
-iteration/sub-iteration are not exposed: the MED writer always writes
-`NOR=0`. Unsupported format element types are listed as opaque labels in
+fields list their samples in chronological order, each `StepInfo` carrying the
+zero-based `index`, physical `time`, and optional `substep` (the MED order label
+when it varies across the field's steps, otherwise `None`). The MED writer maps
+the mefikit step label to `NDT` and the optional substep to `NOR` (`0` when
+absent). Unsupported format element types are listed as opaque labels in
 `unsupported_element_types`; `read` skips them with a warning instead of
 failing.
 

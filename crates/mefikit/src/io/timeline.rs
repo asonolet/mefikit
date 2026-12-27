@@ -66,7 +66,7 @@ pub struct FieldSpec {
     pub support: SeriesSupport,
     /// Whether the base field is a time series.
     pub is_series: bool,
-    /// Original steps for time-series fields, sorted by `(step, time)`.
+    /// Original steps for time-series fields, sorted by `(step, time, substep)`.
     pub steps: Vec<TimePoint>,
 }
 
@@ -214,7 +214,7 @@ pub fn resolve_timeline(
         }
         TimelinePolicy::Explicit(points) => {
             let mut timeline = points.clone();
-            timeline.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| a.step.cmp(&b.step)));
+            sort_by_time(&mut timeline);
             timeline.dedup_by(|a, b| a.same(b));
             let warnings = missing_timeline_warnings(series.iter().copied(), &timeline);
             Ok(TimelineResolution { timeline, warnings })

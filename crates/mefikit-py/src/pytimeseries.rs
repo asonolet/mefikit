@@ -1,4 +1,4 @@
-use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyIterator, PyList};
 
@@ -6,8 +6,9 @@ use mefikit::mesh::Dimension;
 use mefikit::prelude as mf;
 use mefikit::tools::fieldexpr::MeshEvaluable;
 use mefikit::tools::timeseries::{
-    Extrapolation, FieldKey, InterpolationMethod, TimeSeriesPlacement, TimeStep, nearest_step,
-    validate_time_change, validate_time_grid,
+    Extrapolation, FieldKey, InitStepSpec, InterpolationMethod, StepLookupError,
+    TimeSeriesPlacement, TimeStep, find_step_index, nearest_step, validate_time_change,
+    validate_time_grid,
 };
 
 use super::pyfield::PyField;
@@ -67,7 +68,7 @@ impl PyTimeSeries {
         })
     }
 
-    fn pop_boundary(&self, py: Python<'_>, front: bool) -> PyResult<Py<PyAny>> {
+    fn pop_at(&self, py: Python<'_>, index: i64) -> PyResult<Py<PyAny>> {
         let mesh = self.mesh.bind(py);
         let (dim, step) = {
             let guard = mesh.borrow();
@@ -77,13 +78,18 @@ impl PyTimeSeries {
                 .ok_or_else(|| {
                     PyKeyError::new_err(format!("no time series named '{}'", self.base))
                 })?;
-            let step = if front {
-                steps.first().cloned()
-            } else {
-                steps.last().cloned()
+            if steps.is_empty() {
+                return Err(PyIndexError::new_err(format!(
+                    "time series '{}' is empty",
+                    self.base
+                )));
             }
-            .ok_or_else(|| PyKeyError::new_err(format!("time series '{}' is empty", self.base)))?;
-            (dim, step)
+            let len = steps.len() as i64;
+            let normalized = if index < 0 { len + index } else { index };
+            if normalized < 0 || normalized >= len {
+                return Err(PyIndexError::new_err("time series index out of range"));
+            }
+            (dim, steps[normalized as usize].clone())
         };
         let field_ref = self.make_ref(py, step.name.clone());
         let values = field_ref.values(py)?;
@@ -93,6 +99,22 @@ impl PyTimeSeries {
             .remove_field(&step.name, Some(dim))
             .ok_or_else(|| PyKeyError::new_err(step.name))?;
         Ok(values.into_any().unbind())
+    }
+
+    fn locate_step(&self, steps: &[TimeStep], step: u64, substep: Option<u64>) -> PyResult<usize> {
+        find_step_index(steps, step, substep).map_err(|err| match err {
+            StepLookupError::NotFound => PyKeyError::new_err(match substep {
+                Some(sub) => format!(
+                    "no step {step} with substep {sub} in time series '{}'",
+                    self.base
+                ),
+                None => format!("no step {step} in time series '{}'", self.base),
+            }),
+            StepLookupError::Ambiguous => PyValueError::new_err(format!(
+                "step {step} is ambiguous in time series '{}': specify substep",
+                self.base
+            )),
+        })
     }
 }
 
@@ -208,15 +230,24 @@ impl PyTimeSeries {
         self.with_inner_steps(|steps| steps.iter().map(|s| s.substep).collect())
     }
 
-    pub fn at(&self, step: u64) -> PyResult<PyFieldRef> {
+    #[pyo3(signature = (step, substep=None))]
+    pub fn at(&self, step: u64, substep: Option<u64>) -> PyResult<PyFieldRef> {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let inner = &mesh.borrow().inner;
             let steps = self.steps_of(inner);
-            let ts = steps.iter().find(|s| s.step == step).ok_or_else(|| {
-                PyKeyError::new_err(format!("no step {step} in time series '{}'", self.base))
-            })?;
-            Ok(self.make_ref(py, ts.name.clone()))
+            let index = self.locate_step(&steps, step, substep)?;
+            Ok(self.make_ref(py, steps[index].name.clone()))
+        })
+    }
+
+    #[pyo3(signature = (step, substep=None))]
+    pub fn index(&self, step: u64, substep: Option<u64>) -> PyResult<usize> {
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let inner = &mesh.borrow().inner;
+            let steps = self.steps_of(inner);
+            self.locate_step(&steps, step, substep)
         })
     }
 
@@ -259,41 +290,44 @@ impl PyTimeSeries {
         })
     }
 
-    #[pyo3(signature = (value, time, dim=None, substep=None))]
+    #[pyo3(signature = (value, time, dim=None, step=None, substep=None))]
     pub fn add(
         &self,
         value: &Bound<'_, PyAny>,
         time: f64,
         dim: Option<usize>,
+        step: Option<u64>,
         substep: Option<u64>,
     ) -> PyResult<PyFieldRef> {
-        self.place(value, time, TimeSeriesPlacement::Append, None, dim, substep)
+        self.place(value, time, TimeSeriesPlacement::Append, step, dim, substep)
     }
 
-    #[pyo3(signature = (value, time, dim=None, substep=None))]
+    #[pyo3(signature = (value, time, dim=None, step=None, substep=None))]
     pub fn append(
         &self,
         value: &Bound<'_, PyAny>,
         time: f64,
         dim: Option<usize>,
+        step: Option<u64>,
         substep: Option<u64>,
     ) -> PyResult<PyFieldRef> {
-        self.place(value, time, TimeSeriesPlacement::Append, None, dim, substep)
+        self.place(value, time, TimeSeriesPlacement::Append, step, dim, substep)
     }
 
-    #[pyo3(signature = (value, time, dim=None, substep=None))]
+    #[pyo3(signature = (value, time, dim=None, step=None, substep=None))]
     pub fn prepend(
         &self,
         value: &Bound<'_, PyAny>,
         time: f64,
         dim: Option<usize>,
+        step: Option<u64>,
         substep: Option<u64>,
     ) -> PyResult<PyFieldRef> {
         self.place(
             value,
             time,
             TimeSeriesPlacement::Prepend,
-            None,
+            step,
             dim,
             substep,
         )
@@ -311,7 +345,8 @@ impl PyTimeSeries {
         self.place(value, time, TimeSeriesPlacement::Insert, step, dim, substep)
     }
 
-    pub fn set_time(&self, step: u64, time: f64) -> PyResult<()> {
+    #[pyo3(signature = (step, time, substep=None))]
+    pub fn set_time(&self, step: u64, time: f64, substep: Option<u64>) -> PyResult<()> {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let mut guard = mesh.borrow_mut();
@@ -319,10 +354,9 @@ impl PyTimeSeries {
             let (dim, steps) = inner.resolve_time_series(&self.base, None).ok_or_else(|| {
                 PyKeyError::new_err(format!("no time series named '{}'", self.base))
             })?;
-            let old = steps.iter().find(|s| s.step == step).ok_or_else(|| {
-                PyKeyError::new_err(format!("no step {step} in time series '{}'", self.base))
-            })?;
-            validate_time_change(&steps, step, time).map_err(PyValueError::new_err)?;
+            let index = self.locate_step(&steps, step, substep)?;
+            validate_time_change(&steps, index, time).map_err(PyValueError::new_err)?;
+            let old = &steps[index];
             let new_name = FieldKey::new(self.base.as_str(), step, time)
                 .with_substep(old.substep)
                 .name();
@@ -341,7 +375,8 @@ impl PyTimeSeries {
         })
     }
 
-    pub fn remove(&self, step: u64) -> PyResult<()> {
+    #[pyo3(signature = (step, substep=None))]
+    pub fn remove(&self, step: u64, substep: Option<u64>) -> PyResult<()> {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let mut guard = mesh.borrow_mut();
@@ -349,14 +384,8 @@ impl PyTimeSeries {
             let (dim, steps) = inner.resolve_time_series(&self.base, None).ok_or_else(|| {
                 PyKeyError::new_err(format!("no time series named '{}'", self.base))
             })?;
-            let name = steps
-                .iter()
-                .find(|s| s.step == step)
-                .ok_or_else(|| {
-                    PyKeyError::new_err(format!("no step {step} in time series '{}'", self.base))
-                })?
-                .name
-                .clone();
+            let index = self.locate_step(&steps, step, substep)?;
+            let name = steps[index].name.clone();
             inner
                 .remove_field(&name, Some(dim))
                 .ok_or_else(|| PyKeyError::new_err(name))?;
@@ -429,12 +458,17 @@ impl PyTimeSeries {
         })
     }
 
+    #[pyo3(signature = (index=-1))]
+    pub fn pop(&self, py: Python<'_>, index: i64) -> PyResult<Py<PyAny>> {
+        self.pop_at(py, index)
+    }
+
     pub fn pop_front(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.pop_boundary(py, true)
+        self.pop_at(py, 0)
     }
 
     pub fn pop_back(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.pop_boundary(py, false)
+        self.pop_at(py, -1)
     }
 
     #[pyo3(signature = (time, method="linear", extrapolate="error"))]
@@ -475,11 +509,12 @@ impl PyTimeSeries {
         })
     }
 
-    #[pyo3(signature = (times, value, *, start_step=0, dim=None))]
+    #[pyo3(signature = (times, value, *, steps=None, start_step=0, dim=None))]
     pub fn init(
         &self,
         times: Vec<f64>,
         value: &Bound<'_, PyAny>,
+        steps: Option<Vec<u64>>,
         start_step: u64,
         dim: Option<usize>,
     ) -> PyResult<()> {
@@ -522,8 +557,11 @@ impl PyTimeSeries {
                     &self.base,
                     Some(resolved_dim),
                     &times,
-                    start_step,
-                    None,
+                    InitStepSpec {
+                        steps: steps.as_deref(),
+                        start_step,
+                        substep: None,
+                    },
                     values,
                 )
                 .map_err(PyValueError::new_err)?;
@@ -544,8 +582,8 @@ impl PyTimeSeries {
 
     pub fn __iter__(slf: PyRef<'_, Self>) -> PyResult<Bound<'_, PyIterator>> {
         let list = PyList::empty(slf.py());
-        for (_, time, field) in slf.items() {
-            list.append((time, field))?;
+        for (_, _, field) in slf.items() {
+            list.append(field)?;
         }
         list.as_any().try_iter()
     }
@@ -558,17 +596,45 @@ impl PyTimeSeries {
         self.with_inner_steps(|steps| steps.iter().any(|s| s.step == step))
     }
 
-    pub fn __getitem__(&self, index: &Bound<'_, PyAny>) -> PyResult<PyFieldRef> {
-        let step = index.extract::<u64>().map_err(|_| {
-            PyTypeError::new_err(
-                "expected an integer step, use `at`/`at_time`/`nearest` for time lookups",
-            )
-        })?;
-        self.at(step)
+    pub fn __getitem__(&self, index: i64) -> PyResult<PyFieldRef> {
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let inner = &mesh.borrow().inner;
+            let steps = self.steps_of(inner);
+            if steps.is_empty() {
+                return Err(PyIndexError::new_err("time series index out of range"));
+            }
+            let len = steps.len() as i64;
+            let normalized = if index < 0 { len + index } else { index };
+            if normalized < 0 || normalized >= len {
+                return Err(PyIndexError::new_err("time series index out of range"));
+            }
+            Ok(self.make_ref(py, steps[normalized as usize].name.clone()))
+        })
     }
 
-    pub fn __delitem__(&self, step: u64) -> PyResult<()> {
-        self.remove(step)
+    pub fn __delitem__(&self, index: i64) -> PyResult<()> {
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let mut guard = mesh.borrow_mut();
+            let inner = &mut guard.inner;
+            let (dim, steps) = inner.resolve_time_series(&self.base, None).ok_or_else(|| {
+                PyKeyError::new_err(format!("no time series named '{}'", self.base))
+            })?;
+            if steps.is_empty() {
+                return Err(PyIndexError::new_err("time series index out of range"));
+            }
+            let len = steps.len() as i64;
+            let normalized = if index < 0 { len + index } else { index };
+            if normalized < 0 || normalized >= len {
+                return Err(PyIndexError::new_err("time series index out of range"));
+            }
+            let name = steps[normalized as usize].name.clone();
+            inner
+                .remove_field(&name, Some(dim))
+                .ok_or_else(|| PyKeyError::new_err(name))?;
+            Ok(())
+        })
     }
 
     pub fn __repr__(&self) -> PyResult<String> {

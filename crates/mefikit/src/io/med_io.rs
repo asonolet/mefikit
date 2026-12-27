@@ -166,8 +166,8 @@
 //!
 //! * `NDT`/`NOR` are the MED iteration and sub-iteration indices, `PDT` the
 //!   computation time, `RDT`/`ROR` the reference time. mefikit writes `NDT` as
-//!   the field step number and always writes `NOR=0`; a static field uses the
-//!   conventional `(NDT=1, NOR=0, PDT=0)` step.
+//!   the field step label and `NOR` as the optional substep (`0` when absent);
+//!   a static field uses the conventional `(NDT=1, NOR=0, PDT=0)` step.
 //! * `NOM` stores one 16-char name per field component: the field name for a
 //!   scalar field, or `V1`, `V2`, … for multi-component fields. It is a
 //!   fixed-ascii attribute of exactly `16 * NCO` bytes.
