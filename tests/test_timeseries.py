@@ -441,6 +441,23 @@ def test_prepend_auto_step_never_collides(quad2):
     assert [(r.step, r.time) for r in s] == [(11, -1.0), (10, 0.0), (9, 1.0)]
 
 
+def test_prepend_auto_step_at_equal_time_sorts_first(quad2):
+    s = quad2.time_series["T"]
+    s.insert(0.0, 1.0, step=10)
+    s.insert(1.0, 2.0, step=20)
+    ref = s.prepend(3.0, time=0.0)
+    assert ref.step == 9
+    assert [(r.step, r.time) for r in s] == [(9, 0.0), (10, 0.0), (20, 1.0)]
+    np.testing.assert_allclose([r.values()["QUAD4"][0] for r in s], [3.0, 1.0, 2.0])
+
+
+def test_prepend_equal_time_without_free_lower_step_raises(quad2):
+    s = quad2.time_series["T"]
+    s.insert(0.0, 1.0, step=0)
+    with pytest.raises(ValueError, match="no free step label"):
+        s.prepend(2.0, time=0.0)
+
+
 def test_init_with_explicit_step_labels(quad2):
     s = quad2.time_series["T"]
     s.init([0.0, 0.5, 1.0], 2.0, steps=[0, 3, 6])
@@ -684,3 +701,5 @@ def test_mf_t_requires_time_context(quad2):
         quad2.fields["bad"] = mf.T
     with pytest.raises(ValueError, match=r"mf\.T"):
         quad2.select(mf.T > 1.0)
+    with pytest.raises(ValueError, match=r"mf\.T"):
+        quad2.fields["T"][mf.T > 1.0]

@@ -537,6 +537,37 @@ impl UMesh {
             }
             return Ok((dim, key));
         }
+        let equal_time_prepend = placement == TimeSeriesPlacement::Prepend
+            && steps.first().is_some_and(|first| time == first.time);
+        if equal_time_prepend {
+            let first_step = steps.first().expect("checked above").step;
+            let Some(mut candidate) = first_step.checked_sub(1) else {
+                return Err(format!(
+                    "cannot prepend at time {time}: no free step label before existing step {first_step}; \
+                     pass an explicit step or use append/insert"
+                ));
+            };
+            loop {
+                let key = FieldKey::new(base, candidate, time).with_substep(substep);
+                let name = key.name();
+                let used = steps
+                    .iter()
+                    .any(|s| s.step == candidate && s.substep == substep);
+                let collides = self.blocks().any(|(et, block)| {
+                    et.dimension() == dim && block.fields.contains_key(name.as_str())
+                });
+                if !used && !collides {
+                    return Ok((dim, key));
+                }
+                let Some(previous) = candidate.checked_sub(1) else {
+                    return Err(format!(
+                        "cannot prepend at time {time}: no free step label before existing step {first_step}; \
+                         pass an explicit step or use append/insert"
+                    ));
+                };
+                candidate = previous;
+            }
+        }
         let mut step = self.next_step(base, Some(dim));
         loop {
             let key = FieldKey::new(base, step, time).with_substep(substep);

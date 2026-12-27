@@ -1046,7 +1046,10 @@ impl PyFieldRef {
         let selector = extract_selector(sel)?;
         self.with_resolved(py, |py, m, dim, field| {
             let eids = match selector {
-                Selector::Expr(expr) => m.select_ids(expr, Some(dim)),
+                Selector::Expr(expr) => {
+                    validate_selection_fields_at(m, &expr, dim)?;
+                    m.select_ids(expr, Some(dim))
+                }
                 Selector::Ids(ids) => ids,
             };
             let dict = PyDict::new(py);

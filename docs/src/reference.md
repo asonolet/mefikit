@@ -131,7 +131,7 @@ is `(step, substep)`.
 | list bases | `mesh.time_series.keys()` / `items()` / `len()` / `name in mesh.time_series` | sorted |
 | get a series | `s = mesh.time_series["T"]` | factory: creates a handle even before the series exists |
 | append a step | `s.add(value, time=0.5, dim=None, step=None, substep=None)` / `s.append(...)` | non-decreasing time; auto label = max + 1; returns a `FieldRef` |
-| prepend a step | `s.prepend(value, time=..., dim=None, step=None, substep=None)` | time must not exceed the first step; auto label = max + 1 |
+| prepend a step | `s.prepend(value, time=..., dim=None, step=None, substep=None)` | time must not exceed the first step; auto label = max + 1, or a free lower label when time equals the first step |
 | insert by time | `s.insert(time, value, step=None, dim=None, substep=None)` | chronological; explicit or auto `(step, substep)`; duplicate identity rejected |
 | slice to a new series | `s.slice(name, start=None, end=None)` | copies steps with `start <= time <= end`; preserves step/substep labels |
 | positional access | `s[i]` / `s[-i]` / `for ref in s:` | dense chronological index; returns `FieldRef`s |
