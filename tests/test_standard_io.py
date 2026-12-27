@@ -1079,15 +1079,18 @@ def test_cgns_update_preserves_standard_groups_without_manifest(tmp_path):
 
     partial = mf.MeshFile.read(path, {"mesh": {"pressure": None}})
     partial["mesh"].fields["pressure"] = {"QUAD4": np.array([9.0])}
-    partial.write(path, mode="update")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        partial.write(path, mode="update")
+    assert not any("skipped" in str(w.message) for w in caught)
 
     read_options = mf.CgnsReadOptions(
         bc_to_groups=True, subregions_to_groups=True, families_to_groups=True
     )
     loaded = mf.MeshFile.read(path, options=read_options)["mesh"]
     np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [9.0])
-    assert set(loaded.groups) == {"wall", "hot", "fam"}
-    for group in ("wall", "hot", "fam"):
+    assert set(loaded.groups) == {"wall", "hot", "fam", "FamilyRegion_fam_0"}
+    for group in ("wall", "hot", "fam", "FamilyRegion_fam_0"):
         assert list(loaded.groups[group].ids()["QUAD4"]) == [0]
     with h5py.File(path, "r") as handle:
         base = handle["mesh"]
@@ -1423,3 +1426,89 @@ def test_time_symbol_writes_normal_per_element_fields(tmp_path, ext):
     assert loaded.substeps() == [None, None]
     for ref, expected in zip(loaded, [0.0, 1.5], strict=True):
         np.testing.assert_allclose(ref.values()["QUAD4"], [expected, expected])
+
+
+def test_cgns_manifest_bc_family_group_conversion(tmp_path):
+    coords = np.array(
+        [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+        ]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uintp)
+    )
+    mesh.groups["wall"] = {"QUAD4": [0]}
+    mesh.groups["outlet"] = {"QUAD4": [1]}
+    path = str(tmp_path / "bc-family-manifest.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(
+            groups={
+                "wall": mf.CgnsBoundaryCondition(
+                    "BCWall", location="face", family="fambc"
+                ),
+                "outlet": mf.CgnsBoundaryCondition(
+                    "BCInflow", location="face", family="fambc"
+                ),
+            }
+        ),
+    )
+
+    for read_options in (
+        mf.CgnsReadOptions(families_to_groups=True),
+        mf.CgnsReadOptions(bc_to_groups=True, families_to_groups=True),
+    ):
+        loaded = mf.MeshFile.read(path, options=read_options)["mesh"]
+        assert set(loaded.groups) == {"wall", "outlet", "fambc"}
+        assert sorted(loaded.groups["fambc"].ids()["QUAD4"]) == [0, 1]
+        inspected = mf.MeshFile.inspect(path, options=read_options)
+        assert set(inspected.meshes["mesh"].groups) == {"wall", "outlet", "fambc"}
+
+
+def test_cgns_update_preserves_bc_family_group_without_manifest(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.groups["wall"] = {"QUAD4": [0]}
+    path = str(tmp_path / "standard-bc-family-update.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(
+            groups={
+                "wall": mf.CgnsBoundaryCondition(
+                    "BCWall", location="face", family="fambc"
+                ),
+            },
+            write_manifest=False,
+        ),
+    )
+
+    partial = mf.MeshFile.read(path, {"mesh": {}})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        partial.write(path, mode="update")
+    assert not any("skipped" in str(w.message) for w in caught)
+
+    read_options = mf.CgnsReadOptions(families_to_groups=True)
+    loaded = mf.MeshFile.read(path, options=read_options)["mesh"]
+    assert set(loaded.groups) == {"wall", "fambc"}
+    assert list(loaded.groups["wall"].ids()["QUAD4"]) == [0]
+    assert list(loaded.groups["fambc"].ids()["QUAD4"]) == [0]
+    assert set(
+        mf.MeshFile.inspect(path, options=read_options).meshes["mesh"].groups
+    ) == {
+        "wall",
+        "fambc",
+    }

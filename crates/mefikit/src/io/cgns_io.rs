@@ -1152,6 +1152,12 @@ fn options_from_standard_file(path: &Path) -> Result<CgnsWriteOptions, MefikitIO
                         .group("FamilyName")
                         .ok()
                         .and_then(|group| read_c1_data(&group).ok());
+                    if let Some(family_name) = &family {
+                        options
+                            .groups
+                            .entry(family_name.clone())
+                            .or_insert(CgnsGroupTarget::Family { bc_type: None });
+                    }
                     options.groups.insert(
                         name,
                         CgnsGroupTarget::BoundaryCondition {
@@ -1168,17 +1174,15 @@ fn options_from_standard_file(path: &Path) -> Result<CgnsWriteOptions, MefikitIO
                     .group("FamilyName")
                     .ok()
                     .and_then(|group| read_c1_data(&group).ok());
-                let group_name = family_name.clone().unwrap_or(name);
+                options
+                    .groups
+                    .entry(name)
+                    .or_insert(CgnsGroupTarget::SubRegion);
                 if let Some(family_name) = family_name {
                     options
                         .groups
                         .entry(family_name)
                         .or_insert(CgnsGroupTarget::Family { bc_type: None });
-                } else {
-                    options
-                        .groups
-                        .entry(group_name)
-                        .or_insert(CgnsGroupTarget::SubRegion);
                 }
             }
         }
@@ -1814,6 +1818,22 @@ fn manifest_group_elements(ids: &ElementIds) -> BTreeMap<ElementType, Vec<usize>
         .collect()
 }
 
+fn merge_group_ids(groups: &mut BTreeMap<String, ElementIds>, name: String, ids: ElementIds) {
+    if ids.is_empty() {
+        return;
+    }
+    match groups.entry(name) {
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            slot.insert(ids);
+        }
+        std::collections::btree_map::Entry::Occupied(mut slot) => {
+            for (element_type, indices) in ids.iter_blocks() {
+                slot.get_mut().add_block(*element_type, indices.clone());
+            }
+        }
+    }
+}
+
 /// Standard CGNS node names whose membership is already restored from the
 /// manifest, split into BC nodes and zone subregion nodes.
 fn manifest_grouped_node_names(manifest: &MeshManifest) -> (BTreeSet<String>, BTreeSet<String>) {
@@ -1994,7 +2014,9 @@ fn read_groups_from_manifest(
     elements: &ElementMap,
     mesh: &mut UMesh,
     manifest: &MeshManifest,
+    options: Option<&CgnsReadOptions>,
 ) -> Result<BTreeMap<String, ElementIds>, MefikitIOError> {
+    let convert_fam = options.is_some_and(|options| options.families_to_groups);
     let mut groups: BTreeMap<String, ElementIds> = BTreeMap::new();
     for (group_name, record) in &manifest.groups {
         let mut rows: Vec<(ElementType, usize)> = Vec::new();
@@ -2092,8 +2114,29 @@ fn read_groups_from_manifest(
             _ => {}
         }
         let ids = element_ids_from_type_local_rows(rows);
-        if !ids.is_empty() {
-            groups.insert(group_name.clone(), ids);
+        if ids.is_empty() {
+            continue;
+        }
+        merge_group_ids(&mut groups, group_name.clone(), ids.clone());
+        if convert_fam {
+            match record {
+                GroupRecord::CgnsBoundary {
+                    family: Some(family),
+                    ..
+                } => {
+                    if family != group_name {
+                        merge_group_ids(&mut groups, family.clone(), ids.clone());
+                    }
+                }
+                GroupRecord::CgnsFamily { family_names, .. } => {
+                    for family in family_names {
+                        if family != group_name {
+                            merge_group_ids(&mut groups, family.clone(), ids.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
     }
     Ok(groups)
@@ -2157,13 +2200,13 @@ fn read_zone_mesh(
     read_solution_fields(zone, &mut mesh, &read_ctx)?;
 
     let mut groups = if let Some(m) = manifest {
-        read_groups_from_manifest(zone, &elements, &mut mesh, m)?
+        read_groups_from_manifest(zone, &elements, &mut mesh, m, options)?
     } else {
         BTreeMap::new()
     };
     let standard_groups = read_groups_standard(zone, &elements, &mut mesh, options, manifest)?;
     for (name, ids) in standard_groups {
-        groups.entry(name).or_insert(ids);
+        merge_group_ids(&mut groups, name, ids);
     }
     mesh.set_groups(groups);
     Ok(mesh)
@@ -2372,6 +2415,22 @@ fn inspect_internal(
                                 .and_then(|g| read_c1_data(&g).ok())
                         {
                             groups.push(family);
+                        }
+                    }
+                }
+                if opts.families_to_groups
+                    && let Some(manifest) = manifest_for_base.as_ref()
+                {
+                    for record in manifest.groups.values() {
+                        match record {
+                            GroupRecord::CgnsBoundary {
+                                family: Some(family),
+                                ..
+                            } => groups.push(family.clone()),
+                            GroupRecord::CgnsFamily { family_names, .. } => {
+                                groups.extend(family_names.iter().cloned());
+                            }
+                            _ => {}
                         }
                     }
                 }

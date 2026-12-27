@@ -452,7 +452,10 @@ container = mf.MeshFile.read(
 
 The CGNS flags are independent: `bc_to_groups` and `subregions_to_groups`
 convert nodes under their own names, while `families_to_groups` adds groups
-named by `FamilyName` (including family-associated BCs).
+named by `FamilyName` (including family-associated BCs). Manifest-restored BC
+family annotations remain available through `families_to_groups`, and updating
+a manifestless file preserves both family groups and the own names of
+family-associated subregions.
 
 ## Field transfers
 
