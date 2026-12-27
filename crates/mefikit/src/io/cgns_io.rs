@@ -73,7 +73,8 @@ pub struct CgnsReadOptions {
     pub bc_to_groups: bool,
     /// Convert `ZoneSubRegion_t` regions to element groups.
     pub subregions_to_groups: bool,
-    /// Convert family-associated subregions/BCs to element groups.
+    /// Convert family-associated `BC_t`/`ZoneSubRegion_t` nodes to element
+    /// groups named after their `FamilyName`.
     pub families_to_groups: bool,
 }
 
@@ -1088,7 +1089,15 @@ fn options_from_manifest(manifest: &Manifest) -> CgnsWriteOptions {
                     },
                     family: family.clone(),
                 },
-                GroupRecord::CgnsSubRegion { .. } => CgnsGroupTarget::SubRegion,
+                GroupRecord::CgnsSubRegion { field_name, .. } => {
+                    if let Some(name) = field_name {
+                        CgnsGroupTarget::Field {
+                            name: Some(name.clone()),
+                        }
+                    } else {
+                        CgnsGroupTarget::SubRegion
+                    }
+                }
                 GroupRecord::CgnsFamily { bc_type, .. } => CgnsGroupTarget::Family {
                     bc_type: bc_type.clone(),
                 },
@@ -1805,6 +1814,25 @@ fn manifest_group_elements(ids: &ElementIds) -> BTreeMap<ElementType, Vec<usize>
         .collect()
 }
 
+/// Standard CGNS node names whose membership is already restored from the
+/// manifest, split into BC nodes and zone subregion nodes.
+fn manifest_grouped_node_names(manifest: &MeshManifest) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut boundary_nodes = BTreeSet::new();
+    let mut subregion_nodes = BTreeSet::new();
+    for record in manifest.groups.values() {
+        match record {
+            GroupRecord::CgnsBoundary { node_names, .. } => {
+                boundary_nodes.extend(node_names.iter().cloned());
+            }
+            GroupRecord::CgnsSubRegion { nodes, .. } | GroupRecord::CgnsFamily { nodes, .. } => {
+                subregion_nodes.extend(nodes.iter().map(|node| node.node_name.clone()));
+            }
+            _ => {}
+        }
+    }
+    (boundary_nodes, subregion_nodes)
+}
+
 fn rows_from_manifest_elements(
     elements: &BTreeMap<ElementType, Vec<usize>>,
 ) -> Vec<(ElementType, usize)> {
@@ -1815,16 +1843,22 @@ fn rows_from_manifest_elements(
 }
 
 fn read_groups_standard(
-    base: &Group,
     zone: &Group,
     elements: &ElementMap,
     mesh: &mut UMesh,
     options: Option<&CgnsReadOptions>,
+    manifest: Option<&MeshManifest>,
 ) -> Result<BTreeMap<String, ElementIds>, MefikitIOError> {
     let mut groups: BTreeMap<String, ElementIds> = BTreeMap::new();
     let convert_bc = options.is_some_and(|o| o.bc_to_groups);
     let convert_sub = options.is_some_and(|o| o.subregions_to_groups);
     let convert_fam = options.is_some_and(|o| o.families_to_groups);
+    if !convert_bc && !convert_sub && !convert_fam {
+        return Ok(groups);
+    }
+    let (manifest_boundary_nodes, manifest_subregion_nodes) = manifest
+        .map(manifest_grouped_node_names)
+        .unwrap_or_default();
 
     let mut add_rows = |name: String, rows: Vec<(ElementType, usize)>| {
         let ids = element_ids_from_type_local_rows(rows);
@@ -1843,70 +1877,95 @@ fn read_groups_standard(
         }
     };
 
-    if convert_bc && let Some(zone_bc) = find_child_with_label(zone, "ZoneBC_t")? {
-        for bc in children_with_label(&zone_bc, "BC_t")? {
-            let name = cgns_name(&bc)?;
-            let location = match bc.group("GridLocation") {
+    let add_standard_node =
+        |name: &str,
+         family_name: Option<&str>,
+         convert_self: bool,
+         node: &Group,
+         add_rows: &mut dyn FnMut(String, Vec<(ElementType, usize)>)| {
+            let mut targets = Vec::new();
+            if convert_self {
+                targets.push(name.to_string());
+            }
+            if convert_fam
+                && let Some(family) = family_name
+                && !targets.iter().any(|target| target == family)
+            {
+                targets.push(family.to_string());
+            }
+            if targets.is_empty() {
+                return Ok(());
+            }
+            let location = match node.group("GridLocation") {
                 Ok(g) => read_c1_data(&g).unwrap_or_else(|_| "Vertex".to_string()),
                 Err(_) => "Vertex".to_string(),
             };
-            let Ok(pl) = bc.group("PointList") else {
-                continue;
+            let Ok(pl) = node.group("PointList") else {
+                return Ok(());
             };
             let values: Vec<usize> = read_index_array(&pl)?
                 .into_iter()
                 .filter(|&v| v >= 1)
                 .map(|v| (v - 1) as usize)
                 .collect();
-            if location == "Vertex" {
-                rows_from_vertex_set(mesh, elements, &values, &mut add_rows, name);
-            } else if let Some(rows) = elements.rows(values) {
-                add_rows(name, rows);
+            let rows = if location == "Vertex" {
+                let mut rows = Vec::new();
+                rows_from_vertex_set(
+                    mesh,
+                    elements,
+                    &values,
+                    &mut |_, r| rows.extend(r),
+                    String::new(),
+                );
+                rows
+            } else {
+                elements.rows(values).unwrap_or_default()
+            };
+            for target in targets {
+                add_rows(target, rows.clone());
             }
+            Ok::<(), MefikitIOError>(())
+        };
+
+    if let Some(zone_bc) = find_child_with_label(zone, "ZoneBC_t")? {
+        for bc in children_with_label(&zone_bc, "BC_t")? {
+            let name = cgns_name(&bc)?;
+            if manifest_boundary_nodes.contains(&name) {
+                continue;
+            }
+            let family_name = bc
+                .group("FamilyName")
+                .ok()
+                .and_then(|g| read_c1_data(&g).ok());
+            add_standard_node(
+                &name,
+                family_name.as_deref(),
+                convert_bc,
+                &bc,
+                &mut add_rows,
+            )?;
         }
     }
 
     for subregion in children_with_label(zone, "ZoneSubRegion_t")? {
         let name = cgns_name(&subregion)?;
+        if manifest_subregion_nodes.contains(&name) {
+            continue;
+        }
         let family_name = subregion
             .group("FamilyName")
             .ok()
             .and_then(|g| read_c1_data(&g).ok());
-        let want = convert_sub || (convert_fam && family_name.is_some());
-        if !want {
-            continue;
-        }
-        let location = match subregion.group("GridLocation") {
-            Ok(g) => read_c1_data(&g).unwrap_or_else(|_| "Vertex".to_string()),
-            Err(_) => "Vertex".to_string(),
-        };
-        let Ok(pl) = subregion.group("PointList") else {
-            continue;
-        };
-        let values: Vec<usize> = read_index_array(&pl)?
-            .into_iter()
-            .filter(|&v| v >= 1)
-            .map(|v| (v - 1) as usize)
-            .collect();
-        let group_name = family_name.unwrap_or(name);
-        if location == "Vertex" {
-            rows_from_vertex_set(mesh, elements, &values, &mut add_rows, group_name);
-        } else if let Some(rows) = elements.rows(values) {
-            add_rows(group_name, rows);
-        }
+        add_standard_node(
+            &name,
+            family_name.as_deref(),
+            convert_sub,
+            &subregion,
+            &mut add_rows,
+        )?;
     }
 
-    if convert_fam {
-        for family in children_with_label(base, "Family_t")? {
-            let name = cgns_name(&family)?;
-            if groups.contains_key(&name) {
-                continue;
-            }
-            // A family without a subregion has no membership in standard CGNS.
-            let _ = family;
-        }
-    }
-
+    // A Family_t node without BC/subregion membership carries no elements.
     Ok(groups)
 }
 
@@ -1975,7 +2034,7 @@ fn read_groups_from_manifest(
                     }
                 }
             }
-            GroupRecord::CgnsSubRegion { nodes } => {
+            GroupRecord::CgnsSubRegion { nodes, .. } => {
                 for node_rec in nodes {
                     let Ok(node) = zone.group(&node_rec.node_name) else {
                         continue;
@@ -2041,7 +2100,6 @@ fn read_groups_from_manifest(
 }
 
 fn read_zone_mesh(
-    base: &Group,
     zone: &Group,
     base_dim: CgnsBaseDim,
     selection: Option<&MeshSelection>,
@@ -2103,7 +2161,7 @@ fn read_zone_mesh(
     } else {
         BTreeMap::new()
     };
-    let standard_groups = read_groups_standard(base, zone, &elements, &mut mesh, options)?;
+    let standard_groups = read_groups_standard(zone, &elements, &mut mesh, options, manifest)?;
     for (name, ids) in standard_groups {
         groups.entry(name).or_insert(ids);
     }
@@ -2152,7 +2210,6 @@ fn read_file_internal(
             let mesh_sel = selection.and_then(|s| s.meshes.get(&mesh_name));
             let time_meta = read_time_metadata(&base, &zone)?;
             let mesh = read_zone_mesh(
-                &base,
                 &zone,
                 base_dim,
                 mesh_sel,
@@ -2292,19 +2349,51 @@ fn inspect_internal(
                 .as_ref()
                 .map(|m| m.groups.keys().cloned().collect())
                 .unwrap_or_default();
-            if options.is_some_and(|o| o.bc_to_groups)
-                && let Some(zone_bc) = find_child_with_label(&zone, "ZoneBC_t")?
-            {
-                for bc in children_with_label(&zone_bc, "BC_t")? {
-                    if let Ok(n) = cgns_name(&bc) {
-                        groups.push(n);
+            if let Some(opts) = options {
+                let (manifest_boundary_nodes, manifest_subregion_nodes) = manifest_for_base
+                    .as_ref()
+                    .map(manifest_grouped_node_names)
+                    .unwrap_or_default();
+                if let Some(zone_bc) = find_child_with_label(&zone, "ZoneBC_t")? {
+                    for bc in children_with_label(&zone_bc, "BC_t")? {
+                        let Ok(n) = cgns_name(&bc) else {
+                            continue;
+                        };
+                        if manifest_boundary_nodes.contains(&n) {
+                            continue;
+                        }
+                        if opts.bc_to_groups {
+                            groups.push(n);
+                        }
+                        if opts.families_to_groups
+                            && let Some(family) = bc
+                                .group("FamilyName")
+                                .ok()
+                                .and_then(|g| read_c1_data(&g).ok())
+                        {
+                            groups.push(family);
+                        }
                     }
                 }
-            }
-            if options.is_some_and(|o| o.subregions_to_groups || o.families_to_groups) {
-                for sr in children_with_label(&zone, "ZoneSubRegion_t")? {
-                    if let Ok(n) = cgns_name(&sr) {
-                        groups.push(n);
+                if opts.subregions_to_groups || opts.families_to_groups {
+                    for sr in children_with_label(&zone, "ZoneSubRegion_t")? {
+                        let Ok(n) = cgns_name(&sr) else {
+                            continue;
+                        };
+                        if manifest_subregion_nodes.contains(&n) {
+                            continue;
+                        }
+                        if opts.subregions_to_groups {
+                            groups.push(n);
+                        }
+                        if opts.families_to_groups
+                            && let Some(family) = sr
+                                .group("FamilyName")
+                                .ok()
+                                .and_then(|g| read_c1_data(&g).ok())
+                        {
+                            groups.push(family);
+                        }
                     }
                 }
             }
@@ -2550,6 +2639,11 @@ fn unique_cgns_component_name(
     component: usize,
     used: &mut BTreeSet<String>,
 ) -> Result<String, MefikitIOError> {
+    if base.is_empty() || !base.is_ascii() || base.contains('/') || base.starts_with('.') {
+        return Err(MefikitIOError::Encode(format!(
+            "name {base:?} is not a valid CGNS node name stem"
+        )));
+    }
     for extra in 0.. {
         let suffix = if extra == 0 {
             format!("_{component}")
@@ -2982,6 +3076,7 @@ fn write_groups(
                 }
                 let split = by_dim.len() > 1;
                 let mut records = Vec::new();
+                let mut stored_field_name = None;
                 for (dim, ids) in by_dim {
                     let Some(loc) = cgns_grid_location(dim, cell_dim) else {
                         report.warnings.push(format!(
@@ -3007,14 +3102,16 @@ fn write_groups(
                         let desired = field_name
                             .clone()
                             .unwrap_or_else(|| format!("group_{name}"));
-                        let mut child_names: BTreeSet<String> = ["GridLocation", "PointList"]
-                            .into_iter()
-                            .map(String::from)
-                            .collect();
+                        let mut child_names: BTreeSet<String> =
+                            [" data", "GridLocation", "PointList"]
+                                .into_iter()
+                                .map(String::from)
+                                .collect();
                         let fname = allocate_cgns_node_name(&desired, &mut child_names)?;
                         let n_values = ids.iter().count();
                         let flat = ArrayD::from_elem(IxDyn(&[n_values]), 1.0_f64);
                         write_data_array(&sub, &fname, &flat)?;
+                        stored_field_name = Some(fname);
                     }
                     records.push(SubRegionRecord {
                         node_name,
@@ -3022,9 +3119,13 @@ fn write_groups(
                     });
                 }
                 if !records.is_empty() {
-                    manifest
-                        .groups
-                        .insert(name.clone(), GroupRecord::CgnsSubRegion { nodes: records });
+                    manifest.groups.insert(
+                        name.clone(),
+                        GroupRecord::CgnsSubRegion {
+                            nodes: records,
+                            field_name: stored_field_name,
+                        },
+                    );
                 }
             }
             CgnsGroupTarget::Family { bc_type } => {

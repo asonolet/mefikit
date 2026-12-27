@@ -447,6 +447,10 @@ container = mf.MeshFile.read(
 )
 ```
 
+The CGNS flags are independent: `bc_to_groups` and `subregions_to_groups`
+convert nodes under their own names, while `families_to_groups` adds groups
+named by `FamilyName` (including family-associated BCs).
+
 ## Field transfers
 
 Remapping a field from a **source** mesh onto a **target** mesh is done with

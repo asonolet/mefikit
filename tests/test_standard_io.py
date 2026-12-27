@@ -1102,6 +1102,10 @@ def test_cgns_update_preserves_standard_groups_without_manifest(tmp_path):
             for name in zone
             if isinstance(zone[name], h5py.Group)
         )
+        family_bc = bytes(
+            int(v) for v in base["fam"]["FamilyBC"][" data"][()] if v != 0
+        )
+        assert family_bc == b"BCWall"
 
 
 def test_cgns_multiple_polyhedron_face_sections(tmp_path):
@@ -1164,3 +1168,178 @@ def test_malformed_cgns_and_vtkhdf_report_errors(tmp_path):
 def test_cgns_write_options_no_longer_expose_missing_steps():
     with pytest.raises(TypeError):
         mf.CgnsWriteOptions(missing_steps="nan")
+
+
+def test_cgns_component_and_field_target_names_are_safe(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.groups["g"] = {"QUAD4": [0]}
+    path = str(tmp_path / "names.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(groups={"g": mf.CgnsFieldTarget(" data")}),
+    )
+    loaded = mf.MeshFile.read(path)["mesh"]
+    assert set(loaded.groups) == {"g"}
+    assert list(loaded.groups["g"].ids()["QUAD4"]) == [0]
+
+    long_field = "a" * 29 + "é"
+    mesh.fields[long_field] = {"QUAD4": np.array([[1.0, 2.0]])}
+    with pytest.raises(ValueError, match="valid CGNS node name"):
+        container.write(path, mode="overwrite")
+
+
+def test_cgns_standard_family_and_subregion_conversions_are_independent(tmp_path):
+    coords = np.array(
+        [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+        ]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uintp)
+    )
+    mesh.add_regular_block("SEG2", np.array([[0, 1], [1, 4]], dtype=np.uintp))
+    mesh.groups["wall"] = {"SEG2": [0]}
+    mesh.groups["hot"] = {"QUAD4": [1]}
+    mesh.groups["fam"] = {"QUAD4": [0]}
+    path = str(tmp_path / "families.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(
+            groups={
+                "wall": mf.CgnsBoundaryCondition(
+                    "BCWall", location="face", family="fambc"
+                ),
+                "hot": mf.CgnsSubRegion(),
+                "fam": mf.CgnsFamily(bc_type="BCWall"),
+            },
+            write_manifest=False,
+        ),
+    )
+
+    families = mf.CgnsReadOptions(families_to_groups=True)
+    loaded = mf.MeshFile.read(path, options=families)["mesh"]
+    assert set(loaded.groups) == {"fambc", "fam"}
+    assert list(loaded.groups["fambc"].ids()["SEG2"]) == [0]
+    assert list(loaded.groups["fam"].ids()["QUAD4"]) == [0]
+    inspected = mf.MeshFile.inspect(path, options=families)
+    assert inspected.meshes["mesh"].groups == ["fam", "fambc"]
+
+    subregions = mf.CgnsReadOptions(subregions_to_groups=True)
+    loaded = mf.MeshFile.read(path, options=subregions)["mesh"]
+    assert set(loaded.groups) == {"FamilyRegion_fam_0", "hot"}
+    assert list(loaded.groups["hot"].ids()["QUAD4"]) == [1]
+
+    all_options = mf.CgnsReadOptions(
+        bc_to_groups=True, subregions_to_groups=True, families_to_groups=True
+    )
+    loaded = mf.MeshFile.read(path, options=all_options)["mesh"]
+    assert set(loaded.groups) == {
+        "wall",
+        "hot",
+        "FamilyRegion_fam_0",
+        "fambc",
+        "fam",
+    }
+    assert list(loaded.groups["wall"].ids()["SEG2"]) == [0]
+    assert set(
+        mf.MeshFile.inspect(path, options=all_options).meshes["mesh"].groups
+    ) == {
+        "wall",
+        "hot",
+        "FamilyRegion_fam_0",
+        "fambc",
+        "fam",
+    }
+
+
+def test_cgns_manifest_groups_are_not_duplicated_by_standard_options(tmp_path):
+    coords = np.array(
+        [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+        ]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uintp)
+    )
+    mesh.add_regular_block("SEG2", np.array([[0, 1], [1, 4]], dtype=np.uintp))
+    mesh.groups["wall"] = {"QUAD4": [0], "SEG2": [0]}
+    path = str(tmp_path / "manifest-groups.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(
+            groups={
+                "wall": mf.CgnsBoundaryCondition("BCWall", location="face"),
+            }
+        ),
+    )
+
+    options = mf.CgnsReadOptions(bc_to_groups=True)
+    loaded = mf.MeshFile.read(path, options=options)["mesh"]
+    assert set(loaded.groups) == {"wall"}
+    assert sorted(loaded.groups["wall"].ids()["QUAD4"]) == [0]
+    assert list(loaded.groups["wall"].ids()["SEG2"]) == [0]
+    assert mf.MeshFile.inspect(path, options=options).meshes["mesh"].groups == ["wall"]
+
+
+def test_cgns_update_preserves_field_target_membership_array(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.groups["g"] = {"QUAD4": [0]}
+    path = str(tmp_path / "field-target-update.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(groups={"g": mf.CgnsFieldTarget("membership")}),
+    )
+
+    def membership_arrays():
+        with h5py.File(path, "r") as handle:
+            zone = handle["mesh"]["mesh"]
+            found = []
+            for name in zone:
+                node = zone[name]
+                if isinstance(node, h5py.Group) and node.attrs.get(
+                    "label"
+                ) == np.bytes_(b"ZoneSubRegion_t"):
+                    found.extend(
+                        child
+                        for child in node
+                        if isinstance(node[child], h5py.Group)
+                        and node[child].attrs.get("label") == np.bytes_(b"DataArray_t")
+                    )
+            return found
+
+    assert membership_arrays() == ["membership"]
+    partial = mf.MeshFile.read(path, {"mesh": {}})
+    partial.write(path, mode="update")
+    assert membership_arrays() == ["membership"]
+    loaded = mf.MeshFile.read(path)["mesh"]
+    assert set(loaded.groups) == {"g"}
+    assert list(loaded.groups["g"].ids()["QUAD4"]) == [0]

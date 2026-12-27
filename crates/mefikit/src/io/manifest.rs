@@ -150,6 +150,9 @@ pub enum GroupRecord {
     CgnsSubRegion {
         /// Standard subregion node descriptors.
         nodes: Vec<SubRegionRecord>,
+        /// Standard membership DataArray node name when written as a field target.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field_name: Option<String>,
     },
     /// CGNS separate domains/zones.
     CgnsDomain {
