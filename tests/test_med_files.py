@@ -278,13 +278,11 @@ def test_med_skips_partial_field_support(tmp_path):
     assert list(loaded.fields) == []
 
 
-def test_med_rejects_changing_component_count_across_steps(tmp_path):
+def test_med_rejects_changing_component_count_across_steps():
     mesh = mf.build_cmesh([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
     mesh.time_series["T"].add(np.array([1.0]), time=0.0)
-    mesh.time_series["T"].add(np.array([[2.0, 3.0]]), time=1.0)
-
-    with pytest.raises(ValueError, match="component"):
-        mesh.write(str(tmp_path / "mixed_components.med"))
+    with pytest.raises(ValueError, match="shape"):
+        mesh.time_series["T"].add(np.array([[2.0, 3.0]]), time=1.0)
 
 
 def test_med_unsupported_element_type_returns_error(tmp_path):
