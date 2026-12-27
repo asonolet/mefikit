@@ -58,6 +58,8 @@ pub struct StepInfo {
     pub index: usize,
     /// Physical time.
     pub time: f64,
+    /// Optional MED substep/order label.
+    pub substep: Option<u64>,
 }
 
 /// Where the values of a field live.

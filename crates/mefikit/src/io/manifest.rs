@@ -121,6 +121,9 @@ pub struct StepRecord {
     pub step: u64,
     /// Original time.
     pub time: f64,
+    /// Optional MED substep/order label, omitted when unused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substep: Option<u64>,
     /// Index in `MeshManifest::timeline`.
     pub timeline_index: usize,
 }
@@ -190,4 +193,34 @@ pub const MANIFEST_DATASET: &str = "manifest";
 /// Reads a manifest from a JSON string option.
 pub fn parse_optional_manifest(text: Option<String>) -> Result<Option<Manifest>, MefikitIOError> {
     text.map(|s| Manifest::from_json(&s)).transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_record_omits_absent_substep() {
+        let record = StepRecord {
+            step: 2,
+            time: 0.5,
+            substep: None,
+            timeline_index: 1,
+        };
+        let json = serde_json::to_string(&record).unwrap();
+        assert!(!json.contains("substep"));
+        let parsed: StepRecord = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.substep, None);
+
+        let record = StepRecord {
+            step: 2,
+            time: 0.5,
+            substep: Some(4),
+            timeline_index: 1,
+        };
+        let json = serde_json::to_string(&record).unwrap();
+        assert!(json.contains("\"substep\":4"));
+        let parsed: StepRecord = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.substep, Some(4));
+    }
 }

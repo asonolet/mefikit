@@ -384,3 +384,59 @@ def test_medcoupling_reads_multi_mesh_container(tmp_path):
         for iteration, order, _time in temperature.getTimeSteps()
     ]
     np.testing.assert_array_equal(values, [1.0, 2.0, 4.0])
+
+
+def test_med_sparse_iterations_and_substeps(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    mesh = mf.build_cmesh([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+    mesh.fields["T_step_10_time_0_substep_1"] = {"HEX8": np.array([1.0])}
+    mesh.fields["T_step_10_time_1_substep_2"] = {"HEX8": np.array([2.0])}
+    mesh.fields["U_step_7_time_0"] = {"HEX8": np.array([3.0])}
+    mesh.fields["U_step_9_time_0.5"] = {"HEX8": np.array([4.0])}
+
+    path = tmp_path / "substeps.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    structure = mf.MeshFile.inspect(str(path))
+    assert [(s.time, s.substep) for s in structure.fields["T"].steps] == [
+        (0.0, 1),
+        (1.0, 2),
+    ]
+    assert [(s.time, s.substep) for s in structure.fields["U"].steps] == [
+        (0.0, None),
+        (0.5, None),
+    ]
+
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    assert loaded.time_series["T"].steps() == [10, 10]
+    assert loaded.time_series["T"].substeps() == [1, 2]
+    assert loaded.time_series["T"].times() == [0.0, 1.0]
+    assert loaded.time_series["U"].steps() == [7, 9]
+    assert loaded.time_series["U"].substeps() == [None, None]
+    np.testing.assert_array_equal(
+        loaded.fields["T_step_10_time_0_substep_1"].values()["HEX8"], [1.0]
+    )
+
+    # Uniform non-zero MED order is not considered a substep.
+    with h5py.File(path, "r+") as handle:
+        u = handle["CHA/U"]
+        for name in u:
+            if name == "NOM":
+                continue
+            del u[name].attrs["NOR"]
+            u[name].attrs.create("NOR", np.int64(4))
+
+    uniform = mf.MeshFile.read(str(path))["mesh"]
+    assert uniform.time_series["U"].substeps() == [None, None]
+    assert uniform.time_series["U"].steps() == [7, 9]
+    assert "U_step_7_time_0" in uniform.fields
+
+    out = tmp_path / "uniform.med"
+    uniform_container = mf.MeshFile()
+    uniform_container["mesh"] = uniform
+    uniform_container.write(str(out))
+    with h5py.File(out, "r") as handle:
+        u = handle["CHA/U"]
+        assert [int(u[name].attrs["NOR"]) for name in u if name != "NOM"] == [0, 0]

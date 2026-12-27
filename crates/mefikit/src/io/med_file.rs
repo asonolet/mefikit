@@ -279,13 +279,27 @@ fn inspect_file_handle(file: &File) -> Result<FileStructure, MefikitIOError> {
             let time = med_io::read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
             steps.push((iteration, order, file_index, time));
         }
+        let orders_used = {
+            let mut orders = steps.iter().map(|(_, order, _, _)| *order);
+            orders
+                .next()
+                .is_some_and(|first| orders.any(|order| order != first))
+        };
         steps.sort_by_key(|(iteration, order, file_index, _)| (*iteration, *order, *file_index));
         let is_series = steps.len() > 1;
         let steps: Vec<StepInfo> = if is_series {
             steps
                 .into_iter()
                 .enumerate()
-                .map(|(index, (_iteration, _order, _file_index, time))| StepInfo { index, time })
+                .map(|(index, (_iteration, order, _file_index, time))| StepInfo {
+                    index,
+                    time,
+                    substep: if orders_used {
+                        u64::try_from(order).ok()
+                    } else {
+                        None
+                    },
+                })
                 .collect()
         } else {
             Vec::new()

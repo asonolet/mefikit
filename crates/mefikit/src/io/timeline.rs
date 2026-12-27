@@ -15,18 +15,31 @@ pub struct TimePoint {
     pub step: u64,
     /// Physical time.
     pub time: f64,
+    /// Optional MED substep/order label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substep: Option<u64>,
 }
 
 impl TimePoint {
     /// Creates a timeline point.
     pub fn new(step: u64, time: f64) -> Self {
-        Self { step, time }
+        Self {
+            step,
+            time,
+            substep: None,
+        }
+    }
+
+    /// Sets the optional substep label.
+    pub fn with_substep(mut self, substep: Option<u64>) -> Self {
+        self.substep = substep;
+        self
     }
 
     /// Comparison key normalising signed zero.
-    pub fn key(&self) -> (u64, u64) {
+    pub fn key(&self) -> (u64, Option<u64>, u64) {
         let t = if self.time == 0.0 { 0.0 } else { self.time };
-        (self.step, t.to_bits())
+        (self.step, self.substep, t.to_bits())
     }
 
     /// Exact equality using bit-normalised float comparison.
@@ -122,7 +135,7 @@ pub fn collect_field_specs(mesh: &UMeshView) -> Result<Vec<FieldSpec>, MefikitIO
             series
                 .entry((key.base, support))
                 .or_default()
-                .push(TimePoint::new(key.step, key.time));
+                .push(TimePoint::new(key.step, key.time).with_substep(key.substep));
         }
         None => {
             plain.insert((name.to_string(), support), ());
@@ -157,7 +170,12 @@ pub fn collect_field_specs(mesh: &UMeshView) -> Result<Vec<FieldSpec>, MefikitIO
         });
     }
     for ((name, support), mut points) in series {
-        points.sort_by(|a, b| a.step.cmp(&b.step).then_with(|| a.time.total_cmp(&b.time)));
+        points.sort_by(|a, b| {
+            a.step
+                .cmp(&b.step)
+                .then_with(|| a.time.total_cmp(&b.time))
+                .then_with(|| a.substep.cmp(&b.substep))
+        });
         points.dedup_by(|a, b| a.same(b));
         specs.push(FieldSpec {
             name,
@@ -269,7 +287,12 @@ fn missing_timeline_warnings<'a>(
 }
 
 fn sort_by_time(points: &mut [TimePoint]) {
-    points.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| a.step.cmp(&b.step)));
+    points.sort_by(|a, b| {
+        a.time
+            .total_cmp(&b.time)
+            .then_with(|| a.step.cmp(&b.step))
+            .then_with(|| a.substep.cmp(&b.substep))
+    });
 }
 
 fn steps_are_equal(a: &[TimePoint], b: &[TimePoint]) -> bool {
@@ -291,7 +314,9 @@ fn same_steps(a: &[TimePoint], b: &[TimePoint]) -> Result<(), ()> {
 /// Returns the field name for a given base/support/step.
 pub fn field_name(spec: &FieldSpec, point: &TimePoint) -> String {
     if spec.is_series {
-        FieldKey::new(spec.name.as_str(), point.step, point.time).name()
+        FieldKey::new(spec.name.as_str(), point.step, point.time)
+            .with_substep(point.substep)
+            .name()
     } else {
         spec.name.clone()
     }
@@ -300,4 +325,35 @@ pub fn field_name(spec: &FieldSpec, point: &TimePoint) -> String {
 /// Returns whether a field has an actual value at a timeline point.
 pub fn has_step(spec: &FieldSpec, point: &TimePoint) -> bool {
     spec.steps.iter().any(|p| p.same(point))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_point_identity_includes_substep() {
+        let a = TimePoint::new(10, 0.5).with_substep(Some(1));
+        let b = TimePoint::new(10, 0.5).with_substep(Some(2));
+        let c = TimePoint::new(10, 0.5);
+        assert!(!a.same(&b));
+        assert!(!a.same(&c));
+        assert_ne!(a.key(), c.key());
+    }
+
+    #[test]
+    fn field_name_roundtrips_substep() {
+        let spec = FieldSpec {
+            name: "T".into(),
+            support: SeriesSupport::Cells(Dimension::D3),
+            is_series: true,
+            steps: Vec::new(),
+        };
+        let point = TimePoint::new(10, 0.5).with_substep(Some(2));
+        let name = field_name(&spec, &point);
+        assert_eq!(name, "T_step_10_time_0.5_substep_2");
+        let key = FieldKey::parse(&name).unwrap();
+        assert_eq!(key.step, 10);
+        assert_eq!(key.substep, Some(2));
+    }
 }

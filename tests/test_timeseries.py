@@ -191,6 +191,7 @@ def test_fieldref_metadata_plain_field(quad2):
     assert ref.base == "temperature"
     assert ref.step is None
     assert ref.time is None
+    assert ref.substep is None
 
 
 def test_fieldref_metadata_step(ts):
@@ -199,6 +200,7 @@ def test_fieldref_metadata_step(ts):
     assert ref.base == "T"
     assert ref.step == 1
     assert ref.time == pytest.approx(0.5)
+    assert ref.substep is None
 
 
 def test_fieldref_metadata_all_access_paths(ts):
@@ -271,6 +273,27 @@ def test_fieldref_metadata_is_name_bound(quad2):
     assert ref.time == pytest.approx(0.0)
     with pytest.raises(KeyError):
         ref.numpy()
+
+
+def test_fieldref_metadata_substep(quad2):
+    ref = quad2.time_series["T"].add(1.0, time=0.0, substep=3)
+    assert ref.name == "T_step_0_time_0_substep_3"
+    assert ref.base == "T"
+    assert ref.step == 0
+    assert ref.time == pytest.approx(0.0)
+    assert ref.substep == 3
+    assert quad2.time_series["T"].substeps() == [3]
+
+    raw = quad2.fields[ref.name]
+    assert raw.substep == 3
+
+    quad2.time_series["T"].set_time(0, 0.5)
+    assert quad2.time_series["T"].at(0).name == "T_step_0_time_0.5_substep_3"
+    assert quad2.time_series["T"].at(0).substep == 3
+
+    quad2.time_series["T"].rename("Q")
+    assert quad2.time_series["Q"].at(0).substep == 3
+    assert quad2.time_series["Q"].at(0).name == "Q_step_0_time_0.5_substep_3"
 
 
 # --- mutation ---

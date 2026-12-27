@@ -1238,7 +1238,7 @@ fn collect_cgns_field_steps(
                     .map(|s| CgnsFieldStep {
                         timeline_index: Some(s.timeline_index),
                         time: s.time,
-                        point: TimePoint::new(s.step, s.time),
+                        point: TimePoint::new(s.step, s.time).with_substep(s.substep),
                     })
                     .collect()
             } else {
@@ -1277,10 +1277,11 @@ fn cgns_field_step_index(
     time_point: Option<&(usize, TimePoint)>,
 ) -> Option<usize> {
     let (timeline_index, point) = time_point?;
-    field_steps
-        .steps
-        .iter()
-        .position(|step| step.timeline_index == Some(*timeline_index) && step.point.same(point))
+    field_steps.steps.iter().position(|step| {
+        step.timeline_index == Some(*timeline_index)
+            && step.point.step == point.step
+            && ((step.point.time == 0.0 && point.time == 0.0) || step.point.time == point.time)
+    })
 }
 
 fn cgns_record_selected(
@@ -1575,6 +1576,7 @@ fn read_field_name(
                 && let Some(step) = rec.steps.iter().find(|s| s.timeline_index == tp.0)
             {
                 return crate::tools::timeseries::FieldKey::new(base_name, step.step, step.time)
+                    .with_substep(step.substep)
                     .name();
             }
         } else if support_ok && !rec.is_series {
@@ -1583,7 +1585,9 @@ fn read_field_name(
     }
     let _ = time_meta;
     if let Some((_, tp)) = time_point {
-        return crate::tools::timeseries::FieldKey::new(base_name, tp.step, tp.time).name();
+        return crate::tools::timeseries::FieldKey::new(base_name, tp.step, tp.time)
+            .with_substep(tp.substep)
+            .name();
     }
     base_name.to_string()
 }
@@ -2177,6 +2181,7 @@ fn inspect_internal(
                                     .map(|(index, step)| StepInfo {
                                         index,
                                         time: step.time,
+                                        substep: step.point.substep,
                                     })
                                     .collect()
                             })
@@ -2244,6 +2249,7 @@ fn inspect_internal(
                                 .map(|(index, step)| StepInfo {
                                     index,
                                     time: step.time,
+                                    substep: step.point.substep,
                                 })
                                 .collect()
                         })
@@ -2517,6 +2523,7 @@ fn write_fields_and_time(
                         resolved.index_of(p).map(|idx| StepRecord {
                             step: p.step,
                             time: p.time,
+                            substep: p.substep,
                             timeline_index: idx,
                         })
                     })

@@ -661,6 +661,7 @@ fn write_block(
                         resolved.index_of(p).map(|idx| StepRecord {
                             step: p.step,
                             time: p.time,
+                            substep: p.substep,
                             timeline_index: idx,
                         })
                     })
@@ -1280,7 +1281,12 @@ fn field_steps_for_dataset(
         return rec
             .steps
             .iter()
-            .map(|s| (s.timeline_index, TimePoint::new(s.step, s.time)))
+            .map(|s| {
+                (
+                    s.timeline_index,
+                    TimePoint::new(s.step, s.time).with_substep(s.substep),
+                )
+            })
             .filter(|(idx, _)| *idx < timeline.len())
             .collect();
     }
@@ -1293,7 +1299,9 @@ fn field_steps_for_dataset(
 
 fn field_base_and_series_name(base: &str, is_series: bool, point: &TimePoint) -> String {
     if is_series {
-        crate::tools::timeseries::FieldKey::new(base, point.step, point.time).name()
+        crate::tools::timeseries::FieldKey::new(base, point.step, point.time)
+            .with_substep(point.substep)
+            .name()
     } else {
         base.to_string()
     }
@@ -1766,11 +1774,11 @@ fn inspect_block(
             };
             let rec = manifest.and_then(|m| m.fields.get(&name));
             let is_series = rec.map(|r| r.is_series).unwrap_or(is_temporal);
-            let times: Vec<f64> = if is_series {
+            let steps: Vec<(f64, Option<u64>)> = if is_series {
                 if let Some(rec) = rec {
-                    rec.steps.iter().map(|s| s.time).collect()
+                    rec.steps.iter().map(|s| (s.time, s.substep)).collect()
                 } else {
-                    timeline.iter().map(|p| p.time).collect()
+                    timeline.iter().map(|p| (p.time, p.substep)).collect()
                 }
             } else {
                 Vec::new()
@@ -1781,10 +1789,14 @@ fn inspect_block(
                 support,
                 components,
                 is_series,
-                steps: times
+                steps: steps
                     .into_iter()
                     .enumerate()
-                    .map(|(i, time)| StepInfo { index: i, time })
+                    .map(|(i, (time, substep))| StepInfo {
+                        index: i,
+                        time,
+                        substep,
+                    })
                     .collect(),
             };
             structure.fields.insert(name, info);

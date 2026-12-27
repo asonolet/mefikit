@@ -35,12 +35,17 @@ pub struct PyStepInfo {
     pub index: usize,
     #[pyo3(get)]
     pub time: f64,
+    #[pyo3(get)]
+    pub substep: Option<u64>,
 }
 
 #[pymethods]
 impl PyStepInfo {
     fn __repr__(&self) -> String {
-        format!("StepInfo(index={}, time={})", self.index, self.time)
+        format!(
+            "StepInfo(index={}, time={}, substep={:?})",
+            self.index, self.time, self.substep
+        )
     }
 }
 
@@ -49,6 +54,7 @@ impl From<StepInfo> for PyStepInfo {
         Self {
             index: info.index,
             time: info.time,
+            substep: info.substep,
         }
     }
 }

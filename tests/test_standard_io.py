@@ -703,3 +703,35 @@ def test_vtkhdf_flattens_tensor_arrays_and_restores_shape(tmp_path):
         np.asarray(loaded.fields["tensor"].values()["QUAD4"]),
         [[[1.0, 2.0], [3.0, 4.0]]],
     )
+
+
+@pytest.mark.parametrize("ext", ["cgns", "vtkhdf"])
+def test_standard_roundtrip_sparse_steps_and_substeps(tmp_path, ext):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["T_step_10_time_0_substep_1"] = {"QUAD4": np.array([1.0])}
+    mesh.fields["T_step_10_time_1_substep_2"] = {"QUAD4": np.array([2.0])}
+
+    path = str(tmp_path / f"substeps.{ext}")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite")
+
+    structure = mf.MeshFile.inspect(path)
+    assert [(s.time, s.substep) for s in structure.fields["T"].steps] == [
+        (0.0, 1),
+        (1.0, 2),
+    ]
+
+    loaded = mf.MeshFile.read(path)["mesh"]
+    assert loaded.time_series["T"].steps() == [10, 10]
+    assert loaded.time_series["T"].substeps() == [1, 2]
+    assert loaded.time_series["T"].times() == [0.0, 1.0]
+    assert set(loaded.fields) == {
+        "T_step_10_time_0_substep_1",
+        "T_step_10_time_1_substep_2",
+    }
+    np.testing.assert_array_equal(
+        loaded.fields["T_step_10_time_1_substep_2"].values()["QUAD4"], [2.0]
+    )

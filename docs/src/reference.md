@@ -54,7 +54,7 @@ Unless a tool's own documentation says otherwise, mefikit algorithms assume
 | per-etype values | `ref.values()` | `{etype: array}` |
 | single array | `ref.numpy()` | one array when the mesh has one element type |
 | metadata | `ref.shape`, `ref.dimension()`, `len(ref)` | component shape, mesh dimension, element count |
-| provenance | `ref.name`, `ref.base`, `ref.step`, `ref.time` | for a plain field `base` is the field name; `step`/`time` are `None` unless the name is a time-series step |
+| provenance | `ref.name`, `ref.base`, `ref.step`, `ref.time`, `ref.substep` | for a plain field `base` is the field name; `step`/`time`/`substep` are `None` unless encoded in the name |
 
 Accepted values for creation and writes:
 
@@ -114,8 +114,10 @@ fields; adding used nodes that have no values drops the support.
 ## The time-series mapping
 
 Steps of a transient field are stored as ordinary fields named
-`"<base>_step_<n>_time_<t>"`. The `mesh.time_series` mapping groups them by
-base into `TimeSeries` handles.
+`"<base>_step_<n>_time_<t>"` (optionally suffixed with `"_substep_<s>"` for a
+MED order label). The `mesh.time_series` mapping groups them by base into
+`TimeSeries` handles. `s.substeps()` returns the optional substep values, and
+`FieldRef.substep` exposes the substep of an individual step.
 
 | Operation | Call | Notes |
 |---|---|---|
@@ -136,8 +138,8 @@ base into `TimeSeries` handles.
 Static, non-stepped fields are unaffected and live in `mesh.fields` alongside
 the encoded step names. Every `FieldRef` also exposes its provenance: `name` is
 the stored field name, `base` is the series base for a step (or the field name
-for a plain field), and `step`/`time` are the decoded step number and timestamp
-(or `None` for a plain field).
+for a plain field), `step`/`time` are the decoded step number and timestamp,
+and `substep` is the optional MED order label (all `None` for a plain field).
 
 ## The groups mapping
 

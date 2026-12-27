@@ -828,6 +828,11 @@ impl PyFieldRef {
     }
 
     #[getter]
+    pub fn substep(&self) -> Option<u64> {
+        FieldNameInfo::from_name(&self.name).substep
+    }
+
+    #[getter]
     pub fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         self.with_resolved(py, |py, _m, _dim, field| {
             let first = field

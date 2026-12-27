@@ -167,6 +167,10 @@ impl PyTimeSeries {
         self.with_inner_steps(|steps| steps.iter().map(|s| s.time).collect())
     }
 
+    pub fn substeps(&self) -> Vec<Option<u64>> {
+        self.with_inner_steps(|steps| steps.iter().map(|s| s.substep).collect())
+    }
+
     pub fn at(&self, step: u64) -> PyResult<PyFieldRef> {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
@@ -218,12 +222,13 @@ impl PyTimeSeries {
         })
     }
 
-    #[pyo3(signature = (value, time, dim=None))]
+    #[pyo3(signature = (value, time, dim=None, substep=None))]
     pub fn add(
         &self,
         value: &Bound<'_, PyAny>,
         time: f64,
         dim: Option<usize>,
+        substep: Option<u64>,
     ) -> PyResult<PyFieldRef> {
         let value = extract_field_value(value)?;
         Python::attach(|py| {
@@ -238,7 +243,9 @@ impl PyTimeSeries {
                 None => resolve_series_dim(inner, &self.base, None)?,
             };
             let step = inner.next_step(&self.base, Some(dim));
-            let name = FieldKey::new(self.base.as_str(), step, time).name();
+            let name = FieldKey::new(self.base.as_str(), step, time)
+                .with_substep(substep)
+                .name();
             assign_field_at(inner, &name, value, Some(dim))?;
             Ok(self.make_ref(py, name))
         })
@@ -255,7 +262,9 @@ impl PyTimeSeries {
             let old = steps.iter().find(|s| s.step == step).ok_or_else(|| {
                 PyKeyError::new_err(format!("no step {step} in time series '{}'", self.base))
             })?;
-            let new_name = FieldKey::new(self.base.as_str(), step, time).name();
+            let new_name = FieldKey::new(self.base.as_str(), step, time)
+                .with_substep(old.substep)
+                .name();
             if new_name != old.name {
                 if inner.field(&new_name, Some(dim)).is_some() {
                     return Err(PyValueError::new_err(format!(
@@ -312,7 +321,9 @@ impl PyTimeSeries {
                 .map(|s| {
                     (
                         s.name.clone(),
-                        FieldKey::new(new_base, s.step, s.time).name(),
+                        FieldKey::new(new_base, s.step, s.time)
+                            .with_substep(s.substep)
+                            .name(),
                     )
                 })
                 .collect();

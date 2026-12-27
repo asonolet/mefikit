@@ -25,6 +25,8 @@ pub struct FieldKey {
     pub step: u64,
     /// Time stamp of the step, stored with Rust's shortest round-trip form.
     pub time: f64,
+    /// Optional MED sub-iteration/order label; omitted when unused.
+    pub substep: Option<u64>,
 }
 
 impl FieldKey {
@@ -34,7 +36,14 @@ impl FieldKey {
             base: base.into(),
             step,
             time,
+            substep: None,
         }
+    }
+
+    /// Adds or clears the optional substep label.
+    pub fn with_substep(mut self, substep: Option<u64>) -> Self {
+        self.substep = substep;
+        self
     }
 
     /// Parses a field name into a key, or `None` when it is not a time-series
@@ -48,32 +57,46 @@ impl FieldKey {
         if base.is_empty() {
             return None;
         }
-        let (step, time) = split_step_time(rest)?;
+        let (step, time, substep) = split_step_time(rest)?;
         Some(Self {
             base: base.to_owned(),
             step,
             time,
+            substep,
         })
     }
 
     /// Encodes this key as a field name.
     pub fn name(&self) -> String {
-        format!("{}_step_{}_time_{}", self.base, self.step, self.time)
+        match self.substep {
+            Some(substep) => format!(
+                "{}_step_{}_time_{}_substep_{}",
+                self.base, self.step, self.time, substep
+            ),
+            None => format!("{}_step_{}_time_{}", self.base, self.step, self.time),
+        }
     }
 }
 
 /// Markers accepted when parsing step names; the emitted form is `_step_`.
 const LAST_MARKERS: [&str; 2] = ["_step_", "_iter_"];
 
-fn split_step_time(rest: &str) -> Option<(u64, f64)> {
+fn split_step_time(rest: &str) -> Option<(u64, f64, Option<u64>)> {
     let time_idx = rest.rfind("_time_")?;
     let step = rest[..time_idx].parse::<u64>().ok()?;
-    let time = &rest[time_idx + "_time_".len()..];
-    let time = time.parse::<f64>().ok()?;
+    let tail = &rest[time_idx + "_time_".len()..];
+    let (time_str, substep) = match tail.rfind("_substep_") {
+        Some(idx) => (
+            &tail[..idx],
+            Some(tail[idx + "_substep_".len()..].parse::<u64>().ok()?),
+        ),
+        None => (tail, None),
+    };
+    let time = time_str.parse::<f64>().ok()?;
     if !time.is_finite() {
         return None;
     }
-    Some((step, time))
+    Some((step, time, substep))
 }
 
 impl Display for FieldKey {
@@ -95,6 +118,8 @@ pub struct FieldNameInfo {
     pub step: Option<u64>,
     /// Time stamp when the name encodes a time-series step.
     pub time: Option<f64>,
+    /// Optional substep label when the name encodes one.
+    pub substep: Option<u64>,
 }
 
 impl FieldNameInfo {
@@ -105,11 +130,13 @@ impl FieldNameInfo {
                 base: key.base,
                 step: Some(key.step),
                 time: Some(key.time),
+                substep: key.substep,
             },
             None => Self {
                 base: name.to_owned(),
                 step: None,
                 time: None,
+                substep: None,
             },
         }
     }
@@ -122,6 +149,8 @@ pub struct TimeStep {
     pub step: u64,
     /// Time stamp of this step.
     pub time: f64,
+    /// Optional substep/order label.
+    pub substep: Option<u64>,
     /// Encoded field name holding the step's data.
     pub name: String,
 }
@@ -215,7 +244,7 @@ where
     }
 
     fn resolve_steps_at_dim(&self, base: &str, dim: Dimension) -> Vec<TimeStep> {
-        let mut found: BTreeMap<String, (u64, f64)> = BTreeMap::new();
+        let mut found: BTreeMap<String, (u64, f64, Option<u64>)> = BTreeMap::new();
         for (et, block) in self.blocks() {
             if et.dimension() != dim {
                 continue;
@@ -224,16 +253,21 @@ where
                 if let Some(key) = FieldKey::parse(name)
                     && key.base == base
                 {
-                    found.insert(name.clone(), (key.step, key.time));
+                    found.insert(name.clone(), (key.step, key.time, key.substep));
                 }
             }
         }
         let mut steps = Vec::new();
-        for (name, (step, time)) in found {
+        for (name, (step, time, substep)) in found {
             if self.field(&name, Some(dim)).is_none() {
                 continue;
             }
-            steps.push(TimeStep { step, time, name });
+            steps.push(TimeStep {
+                step,
+                time,
+                substep,
+                name,
+            });
         }
         steps.sort_by_key(|s| s.step);
         steps
@@ -253,6 +287,18 @@ mod tests {
         assert_eq!(key.name(), "T_step_2_time_0.25");
         let parsed = FieldKey::parse(&key.name()).unwrap();
         assert_eq!(parsed, key);
+    }
+
+    #[test]
+    fn parse_substep_roundtrip() {
+        let key = FieldKey::new("T", 2, 0.25).with_substep(Some(3));
+        assert_eq!(key.name(), "T_step_2_time_0.25_substep_3");
+        let parsed = FieldKey::parse(&key.name()).unwrap();
+        assert_eq!(parsed, key);
+
+        let key = FieldKey::new("T", 2, 0.25).with_substep(Some(0));
+        assert_eq!(key.name(), "T_step_2_time_0.25_substep_0");
+        assert_eq!(FieldKey::parse(&key.name()).unwrap(), key);
     }
 
     #[test]
@@ -287,6 +333,7 @@ mod tests {
                     base: name.to_owned(),
                     step: None,
                     time: None,
+                    substep: None,
                 }
             );
         }
@@ -321,16 +368,19 @@ mod tests {
             TimeStep {
                 step: 0,
                 time: 0.0,
+                substep: None,
                 name: "a".into(),
             },
             TimeStep {
                 step: 1,
                 time: 0.5,
+                substep: None,
                 name: "b".into(),
             },
             TimeStep {
                 step: 2,
                 time: 0.25,
+                substep: None,
                 name: "c".into(),
             },
         ];
@@ -339,11 +389,13 @@ mod tests {
             TimeStep {
                 step: 1,
                 time: 0.5,
+                substep: None,
                 name: "b".into(),
             },
             TimeStep {
                 step: 3,
                 time: 0.4,
+                substep: None,
                 name: "d".into(),
             },
         ];
