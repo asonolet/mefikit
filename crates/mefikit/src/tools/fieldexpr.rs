@@ -605,7 +605,13 @@ impl FieldExpr {
                 FieldOwnedD::new(
                     elems
                         .iter()
-                        .map(|et| (*et, nd::arr0(t).into_dyn()))
+                        .map(|et| {
+                            let len = mesh
+                                .block(*et)
+                                .expect("dimension filter only yields existing blocks")
+                                .len();
+                            (*et, nd::Array1::from_elem(len, t).into_dyn())
+                        })
                         .collect(),
                 )
                 .into()

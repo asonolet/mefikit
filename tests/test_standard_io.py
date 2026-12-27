@@ -1389,3 +1389,37 @@ def test_update_rejects_geometry_change(tmp_path, ext):
         [10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
     )
     assert list(loaded.groups["wall"].ids()["QUAD4"]) == [1]
+
+
+@pytest.mark.parametrize("ext", ["med", "cgns", "vtkhdf"])
+def test_time_symbol_writes_normal_per_element_fields(tmp_path, ext):
+    coords = np.array(
+        [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+        ]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uintp)
+    )
+    series = mesh.time_series["T"]
+    series.init([0.0, 1.5], mf.T)
+    for ref, expected in zip(series, [0.0, 1.5], strict=True):
+        assert ref.values()["QUAD4"].shape == (2,)
+        np.testing.assert_allclose(ref.values()["QUAD4"], [expected, expected])
+
+    path = str(tmp_path / f"time-field.{ext}")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite")
+
+    loaded = mf.MeshFile.read(path)["mesh"].time_series["T"]
+    assert loaded.times() == [0.0, 1.5]
+    assert loaded.substeps() == [None, None]
+    for ref, expected in zip(loaded, [0.0, 1.5], strict=True):
+        np.testing.assert_allclose(ref.values()["QUAD4"], [expected, expected])
