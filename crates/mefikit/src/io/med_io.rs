@@ -770,6 +770,23 @@ pub(crate) fn write_fields_named(
         return Ok(());
     }
 
+    for group in groups.values() {
+        for step in &group.steps {
+            validate_med_label("step", step.step)?;
+            if let Some(substep) = step.substep {
+                validate_med_label("substep", substep)?;
+            }
+        }
+    }
+    for group in node_groups.values() {
+        for step in &group.steps {
+            validate_med_label("step", step.step)?;
+            if let Some(substep) = step.substep {
+                validate_med_label("substep", substep)?;
+            }
+        }
+    }
+
     let cha = group_or_create(file, "CHA")?;
 
     for ((_base, _dim), group) in groups {
@@ -781,6 +798,14 @@ pub(crate) fn write_fields_named(
     }
 
     Ok(())
+}
+
+fn validate_med_label(kind: &str, value: u64) -> Result<(), MefikitIOError> {
+    i64::try_from(value).map(|_| ()).map_err(|_| {
+        MefikitIOError::Encode(format!(
+            "MED {kind} label {value} exceeds the signed 64-bit NDT/NOR range"
+        ))
+    })
 }
 
 /// Collects the node fields of the sidecar support, enforcing the MED

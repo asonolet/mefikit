@@ -471,3 +471,23 @@ def test_med_inspect_and_selection_follow_med_step_order(tmp_path):
     assert second.steps() == [10]
     assert second.times() == [0.0]
     np.testing.assert_allclose(second[0].values()["HEX8"], [10.0])
+
+
+def test_med_rejects_step_or_substep_above_i64(tmp_path):
+    mesh = mf.build_cmesh([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+    mesh.fields["T_step_9223372036854775808_time_0"] = {"HEX8": np.array([1.0])}
+    mesh.fields["T_step_1_time_1"] = {"HEX8": np.array([2.0])}
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    with pytest.raises(ValueError, match="signed 64-bit"):
+        container.write(str(tmp_path / "huge-step.med"))
+
+    substep_mesh = mf.build_cmesh([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
+    substep_mesh.fields["T_step_0_time_0_substep_9223372036854775808"] = {
+        "HEX8": np.array([1.0])
+    }
+    substep_mesh.fields["T_step_1_time_1"] = {"HEX8": np.array([2.0])}
+    substep_container = mf.MeshFile()
+    substep_container["mesh"] = substep_mesh
+    with pytest.raises(ValueError, match="signed 64-bit"):
+        substep_container.write(str(tmp_path / "huge-substep.med"))
