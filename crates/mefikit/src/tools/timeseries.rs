@@ -208,6 +208,34 @@ pub fn nearest_step(steps: &[TimeStep], time: f64) -> Option<&TimeStep> {
     })
 }
 
+/// Returns the trailing shape shared by every element block of `field`.
+///
+/// The first axis is the element axis; fields without an element axis are rejected.
+pub fn field_trailing_shape<S>(field: &FieldBase<S, nd::IxDyn>) -> Result<Vec<usize>, String>
+where
+    S: nd::Data<Elem = f64>,
+{
+    let Some((first_type, first)) = field.0.iter().next() else {
+        return Err("field has no element blocks".to_string());
+    };
+    if first.ndim() == 0 {
+        return Err(format!("field block {first_type:?} has no element axis"));
+    }
+    let trailing = first.shape()[1..].to_vec();
+    if let Some((element_type, array)) = field
+        .0
+        .iter()
+        .find(|(_, array)| array.ndim() == 0 || array.shape()[1..] != trailing[..])
+    {
+        return Err(format!(
+            "field blocks {first_type:?} and {element_type:?} have incompatible trailing shapes              {:?} and {:?}",
+            trailing,
+            array.shape().get(1..).unwrap_or(&[])
+        ));
+    }
+    Ok(trailing)
+}
+
 impl<N, C, F, G> UMeshBase<N, C, F, G>
 where
     N: nd::Data<Elem = f64>,
@@ -283,6 +311,66 @@ where
     ) -> Option<FieldBase<F, nd::IxDyn>> {
         let field = self.remove_field(old_name, dim)?;
         self.update_field(new_name, field)
+    }
+
+    /// Validates that a new or updated time-series step `name` has the same trailing
+    /// shape as all other steps of its series at `dim`.
+    pub fn validate_time_series_step_shape(
+        &self,
+        name: &str,
+        dim: Dimension,
+        trailing_shape: &[usize],
+    ) -> Result<(), String> {
+        let Some(key) = FieldKey::parse(name) else {
+            return Ok(());
+        };
+        let Some((_, steps)) = self.resolve_time_series(&key.base, Some(dim)) else {
+            return Ok(());
+        };
+        for step in steps {
+            if step.name == name {
+                continue;
+            }
+            let Some(field) = self.field(&step.name, Some(dim)) else {
+                continue;
+            };
+            let sibling_shape = field_trailing_shape(&field)?;
+            if sibling_shape != trailing_shape {
+                return Err(format!(
+                    "step {name:?} has trailing shape {trailing_shape:?}, but step {:?} of time                      series {:?} has {sibling_shape:?}; all steps must share the same shape",
+                    step.name, key.base
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates that every time-series field on this mesh has one consistent trailing
+    /// shape across all of its steps.
+    pub fn validate_time_series_shapes(&self) -> Result<(), String> {
+        for (base, dim) in self.time_series_bases() {
+            let Some((_, steps)) = self.resolve_time_series(&base, Some(dim)) else {
+                continue;
+            };
+            let mut expected: Option<(Vec<usize>, String)> = None;
+            for step in steps {
+                let Some(field) = self.field(&step.name, Some(dim)) else {
+                    continue;
+                };
+                let shape = field_trailing_shape(&field)?;
+                match &expected {
+                    None => expected = Some((shape, step.name)),
+                    Some((expected_shape, reference)) if expected_shape != &shape => {
+                        return Err(format!(
+                            "step {:?} of time series {:?} has trailing shape {shape:?}, but                              step {reference:?} has {expected_shape:?}; all steps must share the                              same shape",
+                            step.name, base
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     fn resolve_steps_at_dim(&self, base: &str, dim: Dimension) -> Vec<TimeStep> {
@@ -434,8 +522,19 @@ impl UMesh {
             old_steps.iter().map(|s| s.name.clone()).collect();
         let mut seen_keys: std::collections::BTreeSet<(u64, Option<u64>)> =
             std::collections::BTreeSet::new();
+        let mut expected_shape: Option<Vec<usize>> = None;
         let mut new_fields = Vec::with_capacity(times.len());
         for (i, (&time, value)) in times.iter().zip(values).enumerate() {
+            let shape = field_trailing_shape(&value)?;
+            if let Some(expected) = &expected_shape {
+                if expected != &shape {
+                    return Err(format!(
+                        "init values at time {time} have trailing shape {shape:?}, but earlier                          values have {expected:?}; all steps must share the same shape"
+                    ));
+                }
+            } else {
+                expected_shape = Some(shape);
+            }
             let substep = step_spec.substep;
             let step = match step_spec.steps {
                 Some(steps) => steps[i],

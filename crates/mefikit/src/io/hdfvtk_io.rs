@@ -628,7 +628,12 @@ fn write_block(
             };
             let Some(values) = block_values else { continue };
             if values.shape() != first_block.shape() {
-                continue;
+                return Err(MefikitIOError::InvalidMesh(format!(
+                    "VTKHDF field {:?} changes its trailing shape between steps: expected {:?},                      got {:?}",
+                    spec.name,
+                    first_block.shape(),
+                    values.shape()
+                )));
             }
             let mut dest = all.slice_axis_mut(
                 Axis(0),

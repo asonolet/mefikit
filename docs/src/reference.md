@@ -124,7 +124,9 @@ stay distinct: `s[i]` is the dense `0..len(s)-1` index in that order,
 `step`/`substep` are sparse persistent identity labels stored in the field names
 (never renumbered), and `time` is the physical timestamp. Timestamps must be
 finite and non-decreasing; equal timestamps are allowed. The identity of a sample
-is `(step, substep)`.
+is `(step, substep)`. All steps of a series must share the same field shape;
+assigning or adding a step with a different shape is rejected (replace the whole
+series with `init` to change its shape).
 
 | Operation | Call | Notes |
 |---|---|---|

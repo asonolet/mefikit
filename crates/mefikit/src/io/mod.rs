@@ -34,7 +34,7 @@ pub use timeline::{MissingStepFill, TimePoint, TimelinePolicy};
 ///
 /// Supported formats: JSON, YAML, VTK, VTU, VTKHDF, CGNS (HDF5), MED.
 pub fn read(path: &Path) -> Result<UMesh, MefikitIOError> {
-    match path
+    let mesh = match path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
@@ -50,7 +50,10 @@ pub fn read(path: &Path) -> Result<UMesh, MefikitIOError> {
         _ => Err(MefikitIOError::UnsupportedFileExtension(format!(
             "{path:?}"
         ))),
-    }
+    }?;
+    mesh.validate_time_series_shapes()
+        .map_err(MefikitIOError::MalformedFile)?;
+    Ok(mesh)
 }
 
 fn single_mesh(file: MeshFile, path: &Path) -> Result<UMesh, MefikitIOError> {
@@ -87,6 +90,8 @@ pub(crate) fn validate_field_coverage(mesh: &UMeshView) -> Result<(), MefikitIOE
 /// Supported formats: JSON, YAML, VTK, VTU, VTKHDF, CGNS (HDF5), MED.
 pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
     validate_field_coverage(&mesh)?;
+    mesh.validate_time_series_shapes()
+        .map_err(MefikitIOError::InvalidMesh)?;
     match path
         .extension()
         .and_then(|e| e.to_str())

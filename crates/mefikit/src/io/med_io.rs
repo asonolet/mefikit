@@ -273,6 +273,8 @@ impl ElementType {
 }
 
 pub fn write(path: impl AsRef<std::path::Path>, mesh: &UMeshView) -> Result<(), MefikitIOError> {
+    mesh.validate_time_series_shapes()
+        .map_err(MefikitIOError::InvalidMesh)?;
     let file = hdf5_metno::File::create(path)?;
     write_general_info(&file)?;
     write_mesh(&file, mesh)?;
@@ -672,6 +674,7 @@ struct FieldWriteStep {
     time: f64,
     substep: Option<u64>,
     types: BTreeMap<ElementType, nd::ArrayD<f64>>,
+    trailing_shape: Vec<usize>,
     n_components: usize,
 }
 
@@ -685,6 +688,7 @@ struct NodeFieldWriteStep {
     time: f64,
     substep: Option<u64>,
     values: nd::ArrayD<f64>,
+    trailing_shape: Vec<usize>,
     n_components: usize,
 }
 
@@ -939,13 +943,15 @@ fn make_node_field_step(
     if field.values.ndim() == 0 || field.values.shape()[0] != field.ids.len() {
         return None;
     }
-    let n_components = field.values.shape()[1..].iter().product();
+    let trailing_shape = field.values.shape()[1..].to_vec();
+    let n_components = trailing_shape.iter().product();
     let values = field.to_full_coords_support(n_nodes, f64::NAN).ok()?;
     Some(NodeFieldWriteStep {
         step,
         time,
         substep,
         values,
+        trailing_shape,
         n_components,
     })
 }
@@ -1000,6 +1006,18 @@ fn write_node_field_group(
         return Err(MefikitIOError::InvalidMesh(format!(
             "node field {:?} changes its component count between steps",
             group.name
+        )));
+    }
+    let expected_shape = &group.steps[0].trailing_shape;
+    if let Some(step) = group
+        .steps
+        .iter()
+        .find(|step| &step.trailing_shape != expected_shape)
+    {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "node field {:?} changes its trailing shape between steps: expected {expected_shape:?}, \
+             got {:?} at step {}",
+            group.name, step.trailing_shape, step.step
         )));
     }
 
@@ -1065,6 +1083,7 @@ fn make_field_step(
     field: &crate::mesh::FieldView<'_, nd::IxDyn>,
 ) -> Option<FieldWriteStep> {
     let mut types = BTreeMap::new();
+    let mut trailing_shape: Option<Vec<usize>> = None;
     let mut n_components = None;
     for (&et, arr) in &field.0 {
         if arr.ndim() == 0 {
@@ -1074,7 +1093,13 @@ fn make_field_step(
         if n_cells == 0 {
             continue;
         }
-        let components: usize = arr.shape()[1..].iter().product();
+        let shape = arr.shape()[1..].to_vec();
+        let components: usize = shape.iter().product();
+        match &trailing_shape {
+            Some(expected) if expected != &shape => return None,
+            None => trailing_shape = Some(shape),
+            _ => {}
+        }
         match n_components {
             Some(expected) if expected != components => return None,
             None => n_components = Some(components),
@@ -1088,21 +1113,34 @@ fn make_field_step(
         time,
         substep,
         types,
+        trailing_shape: trailing_shape.unwrap_or_default(),
         n_components: n_components.unwrap_or(1),
     })
 }
 
 fn validate_field_components(group: &FieldWriteGroup) -> Result<(), MefikitIOError> {
-    let expected = group.steps[0].n_components;
+    let expected_components = group.steps[0].n_components;
     if let Some(step) = group
         .steps
         .iter()
-        .find(|step| step.n_components != expected)
+        .find(|step| step.n_components != expected_components)
     {
         return Err(MefikitIOError::InvalidMesh(format!(
-            "field {:?} has {expected} components in its first step but {} in step {}; \
+            "field {:?} has {expected_components} components in its first step but {} in step {}; \
              MED requires one component count per field",
             group.name, step.n_components, step.step
+        )));
+    }
+    let expected_shape = &group.steps[0].trailing_shape;
+    if let Some(step) = group
+        .steps
+        .iter()
+        .find(|step| &step.trailing_shape != expected_shape)
+    {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "field {:?} changes its trailing shape between steps: expected {expected_shape:?}, \
+             got {:?} at step {}",
+            group.name, step.trailing_shape, step.step
         )));
     }
     Ok(())

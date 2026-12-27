@@ -703,3 +703,22 @@ def test_mf_t_requires_time_context(quad2):
         quad2.select(mf.T > 1.0)
     with pytest.raises(ValueError, match=r"mf\.T"):
         quad2.fields["T"][mf.T > 1.0]
+
+
+def test_time_series_rejects_shape_changes_on_part_of_steps(quad2):
+    s = quad2.time_series["T"]
+    s.add(1.0, time=0.0)
+    with pytest.raises(ValueError, match="shape"):
+        s.add(np.array([[1.0, 2.0], [3.0, 4.0]]), time=1.0)
+    with pytest.raises(ValueError, match="shape"):
+        s.insert(1.0, {"QUAD4": np.array([[1.0, 2.0], [3.0, 4.0]])})
+    with pytest.raises(ValueError, match="shape"):
+        quad2.fields["T_step_1_time_1"] = {"QUAD4": np.array([[1.0, 2.0], [3.0, 4.0]])}
+    assert s.steps() == [0]
+    assert set(quad2.fields.keys()) == {"T_step_0_time_0"}
+
+    # Replacing the whole series via init may change the common shape.
+    s.init([0.0, 1.0], np.array([[1.0, 2.0], [3.0, 4.0]]))
+    assert all(ref.values()["QUAD4"].shape == (2, 2) for ref in s)
+    with pytest.raises(ValueError, match="shape"):
+        s.add(7.0, time=2.0)

@@ -10,8 +10,8 @@ use mefikit::mesh::{Dimension, ElementType};
 use mefikit::prelude as mf;
 use mefikit::tools::{
     MeshSelect,
-    fieldexpr::{FieldExpr, MeshEvalUpdatable, MeshEvaluable},
-    timeseries::FieldNameInfo,
+    fieldexpr::{FieldExpr, MeshEvaluable},
+    timeseries::{FieldNameInfo, field_trailing_shape},
 };
 
 use super::element::{etype_to_str, try_str_to_etype};
@@ -285,6 +285,17 @@ fn etypes_at_dim(inner: &mf::UMesh, dim: Dimension) -> Vec<ElementType> {
         .collect()
 }
 
+fn validate_series_step_shape(
+    mesh: &mf::UMesh,
+    name: &str,
+    dim: Dimension,
+    field: &mf::FieldArcD,
+) -> PyResult<()> {
+    let trailing_shape = field_trailing_shape(field).map_err(PyValueError::new_err)?;
+    mesh.validate_time_series_step_shape(name, dim, &trailing_shape)
+        .map_err(PyValueError::new_err)
+}
+
 fn broadcast_fill(comp: &nd::ArcArrayD<f64>, n_elem: usize) -> PyResult<nd::ArcArrayD<f64>> {
     let mut shape = vec![n_elem];
     shape.extend(comp.shape().iter().copied());
@@ -370,7 +381,13 @@ pub(crate) fn field_arc_from_per_block(
     }
     let mut comp_tail: Option<Vec<usize>> = None;
     for (et, arr) in map.iter() {
-        let n = m.block(*et).expect("block exists").len();
+        let Some(block) = m.block(*et) else {
+            return Err(PyValueError::new_err(format!(
+                "mesh has no '{}' block",
+                etype_to_str(*et)
+            )));
+        };
+        let n = block.len();
         if arr.ndim() < 1 || arr.shape()[0] != n {
             return Err(PyValueError::new_err(format!(
                 "block '{}' expects an array with {} elements along its first axis, got shape {:?}",
@@ -648,7 +665,9 @@ fn assign_broadcast_at(
         } else {
             split_element_array(m, dim, arr)?
         };
-        m.update_field(name, mf::FieldArcD::new(map));
+        let field = mf::FieldArcD::new(map);
+        validate_series_step_shape(m, name, dim, &field)?;
+        m.update_field(name, field);
         return Ok(());
     }
     let dim = match forced_dim {
@@ -674,7 +693,9 @@ fn assign_broadcast_at(
         }
         map
     };
-    m.update_field(name, mf::FieldArcD::new(map));
+    let field = mf::FieldArcD::new(map);
+    validate_series_step_shape(m, name, dim, &field)?;
+    m.update_field(name, field);
     Ok(())
 }
 
@@ -734,7 +755,9 @@ fn assign_per_block_at(
             _ => {}
         }
     }
-    m.update_field(name, mf::FieldArcD::new(map));
+    let field = mf::FieldArcD::new(map);
+    validate_series_step_shape(m, name, dim, &field)?;
+    m.update_field(name, field);
     Ok(())
 }
 
@@ -757,7 +780,14 @@ pub(crate) fn assign_field_at_time(
     match value {
         FieldValue::Expr(expr) => {
             validate_field_expr_inner(m, &expr, forced_dim, time.is_some())?;
-            m.eval_update_field_at(name, forced_dim, *expr, time);
+            let field = m.eval_field_at(forced_dim, *expr, time);
+            let dim = field
+                .dimension()
+                .ok_or_else(|| PyValueError::new_err("cannot store an empty field expression"))?;
+            let trailing_shape = field_trailing_shape(&field).map_err(PyValueError::new_err)?;
+            m.validate_time_series_step_shape(name, dim, &trailing_shape)
+                .map_err(PyValueError::new_err)?;
+            m.update_field(name, field.into_shared());
             Ok(())
         }
         FieldValue::Broadcast(arr) => assign_broadcast_at(m, name, &arr, forced_dim),

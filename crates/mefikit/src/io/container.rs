@@ -218,6 +218,10 @@ impl MeshFile {
                 )));
             }
         };
+        for (name, mesh) in &meshes {
+            mesh.validate_time_series_shapes()
+                .map_err(|err| MefikitIOError::MalformedFile(format!("mesh {name:?}: {err}")))?;
+        }
         Ok(Self { meshes })
     }
 
@@ -230,7 +234,7 @@ impl MeshFile {
     ) -> Result<UMesh, MefikitIOError> {
         let path = path.as_ref();
         let ext = extension(path);
-        match (ext.as_str(), options) {
+        let mesh = match (ext.as_str(), options) {
             ("med", None | Some(ReadOptions::Auto) | Some(ReadOptions::Med)) => {
                 med_file::read_mesh_file(path, mesh_name, selection)
             }
@@ -255,7 +259,10 @@ impl MeshFile {
             _ => Err(MefikitIOError::UnsupportedFileExtension(format!(
                 "{path:?}"
             ))),
-        }
+        }?;
+        mesh.validate_time_series_shapes()
+            .map_err(MefikitIOError::MalformedFile)?;
+        Ok(mesh)
     }
 
     /// Reads metadata only, without loading any mesh or field arrays.
@@ -321,6 +328,8 @@ pub fn write_named_meshes_with_options(
     let ext = extension(path);
     for &(_, mesh) in meshes {
         super::validate_field_coverage(&mesh.view())?;
+        mesh.validate_time_series_shapes()
+            .map_err(MefikitIOError::InvalidMesh)?;
     }
     match (ext.as_str(), options) {
         ("med", None | Some(WriteOptions::Auto) | Some(WriteOptions::Med)) => {
