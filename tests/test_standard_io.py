@@ -656,6 +656,9 @@ def test_standard_polyhedron_roundtrip(tmp_path):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             container.write(path, mode="overwrite")
+        structure = mf.MeshFile.inspect(path)
+        assert structure.meshes["mesh"].num_cells == mesh.num_elements()
+        assert structure.meshes["mesh"].element_types == {"PHED": mesh.num_elements()}
         loaded = mf.MeshFile.read(path)["mesh"]
         assert loaded.block_types() == ["PHED"]
         assert loaded.num_elements() == mesh.num_elements()
@@ -941,3 +944,223 @@ def test_vtkhdf_cell_and_point_mask_names_are_independent(tmp_path):
         np.asarray(loaded.node_fields["group_wall"].numpy()).ravel(), [1.0, 2.0, 3.0]
     )
     assert set(loaded.groups) == {"wall"}
+
+
+def test_cgns_reader_finds_iterative_and_bc_nodes_by_label(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.time_series["T"].add({"QUAD4": np.array([1.0])}, time=0.0)
+    mesh.time_series["T"].add({"QUAD4": np.array([2.0])}, time=1.0)
+    path = str(tmp_path / "relabeled-iterative.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite")
+    with h5py.File(path, "r+") as handle:
+        handle["mesh"]["mesh"].move("ZoneIterativeData", "TimeData")
+    loaded = mf.MeshFile.read(path)["mesh"]
+    assert loaded.time_series["T"].times() == [0.0, 1.0]
+    assert loaded.time_series["T"].steps() == [0, 1]
+
+    bc_mesh = mf.UMesh(coords)
+    bc_mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    bc_mesh.groups["wall"] = {"QUAD4": [0]}
+    bc_path = str(tmp_path / "relabeled-bc.cgns")
+    bc_container = mf.MeshFile()
+    bc_container["mesh"] = bc_mesh
+    bc_container.write(
+        bc_path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(
+            groups={"wall": mf.CgnsBoundaryCondition("BCWall", location="face")},
+            write_manifest=False,
+        ),
+    )
+    with h5py.File(bc_path, "r+") as handle:
+        handle["mesh"]["mesh"].move("ZoneBC", "Patches")
+    loaded_bc = mf.MeshFile.read(
+        bc_path, options=mf.CgnsReadOptions(bc_to_groups=True)
+    )["mesh"]
+    assert set(loaded_bc.groups) == {"wall"}
+    assert list(loaded_bc.groups["wall"].ids()["QUAD4"]) == [0]
+
+
+def test_cgns_vertex_bc_standard_read_preserves_top_dim_group(tmp_path):
+    coords = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("HEX8", np.array([[0, 1, 2, 3, 4, 5, 6, 7]], dtype=np.uintp))
+    mesh.groups["wall"] = {"HEX8": [0]}
+    path = str(tmp_path / "vertex-topdim.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(
+            groups={"wall": mf.CgnsBoundaryCondition("BCWall", location="vertex")},
+            write_manifest=False,
+        ),
+    )
+    loaded = mf.MeshFile.read(path, options=mf.CgnsReadOptions(bc_to_groups=True))[
+        "mesh"
+    ]
+    assert set(loaded.groups) == {"wall"}
+    assert list(loaded.groups["wall"].ids()["HEX8"]) == [0]
+
+
+def test_cgns_writer_avoids_internal_name_collisions(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["GridLocation"] = {"QUAD4": np.array([1.0])}
+    mesh.fields["PointList"] = {"QUAD4": np.array([2.0])}
+    mesh.groups["QUAD4"] = {"QUAD4": [0]}
+    long_name = "family_group_name_25_char"
+    mesh.groups[long_name] = {"QUAD4": [0]}
+
+    path = str(tmp_path / "collisions.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(
+            groups={
+                "QUAD4": mf.CgnsSubRegion(),
+                long_name: mf.CgnsFamily(bc_type="BCWall"),
+            }
+        ),
+    )
+
+    loaded = mf.MeshFile.read(path)["mesh"]
+    np.testing.assert_allclose(loaded.fields["GridLocation"].values()["QUAD4"], [1.0])
+    np.testing.assert_allclose(loaded.fields["PointList"].values()["QUAD4"], [2.0])
+    assert set(loaded.groups) == {"QUAD4", long_name}
+    assert list(loaded.groups["QUAD4"].ids()["QUAD4"]) == [0]
+    assert list(loaded.groups[long_name].ids()["QUAD4"]) == [0]
+
+
+def test_cgns_update_preserves_standard_groups_without_manifest(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["pressure"] = {"QUAD4": np.array([1.0])}
+    mesh.groups["wall"] = {"QUAD4": [0]}
+    mesh.groups["hot"] = {"QUAD4": [0]}
+    mesh.groups["fam"] = {"QUAD4": [0]}
+    path = str(tmp_path / "standard-update.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.CgnsWriteOptions(
+            groups={
+                "wall": mf.CgnsBoundaryCondition("BCWall", location="face"),
+                "hot": mf.CgnsSubRegion(),
+                "fam": mf.CgnsFamily(bc_type="BCWall"),
+            },
+            write_manifest=False,
+        ),
+    )
+
+    partial = mf.MeshFile.read(path, {"mesh": {"pressure": None}})
+    partial["mesh"].fields["pressure"] = {"QUAD4": np.array([9.0])}
+    partial.write(path, mode="update")
+
+    read_options = mf.CgnsReadOptions(
+        bc_to_groups=True, subregions_to_groups=True, families_to_groups=True
+    )
+    loaded = mf.MeshFile.read(path, options=read_options)["mesh"]
+    np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [9.0])
+    assert set(loaded.groups) == {"wall", "hot", "fam"}
+    for group in ("wall", "hot", "fam"):
+        assert list(loaded.groups[group].ids()["QUAD4"]) == [0]
+    with h5py.File(path, "r") as handle:
+        base = handle["mesh"]
+        assert any(
+            base[name].attrs.get("label") == np.bytes_(b"Family_t")
+            for name in base
+            if isinstance(base[name], h5py.Group)
+        )
+        zone = base["mesh"]
+        assert any(
+            zone[name].attrs.get("label") == np.bytes_(b"ZoneBC_t")
+            for name in zone
+            if isinstance(zone[name], h5py.Group)
+        )
+
+
+def test_cgns_multiple_polyhedron_face_sections(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    mesh = mf.build_cmesh(
+        np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3), [0.0, 1.0]
+    ).polyze()
+    path = str(tmp_path / "multiple-face-sections.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        container.write(path, mode="overwrite")
+
+    with h5py.File(path, "r+") as handle:
+        zone = handle["mesh"]["mesh"]
+        handle.copy(zone["NGON_Faces"], zone, name="NGON_Faces_Extra")
+        extra = zone["NGON_Faces_Extra"]
+        start, end = zone["NGON_Faces"]["ElementRange"][" data"][()]
+        extra["ElementRange"][" data"][:] = [end + 1, end + 1 + (end - start)]
+
+    loaded = mf.MeshFile.read(path)["mesh"]
+    assert loaded.block_types() == ["PHED"]
+    assert loaded.num_elements() == mesh.num_elements()
+
+
+def test_malformed_cgns_and_vtkhdf_report_errors(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    cgns_path = str(tmp_path / "bad-coords.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(cgns_path, mode="overwrite")
+    with h5py.File(cgns_path, "r+") as handle:
+        del handle["mesh"]["mesh"]["GridCoordinates"]["CoordinateY"][" data"]
+        handle["mesh"]["mesh"]["GridCoordinates"]["CoordinateY"].create_dataset(
+            " data", data=np.array([0.0, 0.0, 1.0])
+        )
+    with pytest.raises(ValueError, match="coordinate array"):
+        mf.MeshFile.read(cgns_path)
+
+    vtkhdf_path = str(tmp_path / "bad-offsets.vtkhdf")
+    with h5py.File(vtkhdf_path, "w") as handle:
+        vtk = handle.create_group("VTKHDF")
+        vtk.attrs.create("Type", np.bytes_("UnstructuredGrid"))
+        vtk.attrs.create("Version", np.array([2, 5], dtype=np.int64))
+        vtk.create_dataset(
+            "Points",
+            data=np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        )
+        vtk.create_dataset("Types", data=np.array([5], dtype=np.uint8))
+        vtk.create_dataset("Offsets", data=np.array([0], dtype=np.int64))
+        vtk.create_dataset("Connectivity", data=np.array([0, 1, 2], dtype=np.int64))
+    with pytest.raises(ValueError, match="Offsets"):
+        mf.MeshFile.read(vtkhdf_path)
+
+
+def test_cgns_write_options_no_longer_expose_missing_steps():
+    with pytest.raises(TypeError):
+        mf.CgnsWriteOptions(missing_steps="nan")

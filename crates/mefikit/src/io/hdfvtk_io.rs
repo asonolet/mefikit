@@ -865,6 +865,57 @@ fn write_vtkhdf_fresh(
 
 // ── read ─────────────────────────────────────────────────────────────────────
 
+fn validate_vtkhdf_offsets(
+    offsets: &[usize],
+    n_cells: usize,
+    connectivity_len: usize,
+    label: &str,
+) -> Result<(), MefikitIOError> {
+    if offsets.len() < n_cells + 1 {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "VTKHDF {label} has {} entries for {n_cells} cells, expected at least {}",
+            offsets.len(),
+            n_cells + 1
+        )));
+    }
+    let mut previous = 0usize;
+    for (index, &offset) in offsets.iter().take(n_cells + 1).enumerate() {
+        if offset < previous || offset > connectivity_len {
+            return Err(MefikitIOError::MalformedFile(format!(
+                "VTKHDF {label}[{index}] = {offset} is out of bounds or decreasing"
+            )));
+        }
+        previous = offset;
+    }
+    Ok(())
+}
+
+fn validate_vtkhdf_face_offsets(
+    face_offsets: &[i64],
+    face_connectivity_len: usize,
+) -> Result<usize, MefikitIOError> {
+    if face_offsets.is_empty() {
+        return Err(MefikitIOError::MalformedFile(
+            "VTKHDF FaceOffsets is empty".to_string(),
+        ));
+    }
+    let mut previous = 0usize;
+    for (index, &raw) in face_offsets.iter().enumerate() {
+        let offset = usize::try_from(raw).map_err(|_| {
+            MefikitIOError::MalformedFile(format!(
+                "VTKHDF FaceOffsets[{index}] = {raw} is negative"
+            ))
+        })?;
+        if offset < previous || offset > face_connectivity_len {
+            return Err(MefikitIOError::MalformedFile(format!(
+                "VTKHDF FaceOffsets[{index}] = {raw} is out of bounds or decreasing"
+            )));
+        }
+        previous = offset;
+    }
+    Ok(face_offsets.len() - 1)
+}
+
 fn read_block_mesh(
     block: &Group,
     mesh_name: &str,
@@ -911,6 +962,14 @@ fn read_block_mesh(
         && face_offsets.is_some()
         && polyhedron_to_faces.is_some()
         && polyhedron_offsets.is_some();
+    validate_vtkhdf_offsets(&offsets.to_vec(), types.len(), conn.len(), "Offsets")?;
+    let face_count = if has_polyhedron {
+        let face_offsets = face_offsets.as_ref().unwrap();
+        let face_connectivity = face_connectivity.as_ref().unwrap();
+        validate_vtkhdf_face_offsets(face_offsets, face_connectivity.len())?
+    } else {
+        0
+    };
     for i in 0..types.len() {
         let code = types[i];
         let Ok(el_type) = VTK_MAPPING.to_element(code as u32) else {
@@ -927,31 +986,93 @@ fn read_block_mesh(
             let face_offsets = face_offsets.as_ref().unwrap();
             let polyhedron_to_faces = polyhedron_to_faces.as_ref().unwrap();
             let polyhedron_offsets = polyhedron_offsets.as_ref().unwrap();
-            let start = *polyhedron_offsets.get(i).unwrap_or(&0) as usize;
-            let end = *polyhedron_offsets.get(i + 1).unwrap_or(&0) as usize;
+            let raw_start = *polyhedron_offsets.get(i).ok_or_else(|| {
+                MefikitIOError::MalformedFile(format!(
+                    "VTKHDF PolyhedronOffsets is missing entry {i}"
+                ))
+            })?;
+            let raw_end = *polyhedron_offsets.get(i + 1).ok_or_else(|| {
+                MefikitIOError::MalformedFile(format!(
+                    "VTKHDF PolyhedronOffsets is missing entry {}",
+                    i + 1
+                ))
+            })?;
+            let start = usize::try_from(raw_start).map_err(|_| {
+                MefikitIOError::MalformedFile(format!(
+                    "VTKHDF PolyhedronOffsets[{i}] = {raw_start} is negative"
+                ))
+            })?;
+            let end = usize::try_from(raw_end).map_err(|_| {
+                MefikitIOError::MalformedFile(format!(
+                    "VTKHDF PolyhedronOffsets[{}] = {raw_end} is negative",
+                    i + 1
+                ))
+            })?;
+            let cell_faces = polyhedron_to_faces.get(start..end).ok_or_else(|| {
+                MefikitIOError::MalformedFile(format!(
+                    "VTKHDF PolyhedronOffsets [{start}, {end}) is out of bounds"
+                ))
+            })?;
             let mut nodes = Vec::new();
-            let cell_faces = &polyhedron_to_faces[start..end];
             for (face_pos, &face_ref) in cell_faces.iter().enumerate() {
                 let reversed = face_ref < 0;
                 let face_id = if reversed {
-                    (-face_ref - 1) as usize
+                    let abs = usize::try_from(face_ref.unsigned_abs()).map_err(|_| {
+                        MefikitIOError::MalformedFile(format!(
+                            "VTKHDF polyhedron face reference {face_ref} is invalid"
+                        ))
+                    })?;
+                    abs.checked_sub(1).ok_or_else(|| {
+                        MefikitIOError::MalformedFile(format!(
+                            "VTKHDF polyhedron face reference {face_ref} is invalid"
+                        ))
+                    })?
                 } else {
-                    face_ref as usize
+                    usize::try_from(face_ref).map_err(|_| {
+                        MefikitIOError::MalformedFile(format!(
+                            "VTKHDF polyhedron face reference {face_ref} is invalid"
+                        ))
+                    })?
                 };
-                let fs = *face_offsets.get(face_id).ok_or_else(|| {
-                    MefikitIOError::MalformedFile(format!(
+                if face_id >= face_count {
+                    return Err(MefikitIOError::MalformedFile(format!(
                         "VTKHDF polyhedron references missing face {face_id}"
-                    ))
-                })? as usize;
-                let fe = *face_offsets.get(face_id + 1).ok_or_else(|| {
+                    )));
+                }
+                let fs = usize::try_from(face_offsets[face_id]).map_err(|_| {
                     MefikitIOError::MalformedFile(format!(
-                        "VTKHDF polyhedron references missing face {face_id}"
+                        "VTKHDF FaceOffsets[{face_id}] is negative"
                     ))
-                })? as usize;
-                let mut face: Vec<usize> = face_connectivity[fs..fe]
+                })?;
+                let fe = usize::try_from(face_offsets[face_id + 1]).map_err(|_| {
+                    MefikitIOError::MalformedFile(format!(
+                        "VTKHDF FaceOffsets[{}] is negative",
+                        face_id + 1
+                    ))
+                })?;
+                let mut face: Vec<usize> = face_connectivity
+                    .get(fs..fe)
+                    .ok_or_else(|| {
+                        MefikitIOError::MalformedFile(format!(
+                            "VTKHDF face {face_id} connectivity slice [{fs}, {fe}) is out of bounds"
+                        ))
+                    })?
                     .iter()
-                    .map(|&node| node as usize)
-                    .collect();
+                    .map(|&node| usize::try_from(node))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| {
+                        MefikitIOError::MalformedFile(
+                            "VTKHDF FaceConnectivity contains a negative node id".to_string(),
+                        )
+                    })?;
+                for &node in &face {
+                    if node >= points.nrows() {
+                        return Err(MefikitIOError::MalformedFile(format!(
+                            "VTKHDF face connectivity node {node} is out of bounds for {} points",
+                            points.nrows()
+                        )));
+                    }
+                }
                 if reversed {
                     face.reverse();
                 }
@@ -971,11 +1092,43 @@ fn read_block_mesh(
             }
             let start = offsets[i];
             let end = offsets[i + 1];
-            conn.slice(s![start..end])
+            let conn_slice = conn.as_slice().ok_or_else(|| {
+                MefikitIOError::MalformedFile(
+                    "VTKHDF Connectivity is not in contiguous memory order".to_string(),
+                )
+            })?;
+            let slice = conn_slice.get(start..end).ok_or_else(|| {
+                MefikitIOError::MalformedFile(format!(
+                    "VTKHDF Offsets [{start}, {end}) for cell {i} is out of bounds"
+                ))
+            })?;
+            slice
                 .iter()
-                .map(|&x| x as usize)
-                .collect()
+                .map(|&x| {
+                    let node = usize::try_from(x).map_err(|_| {
+                        MefikitIOError::MalformedFile(
+                            "VTKHDF Connectivity contains a negative node id".to_string(),
+                        )
+                    })?;
+                    if node >= points.nrows() {
+                        return Err(MefikitIOError::MalformedFile(format!(
+                            "VTKHDF connectivity node {node} is out of bounds for {} points",
+                            points.nrows()
+                        )));
+                    }
+                    Ok(node)
+                })
+                .collect::<Result<Vec<_>, _>>()?
         };
+        if let Some(expected) = el_type.num_nodes()
+            && cell_conn.len() != expected
+        {
+            return Err(MefikitIOError::MalformedFile(format!(
+                "VTKHDF {:?} cell {i} has {} nodes, expected {expected}",
+                el_type,
+                cell_conn.len()
+            )));
+        }
         mesh.add_element(el_type, &cell_conn, None);
         cells.push(Some((el_type, local)));
     }
@@ -1384,10 +1537,18 @@ fn read_cell_field(ctx: CellFieldReadContext<'_>, mesh: &mut UMesh) -> Result<()
         })
         .collect();
 
+    let Some(first_row) = global_rows_for_dim.first() else {
+        return Ok(());
+    };
     for sel_idx in selected {
         let (pi, point) = &steps[sel_idx];
         let full_block = if let Some(offs) = &offsets {
-            let off = offs.get(*pi).copied().unwrap_or(0) as usize;
+            let raw = offs.get(*pi).copied().unwrap_or(0);
+            let off = usize::try_from(raw).map_err(|_| {
+                MefikitIOError::MalformedFile(format!(
+                    "VTKHDF CellDataOffsets/{name} has negative offset {raw}"
+                ))
+            })?;
             data_slice_rows(data, off, n_cells)
         } else {
             data.clone()
@@ -1396,7 +1557,7 @@ fn read_cell_field(ctx: CellFieldReadContext<'_>, mesh: &mut UMesh) -> Result<()
             continue;
         }
         // Build a field array restricted to cells of `dim`.
-        let first = full_block.index_axis(Axis(0), global_rows_for_dim.first().map_or(0, |r| r.0));
+        let first = full_block.index_axis(Axis(0), first_row.0);
         let trailing: Vec<usize> = first.shape().to_vec();
         let mut shape = vec![global_rows_for_dim.len()];
         shape.extend_from_slice(&trailing);
@@ -1460,7 +1621,12 @@ fn read_point_field(
     for sel_idx in selected {
         let (pi, point) = &steps[sel_idx];
         let view = if let Some(offs) = &offsets {
-            let off = offs.get(*pi).copied().unwrap_or(0) as usize;
+            let raw = offs.get(*pi).copied().unwrap_or(0);
+            let off = usize::try_from(raw).map_err(|_| {
+                MefikitIOError::MalformedFile(format!(
+                    "VTKHDF PointDataOffsets/{name} has negative offset {raw}"
+                ))
+            })?;
             data_slice_rows(data, off, n_points)
         } else {
             data.clone()

@@ -160,6 +160,9 @@ pub enum GroupRecord {
     CgnsFamily {
         /// Standard family names.
         family_names: Vec<String>,
+        /// Optional standard `FamilyBC` type.
+        #[serde(default)]
+        bc_type: Option<String>,
         /// Standard subregions carrying family membership.
         nodes: Vec<SubRegionRecord>,
     },

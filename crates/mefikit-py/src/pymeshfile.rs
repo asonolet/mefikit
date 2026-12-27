@@ -563,14 +563,12 @@ impl PyCgnsWriteOptions {
         groups=None,
         default_group=None,
         timeline=None,
-        missing_steps=None,
         write_manifest=true
     ))]
     fn new(
         groups: Option<&Bound<'_, PyAny>>,
         default_group: Option<&Bound<'_, PyAny>>,
         timeline: Option<&Bound<'_, PyAny>>,
-        missing_steps: Option<&Bound<'_, PyAny>>,
         write_manifest: bool,
     ) -> PyResult<Self> {
         let (groups, _) = parse_groups_map(groups, true)?;
@@ -581,7 +579,6 @@ impl PyCgnsWriteOptions {
         Ok(Self {
             inner: CgnsWriteOptions {
                 timeline: parse_timeline(timeline)?,
-                missing_steps: parse_missing_steps(missing_steps)?,
                 default_group,
                 groups,
                 write_manifest,

@@ -615,7 +615,6 @@ class CgnsWriteOptions:
         groups: dict[str, Any] | None = ...,
         default_group: Any = ...,
         timeline: TimelinePolicy | str | None = ...,
-        missing_steps: str | float | None = ...,
         write_manifest: bool = ...,
     ) -> CgnsWriteOptions: ...
 

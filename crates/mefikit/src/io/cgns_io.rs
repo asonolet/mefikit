@@ -28,8 +28,8 @@ use super::manifest::{
     parse_optional_manifest,
 };
 use super::timeline::{
-    FieldSpec, MissingStepFill, SeriesSupport, TimePoint, TimelinePolicy, collect_field_specs,
-    has_step, resolve_timeline,
+    FieldSpec, SeriesSupport, TimePoint, TimelinePolicy, collect_field_specs, has_step,
+    resolve_timeline,
 };
 use crate::mesh::{Dimension, ElementIds, ElementLike, ElementType, UMesh, UMeshView};
 
@@ -82,8 +82,6 @@ pub struct CgnsReadOptions {
 pub struct CgnsWriteOptions {
     /// Timeline resolution policy.
     pub timeline: TimelinePolicy,
-    /// Missing-step handling (CGNS omits the field when a step is missing).
-    pub missing_steps: MissingStepFill,
     /// Default group conversion.
     pub default_group: CgnsGroupTarget,
     /// Per-group conversion overrides.
@@ -96,7 +94,6 @@ impl Default for CgnsWriteOptions {
     fn default() -> Self {
         Self {
             timeline: TimelinePolicy::AutoUnion,
-            missing_steps: MissingStepFill::Auto,
             default_group: CgnsGroupTarget::Skip,
             groups: BTreeMap::new(),
             write_manifest: true,
@@ -174,19 +171,25 @@ fn cgns_name(group: &Group) -> Result<String, MefikitIOError> {
     read_group_attr(group, "name")
 }
 
-fn find_first_child_with_label(group: &Group, label: &str) -> Result<Group, MefikitIOError> {
+fn find_child_with_label(group: &Group, label: &str) -> Result<Option<Group>, MefikitIOError> {
     for name in group.member_names()? {
         let Ok(child) = group.group(&name) else {
             continue;
         };
         if cgns_label(&child).is_ok_and(|lbl| lbl == label) {
-            return Ok(child);
+            return Ok(Some(child));
         }
     }
-    Err(MefikitIOError::Parse(format!(
-        "no child with label '{label}' in '{}'",
-        group.name()
-    )))
+    Ok(None)
+}
+
+fn find_first_child_with_label(group: &Group, label: &str) -> Result<Group, MefikitIOError> {
+    find_child_with_label(group, label)?.ok_or_else(|| {
+        MefikitIOError::Parse(format!(
+            "no child with label '{label}' in '{}'",
+            group.name()
+        ))
+    })
 }
 
 fn children_with_label(group: &Group, label: &str) -> Result<Vec<Group>, MefikitIOError> {
@@ -226,6 +229,12 @@ fn read_coordinates(zone: &Group, phys_dim: usize) -> Result<Array2<f64>, Mefiki
         columns.push(values);
     }
     let n = columns.first().map_or(0, Vec::len);
+    if let Some((column, values)) = columns.iter().enumerate().find(|(_, v)| v.len() != n) {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "CGNS coordinate array {column} has {} values but expected {n}",
+            values.len()
+        )));
+    }
     let mut coords = Array2::<f64>::zeros((n, phys_dim));
     for (col, values) in columns.iter().enumerate() {
         for (row, &v) in values.iter().enumerate() {
@@ -250,7 +259,72 @@ fn read_element_type(element: &Group) -> Result<i32, MefikitIOError> {
 fn read_element_range(element: &Group) -> Result<[i64; 2], MefikitIOError> {
     let range_group = element.group("ElementRange")?;
     let values = read_index_array(&range_group)?;
+    if values.len() < 2 {
+        return Err(MefikitIOError::MalformedFile(
+            "CGNS ElementRange must contain two values".to_string(),
+        ));
+    }
+    if values[0] < 1 || values[1] < values[0] {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "CGNS ElementRange [{}, {}] is invalid",
+            values[0], values[1]
+        )));
+    }
     Ok([values[0], values[1]])
+}
+
+fn element_count_from_range(range: [i64; 2]) -> Result<usize, MefikitIOError> {
+    let span = range[1]
+        .checked_sub(range[0])
+        .and_then(|difference| difference.checked_add(1));
+    let Some(span) = span else {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "CGNS ElementRange [{}, {}] has an invalid size",
+            range[0], range[1]
+        )));
+    };
+    usize::try_from(span).map_err(|_| {
+        MefikitIOError::MalformedFile(format!(
+            "CGNS ElementRange [{}, {}] has an invalid size",
+            range[0], range[1]
+        ))
+    })
+}
+
+fn cgns_node_id(value: i64) -> Result<usize, MefikitIOError> {
+    value
+        .checked_sub(1)
+        .and_then(|zero_based| usize::try_from(zero_based).ok())
+        .ok_or_else(|| MefikitIOError::MalformedFile(format!("CGNS node id {value} is invalid")))
+}
+
+fn validate_section_offsets(
+    offsets: &[i64],
+    n_cells: usize,
+    connectivity_len: usize,
+    kind: &str,
+) -> Result<(), MefikitIOError> {
+    if offsets.len() < n_cells + 1 {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "CGNS {kind} ElementStartOffset has {} entries for {n_cells} elements",
+            offsets.len()
+        )));
+    }
+    let mut previous = 0usize;
+    for (i, &raw) in offsets.iter().take(n_cells + 1).enumerate() {
+        let offset = usize::try_from(raw).map_err(|_| {
+            MefikitIOError::MalformedFile(format!(
+                "CGNS {kind} ElementStartOffset[{i}] = {raw} is negative"
+            ))
+        })?;
+        if offset < previous || offset > connectivity_len {
+            return Err(MefikitIOError::MalformedFile(format!(
+                "CGNS {kind} ElementStartOffset[{i}] = {raw} is out of bounds or decreasing"
+            )));
+        }
+        previous = offset;
+    }
+    Ok(())
 }
 
 fn read_element_connectivity(element: &Group) -> Result<Vec<i64>, MefikitIOError> {
@@ -313,12 +387,13 @@ fn read_elements(
     let el_group = children_with_label(zone, "Elements_t")?;
     let mut elements = ElementMap::default();
 
-    let mut pgon_offsets: Option<Vec<i64>> = None;
-    let mut pgon_conn: Option<Vec<i64>> = None;
-    let mut pgon_range: Option<[i64; 2]> = None;
-    let mut phed_offsets: Option<Vec<i64>> = None;
-    let mut phed_conn: Option<Vec<i64>> = None;
-    let mut phed_range: Option<[i64; 2]> = None;
+    struct OffsetSection {
+        range: [i64; 2],
+        offsets: Vec<i64>,
+        conn: Vec<i64>,
+    }
+    let mut pgon_sections: Vec<OffsetSection> = Vec::new();
+    let mut phed_sections: Vec<OffsetSection> = Vec::new();
 
     for element in &el_group {
         let code = read_element_type(element)?;
@@ -327,19 +402,22 @@ fn read_elements(
         let Some(element_type) = mapped else {
             continue;
         };
+        let n_cells = element_count_from_range(range)?;
         match element_type {
             ElementType::PGON => {
                 let conn = read_element_connectivity(element)?;
                 let offsets = read_element_offsets(element)?.ok_or_else(|| {
                     MefikitIOError::MalformedFile("PGON missing ElementStartOffset".to_string())
                 })?;
-                let n_cells = (range[1] - range[0] + 1) as usize;
+                validate_section_offsets(&offsets, n_cells, conn.len(), "PGON")?;
                 if !omit_polyhedron_faces {
                     for i in 0..n_cells {
                         let start = offsets[i] as usize;
                         let end = offsets[i + 1] as usize;
-                        let nodes: Vec<usize> =
-                            conn[start..end].iter().map(|&v| (v as usize) - 1).collect();
+                        let nodes: Vec<usize> = conn[start..end]
+                            .iter()
+                            .map(|&v| cgns_node_id(v))
+                            .collect::<Result<_, _>>()?;
                         add_element_with_id(
                             mesh,
                             &mut elements,
@@ -349,67 +427,93 @@ fn read_elements(
                         );
                     }
                 }
-                pgon_offsets = Some(offsets);
-                pgon_conn = Some(conn);
-                pgon_range = Some(range);
+                pgon_sections.push(OffsetSection {
+                    range,
+                    offsets,
+                    conn,
+                });
             }
             ElementType::PHED => {
-                phed_conn = Some(read_element_connectivity(element)?);
-                phed_offsets = Some(read_element_offsets(element)?.ok_or_else(|| {
+                let conn = read_element_connectivity(element)?;
+                let offsets = read_element_offsets(element)?.ok_or_else(|| {
                     MefikitIOError::MalformedFile("PHED missing ElementStartOffset".to_string())
-                })?);
-                phed_range = Some(range);
+                })?;
+                validate_section_offsets(&offsets, n_cells, conn.len(), "PHED")?;
+                phed_sections.push(OffsetSection {
+                    range,
+                    offsets,
+                    conn,
+                });
             }
             other => {
                 let conn = read_element_connectivity(element)?;
-                let n_cells = (range[1] - range[0] + 1) as usize;
                 let nodes_per_cell = other.num_nodes().ok_or_else(|| {
                     MefikitIOError::MalformedFile(format!(
                         "CGNS element type {other:?} has no fixed node count"
                     ))
                 })?;
+                let expected = n_cells.checked_mul(nodes_per_cell).ok_or_else(|| {
+                    MefikitIOError::MalformedFile(format!(
+                        "CGNS element section {other:?} size overflow"
+                    ))
+                })?;
+                if conn.len() < expected {
+                    return Err(MefikitIOError::MalformedFile(format!(
+                        "CGNS element section {other:?} has {} connectivity entries but {n_cells}                          elements require {expected}",
+                        conn.len()
+                    )));
+                }
                 for i in 0..n_cells {
                     let start = i * nodes_per_cell;
                     let end = start + nodes_per_cell;
-                    let cell: Vec<usize> =
-                        conn[start..end].iter().map(|&v| (v as usize) - 1).collect();
+                    let cell: Vec<usize> = conn[start..end]
+                        .iter()
+                        .map(|&v| cgns_node_id(v))
+                        .collect::<Result<_, _>>()?;
                     add_element_with_id(mesh, &mut elements, other, &cell, range[0] + i as i64);
                 }
             }
         }
     }
 
-    if let (Some(p_off), Some(p_conn), Some(f_off), Some(f_conn), Some(f_range), Some(f_irange)) = (
-        phed_offsets,
-        phed_conn,
-        pgon_offsets,
-        pgon_conn,
-        phed_range,
-        pgon_range,
-    ) {
-        let n_cells = p_off.len() - 1;
-        let n_faces = f_off.len().saturating_sub(1);
+    let mut face_lookup: BTreeMap<i64, (usize, usize)> = BTreeMap::new();
+    for (section_index, section) in pgon_sections.iter().enumerate() {
+        let n_faces = element_count_from_range(section.range)?;
+        for face_index in 0..n_faces {
+            face_lookup.insert(
+                section.range[0] + face_index as i64,
+                (section_index, face_index),
+            );
+        }
+    }
+
+    for section in &phed_sections {
+        let n_cells = element_count_from_range(section.range)?;
         for i in 0..n_cells {
-            let start = p_off[i] as usize;
-            let end = p_off[i + 1] as usize;
+            let start = section.offsets[i] as usize;
+            let end = section.offsets[i + 1] as usize;
             let mut cell_nodes: Vec<usize> = Vec::new();
-            let cell_faces = &p_conn[start..end];
+            let cell_faces = &section.conn[start..end];
             for (face_pos, &face_ref) in cell_faces.iter().enumerate() {
                 let reversed = face_ref < 0;
-                let face_global = face_ref.unsigned_abs() as usize;
-                let face_start = f_irange[0].max(1) as usize;
-                if face_global < face_start || face_global - face_start >= n_faces {
-                    return Err(MefikitIOError::MalformedFile(format!(
-                        "PHED face reference {face_ref} is outside the PGON element range"
-                    )));
-                }
-                let face_index = face_global - face_start;
-                let node_start = f_off[face_index] as usize;
-                let node_end = f_off[face_index + 1] as usize;
-                let face: Vec<usize> = f_conn[node_start..node_end]
+                let face_global = face_ref.checked_abs().ok_or_else(|| {
+                    MefikitIOError::MalformedFile(format!(
+                        "PHED face reference {face_ref} is invalid"
+                    ))
+                })?;
+                let &(face_section_index, face_index) =
+                    face_lookup.get(&face_global).ok_or_else(|| {
+                        MefikitIOError::MalformedFile(format!(
+                            "PHED face reference {face_ref} does not match any PGON element"
+                        ))
+                    })?;
+                let face_section = &pgon_sections[face_section_index];
+                let node_start = face_section.offsets[face_index] as usize;
+                let node_end = face_section.offsets[face_index + 1] as usize;
+                let face: Vec<usize> = face_section.conn[node_start..node_end]
                     .iter()
-                    .map(|&node_id| (node_id as usize) - 1)
-                    .collect();
+                    .map(|&node_id| cgns_node_id(node_id))
+                    .collect::<Result<_, _>>()?;
                 if reversed {
                     cell_nodes.extend(face.iter().rev());
                 } else {
@@ -424,7 +528,7 @@ fn read_elements(
                 &mut elements,
                 ElementType::PHED,
                 &cell_nodes,
-                f_range[0] + i as i64,
+                section.range[0] + i as i64,
             );
         }
     }
@@ -985,13 +1089,92 @@ fn options_from_manifest(manifest: &Manifest) -> CgnsWriteOptions {
                     family: family.clone(),
                 },
                 GroupRecord::CgnsSubRegion { .. } => CgnsGroupTarget::SubRegion,
-                GroupRecord::CgnsFamily { .. } => CgnsGroupTarget::Family { bc_type: None },
+                GroupRecord::CgnsFamily { bc_type, .. } => CgnsGroupTarget::Family {
+                    bc_type: bc_type.clone(),
+                },
                 _ => continue,
             };
             options.groups.insert(group.clone(), target);
         }
     }
     options
+}
+
+fn options_from_standard_file(path: &Path) -> Result<CgnsWriteOptions, MefikitIOError> {
+    let file = File::open(path)?;
+    let root = file.as_group()?;
+    let mut options = CgnsWriteOptions::default();
+    for base_name in root.member_names()? {
+        let Ok(base) = root.group(&base_name) else {
+            continue;
+        };
+        if !cgns_label(&base).is_ok_and(|label| label == "CGNSBase_t") {
+            continue;
+        }
+        for family in children_with_label(&base, "Family_t")? {
+            let name = cgns_name(&family)?;
+            let bc_type = family
+                .group("FamilyBC")
+                .ok()
+                .and_then(|group| read_c1_data(&group).ok());
+            options
+                .groups
+                .insert(name, CgnsGroupTarget::Family { bc_type });
+        }
+        for zone_name in base.member_names()? {
+            let Ok(zone) = base.group(&zone_name) else {
+                continue;
+            };
+            if !cgns_label(&zone).is_ok_and(|label| label == "Zone_t") {
+                continue;
+            }
+            if let Some(zone_bc) = find_child_with_label(&zone, "ZoneBC_t")? {
+                for bc in children_with_label(&zone_bc, "BC_t")? {
+                    let name = cgns_name(&bc)?;
+                    let bc_type = read_c1_data(&bc).unwrap_or_default();
+                    let location = match bc.group("GridLocation") {
+                        Ok(group) => match read_c1_data(&group)?.as_str() {
+                            "Vertex" => CgnsBcLocation::Vertex,
+                            _ => CgnsBcLocation::FaceCenter,
+                        },
+                        Err(_) => CgnsBcLocation::Vertex,
+                    };
+                    let family = bc
+                        .group("FamilyName")
+                        .ok()
+                        .and_then(|group| read_c1_data(&group).ok());
+                    options.groups.insert(
+                        name,
+                        CgnsGroupTarget::BoundaryCondition {
+                            bc_type,
+                            location,
+                            family,
+                        },
+                    );
+                }
+            }
+            for subregion in children_with_label(&zone, "ZoneSubRegion_t")? {
+                let name = cgns_name(&subregion)?;
+                let family_name = subregion
+                    .group("FamilyName")
+                    .ok()
+                    .and_then(|group| read_c1_data(&group).ok());
+                let group_name = family_name.clone().unwrap_or(name);
+                if let Some(family_name) = family_name {
+                    options
+                        .groups
+                        .entry(family_name)
+                        .or_insert(CgnsGroupTarget::Family { bc_type: None });
+                } else {
+                    options
+                        .groups
+                        .entry(group_name)
+                        .or_insert(CgnsGroupTarget::SubRegion);
+                }
+            }
+        }
+    }
+    Ok(options)
 }
 
 // ── CGNS reader ──────────────────────────────────────────────────────────────
@@ -1081,7 +1264,7 @@ fn read_time_metadata(base: &Group, zone: &Group) -> Result<Option<SolutionTime>
         .collect();
 
     let mut by_name = BTreeMap::new();
-    if let Ok(zid) = zone.group("ZoneIterativeData") {
+    if let Some(zid) = find_child_with_label(zone, "ZoneIterativeData_t")? {
         if let Ok(ptrs) = zid.group("FlowSolutionPointers") {
             let names = read_char_pointer_array(&ptrs)?;
             for (i, name) in names.into_iter().enumerate() {
@@ -1660,7 +1843,7 @@ fn read_groups_standard(
         }
     };
 
-    if convert_bc && let Ok(zone_bc) = zone.group("ZoneBC") {
+    if convert_bc && let Some(zone_bc) = find_child_with_label(zone, "ZoneBC_t")? {
         for bc in children_with_label(&zone_bc, "BC_t")? {
             let name = cgns_name(&bc)?;
             let location = match bc.group("GridLocation") {
@@ -1735,12 +1918,8 @@ fn rows_from_vertex_set(
     name: String,
 ) {
     let set: BTreeSet<usize> = vertices.iter().copied().collect();
-    let top_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
     let mut rows = Vec::new();
     for (et, block) in mesh.blocks() {
-        if et.dimension() >= top_dim {
-            continue;
-        }
         for i in 0..block.len() {
             let conn = mesh.block(*et).unwrap().element_connectivity(i);
             if conn.iter().all(|&n| set.contains(&n)) {
@@ -1770,7 +1949,7 @@ fn read_groups_from_manifest(
                 if !membership.is_empty() {
                     rows.extend(rows_from_manifest_elements(membership));
                 } else {
-                    let zone_bc = zone.group("ZoneBC").ok();
+                    let zone_bc = find_child_with_label(zone, "ZoneBC_t")?;
                     for node_name in node_names {
                         let node = match &zone_bc {
                             Some(zb) => zb.group(node_name),
@@ -2082,13 +2261,20 @@ fn inspect_internal(
             let mut unsupported = Vec::new();
             let mut element_sections: Vec<(usize, usize, Dimension)> = Vec::new();
             let mut num_cells = 0usize;
+            let omit_synthetic_faces = manifest_for_base
+                .as_ref()
+                .is_some_and(|m| m.synthetic_polyhedron_faces);
             for section in children_with_label(&zone, "Elements_t")? {
                 let code = read_element_type(&section)?;
+                let mapped = CGNS_MAPPING.to_element(code as u32).ok();
+                if omit_synthetic_faces && mapped == Some(ElementType::PGON) {
+                    continue;
+                }
                 let range = read_element_range(&section)?;
                 let count = (range[1] - range[0] + 1).max(0) as usize;
                 num_cells += count;
-                match CGNS_MAPPING.to_element(code as u32) {
-                    Ok(et) => {
+                match mapped {
+                    Some(et) => {
                         *element_types.entry(et.name().to_string()).or_insert(0) += count;
                         if range[0] > 0 && range[1] >= range[0] {
                             element_sections.push((
@@ -2098,7 +2284,7 @@ fn inspect_internal(
                             ));
                         }
                     }
-                    Err(_) => unsupported.push(format!("CGNS_{code}")),
+                    None => unsupported.push(format!("CGNS_{code}")),
                 }
             }
 
@@ -2107,7 +2293,7 @@ fn inspect_internal(
                 .map(|m| m.groups.keys().cloned().collect())
                 .unwrap_or_default();
             if options.is_some_and(|o| o.bc_to_groups)
-                && let Ok(zone_bc) = zone.group("ZoneBC")
+                && let Some(zone_bc) = find_child_with_label(&zone, "ZoneBC_t")?
             {
                 for bc in children_with_label(&zone_bc, "BC_t")? {
                     if let Ok(n) = cgns_name(&bc) {
@@ -2391,6 +2577,7 @@ fn build_cgns_field_layouts(
     specs: &[FieldSpec],
 ) -> Result<BTreeMap<String, CgnsFieldLayout>, MefikitIOError> {
     let mut used: BTreeSet<String> = specs.iter().map(|spec| spec.name.clone()).collect();
+    used.extend(["GridLocation".to_string(), "PointList".to_string()]);
     let mut layouts = BTreeMap::new();
     for spec in specs {
         if cgns_solution_location(spec).is_none() {
@@ -2399,10 +2586,14 @@ fn build_cgns_field_layouts(
         let Some(trailing_shape) = field_spec_trailing_shape(mesh, spec) else {
             continue;
         };
-        validate_cgns_name(&spec.name)?;
         let n_components = trailing_shape.iter().product::<usize>().max(1);
-        let component_names = if n_components <= 1 {
+        let reserved =
+            matches!(spec.name.as_str(), "GridLocation" | "PointList") || spec.name.len() > 32;
+        let component_names = if n_components <= 1 && !reserved {
+            validate_cgns_name(&spec.name)?;
             vec![spec.name.clone()]
+        } else if n_components <= 1 {
+            vec![unique_cgns_component_name(&spec.name, 0, &mut used)?]
         } else {
             let mut names = Vec::with_capacity(n_components);
             for component in 0..n_components {
@@ -2681,8 +2872,10 @@ fn write_groups(
     group_names.sort();
     let layout = BlockLayout::new(mesh);
     let cell_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
-    let mut zone_bc: Option<Group> = None;
-    let mut family_names: BTreeSet<String> = BTreeSet::new();
+    let mut zone_names: BTreeSet<String> = zone.member_names()?.into_iter().collect();
+    let mut base_names: BTreeSet<String> = base.member_names()?.into_iter().collect();
+    base_names.insert("MefikitManifest".to_string());
+    let mut zone_bc: Option<(Group, BTreeSet<String>)> = None;
 
     for name in group_names {
         let target = options.target_for(&name);
@@ -2697,15 +2890,13 @@ fn write_groups(
                 location,
                 family,
             } => {
+                if zone_bc.is_none() {
+                    let node_name = allocate_cgns_node_name("ZoneBC", &mut zone_names)?;
+                    let facade = write_named_group(zone, &node_name, "ZoneBC_t", "MT")?;
+                    zone_bc = Some((facade, BTreeSet::new()));
+                }
+                let (facade, facade_names) = zone_bc.as_mut().expect("initialized above");
                 let ids = mesh.group_elements(&name);
-                let facade = match (&zone_bc, false) {
-                    (Some(_), _) => zone_bc.clone().unwrap(),
-                    (None, _) => {
-                        let g = write_named_group(zone, "ZoneBC", "ZoneBC_t", "MT")?;
-                        zone_bc = Some(g.clone());
-                        g
-                    }
-                };
                 let mut by_dim: BTreeMap<Dimension, ElementIds> = BTreeMap::new();
                 for (et, indices) in ids.iter_blocks() {
                     if !indices.is_empty() {
@@ -2731,8 +2922,8 @@ fn write_groups(
                                 }
                             }
                         }
-                        let bc_name = unique_name(&name, &family_names);
-                        let bc = write_named_group(&facade, &bc_name, "BC_t", "C1")?;
+                        let bc_name = allocate_cgns_node_name(&name, facade_names)?;
+                        let bc = write_named_group(facade, &bc_name, "BC_t", "C1")?;
                         write_c1_data(&bc, bc_type)?;
                         write_grid_location(&bc, "Vertex")?;
                         write_point_list(&bc, &nodes.into_iter().collect::<Vec<_>>())?;
@@ -2748,16 +2939,13 @@ fn write_groups(
                                 continue;
                             };
                             let globals = group_global_ids(&layout, &ids);
-                            let bc_name = if split {
+                            let desired = if split {
                                 format!("{}_D{}", name, u8::from(dim))
                             } else {
                                 name.clone()
                             };
-                            if family_names.contains(&bc_name) {
-                                continue;
-                            }
-                            family_names.insert(bc_name.clone());
-                            let bc = write_named_group(&facade, &bc_name, "BC_t", "C1")?;
+                            let bc_name = allocate_cgns_node_name(&desired, facade_names)?;
+                            let bc = write_named_group(facade, &bc_name, "BC_t", "C1")?;
                             write_c1_data(&bc, bc_type)?;
                             write_grid_location(&bc, loc)?;
                             write_point_list(&bc, &globals)?;
@@ -2801,12 +2989,12 @@ fn write_groups(
                         ));
                         continue;
                     };
-                    let node_name = if split {
+                    let desired = if split {
                         format!("{}_D{}", name, u8::from(dim))
                     } else {
                         name.clone()
                     };
-                    validate_cgns_name(&node_name)?;
+                    let node_name = allocate_cgns_node_name(&desired, &mut zone_names)?;
                     let sub = zone.create_group(&node_name)?;
                     write_node_attrs(&sub, &node_name, "ZoneSubRegion_t", "I4", 1)?;
                     sub.new_dataset::<i32>()
@@ -2816,9 +3004,14 @@ fn write_groups(
                     write_grid_location(&sub, loc)?;
                     write_point_list(&sub, &group_global_ids(&layout, &ids))?;
                     if let CgnsGroupTarget::Field { name: field_name } = target {
-                        let fname = field_name
+                        let desired = field_name
                             .clone()
                             .unwrap_or_else(|| format!("group_{name}"));
+                        let mut child_names: BTreeSet<String> = ["GridLocation", "PointList"]
+                            .into_iter()
+                            .map(String::from)
+                            .collect();
+                        let fname = allocate_cgns_node_name(&desired, &mut child_names)?;
                         let n_values = ids.iter().count();
                         let flat = ArrayD::from_elem(IxDyn(&[n_values]), 1.0_f64);
                         write_data_array(&sub, &fname, &flat)?;
@@ -2835,16 +3028,13 @@ fn write_groups(
                 }
             }
             CgnsGroupTarget::Family { bc_type } => {
-                if !family_names.contains(&name) {
-                    validate_cgns_name(&name)?;
-                    family_names.insert(name.clone());
-                    let fam = base.create_group(&name)?;
-                    write_node_attrs(&fam, &name, "Family_t", "MT", 1)?;
-                    if let Some(bc_type) = bc_type {
-                        let fbc = fam.create_group("FamilyBC")?;
-                        write_node_attrs(&fbc, "FamilyBC", "FamilyBC_t", "C1", 1)?;
-                        write_c1_data(&fbc, bc_type)?;
-                    }
+                let family_node_name = allocate_cgns_node_name(&name, &mut base_names)?;
+                let fam = base.create_group(&family_node_name)?;
+                write_node_attrs(&fam, &family_node_name, "Family_t", "MT", 1)?;
+                if let Some(bc_type) = bc_type {
+                    let fbc = fam.create_group("FamilyBC")?;
+                    write_node_attrs(&fbc, "FamilyBC", "FamilyBC_t", "C1", 1)?;
+                    write_c1_data(&fbc, bc_type)?;
                 }
                 let ids = mesh.group_elements(&name);
                 let mut by_dim: BTreeMap<Dimension, ElementIds> = BTreeMap::new();
@@ -2861,7 +3051,8 @@ fn write_groups(
                     let Some(loc) = cgns_grid_location(dim, cell_dim) else {
                         continue;
                     };
-                    let node_name = format!("FamilyRegion_{}_{}", name, i);
+                    let desired = format!("FamilyRegion_{}_{}", name, i);
+                    let node_name = allocate_cgns_node_name(&desired, &mut zone_names)?;
                     let sub = zone.create_group(&node_name)?;
                     write_node_attrs(&sub, &node_name, "ZoneSubRegion_t", "I4", 1)?;
                     sub.new_dataset::<i32>()
@@ -2870,7 +3061,7 @@ fn write_groups(
                         .write(&arr1(&[i32::from(u8::from(dim))]))?;
                     write_grid_location(&sub, loc)?;
                     write_point_list(&sub, &group_global_ids(&layout, &ids))?;
-                    write_family_name(&sub, &name)?;
+                    write_family_name(&sub, &family_node_name)?;
                     records.push(SubRegionRecord {
                         node_name,
                         dimension: Some(usize::from(u8::from(dim))),
@@ -2879,7 +3070,8 @@ fn write_groups(
                 manifest.groups.insert(
                     name.clone(),
                     GroupRecord::CgnsFamily {
-                        family_names: vec![name.clone()],
+                        family_names: vec![family_node_name],
+                        bc_type: bc_type.clone(),
                         nodes: records,
                     },
                 );
@@ -2890,14 +3082,28 @@ fn write_groups(
     Ok(())
 }
 
-fn unique_name(base: &str, existing: &BTreeSet<String>) -> String {
-    if !existing.contains(base) {
-        return base.to_string();
+fn allocate_cgns_node_name(
+    base: &str,
+    existing: &mut BTreeSet<String>,
+) -> Result<String, MefikitIOError> {
+    if base.is_empty() || !base.is_ascii() || base.contains('/') || base.starts_with('.') {
+        return Err(MefikitIOError::Encode(format!(
+            "name {base:?} is not a valid CGNS node name stem"
+        )));
+    }
+    let trimmed = &base[..base.len().min(32)];
+    if !existing.contains(trimmed) {
+        existing.insert(trimmed.to_string());
+        return Ok(trimmed.to_string());
     }
     for i in 1.. {
-        let candidate = format!("{base}_{i}");
-        if candidate.len() <= 32 && !existing.contains(&candidate) {
-            return candidate;
+        let suffix = format!("_{i}");
+        let max_stem = 32usize.saturating_sub(suffix.len());
+        let stem = &base[..base.len().min(max_stem)];
+        let candidate = format!("{stem}{suffix}");
+        if !existing.contains(&candidate) {
+            existing.insert(candidate.clone());
+            return Ok(candidate);
         }
     }
     unreachable!()
@@ -3032,6 +3238,14 @@ fn merge_mesh(existing: &UMesh, incoming: &UMesh) -> UMesh {
             }
         }
     }
+    // Preserve groups not explicitly present on the incoming mesh.
+    let incoming_groups: BTreeSet<String> = merged.group_names().into_iter().collect();
+    for group_name in existing.group_names() {
+        if !incoming_groups.contains(&group_name) {
+            let ids = existing.group_elements(&group_name);
+            merged.add_to_group(&group_name, &ids);
+        }
+    }
     merged
 }
 
@@ -3044,13 +3258,28 @@ fn write_cgns_update(
         let opts = options.cloned().unwrap_or_default();
         return write_cgns_fresh(path, meshes, &opts);
     }
-    let existing = read_file_internal(path, None, None)?;
-    let mut merged = existing.0;
-    let default_options = existing
-        .1
-        .as_ref()
-        .map(options_from_manifest)
-        .unwrap_or_default();
+    let manifest = {
+        let file = File::open(path)?;
+        read_manifest_from_file(&file)?
+    };
+    let (existing, default_options) = if manifest.is_some() {
+        let (file, manifest) = read_file_internal(path, None, None)?;
+        let options = manifest
+            .as_ref()
+            .map(options_from_manifest)
+            .unwrap_or_default();
+        (file, options)
+    } else {
+        let read_options = CgnsReadOptions {
+            bc_to_groups: true,
+            subregions_to_groups: true,
+            families_to_groups: true,
+        };
+        let default_options = options_from_standard_file(path)?;
+        let (file, _) = read_file_internal(path, None, Some(&read_options))?;
+        (file, default_options)
+    };
+    let mut merged = existing;
     let opts = options.cloned().unwrap_or(default_options);
     for &(name, mesh) in meshes {
         if let Some(previous) = merged.meshes.get(name) {

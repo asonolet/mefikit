@@ -404,7 +404,6 @@ container.write(
             "source": mf.CgnsSubRegion(),
         },
         timeline=mf.TimelinePolicy.auto(),
-        missing_steps="nan",
     ),
 )
 
@@ -421,7 +420,8 @@ container.write(
 The resolved mesh timeline is the union of the time-series field steps by
 default, with a warning when fields have different step lists and a documented
 fallback for missing VTKHDF steps (`missing_steps="nan"`, `"previous"`, a
-constant, or `"drop"`). Use `mf.TimelinePolicy.require_common()`,
+constant, or `"drop"`); CGNS simply omits a field at timeline steps where it has
+no data. Use `mf.TimelinePolicy.require_common()`,
 `from_field("T")` or `explicit([(0, 0.0), ...])` to control it explicitly.
 Explicit entries accept `(step, time)` or `(step, time, substep)` so
 duplicate-time substeps can be addressed.
