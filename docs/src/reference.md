@@ -134,6 +134,10 @@ MED order label). The `mesh.time_series` mapping groups them by base into
 | last step | `s.latest()` | chronologically last step |
 | re-stamp | `s.set_time(step, t)` | must preserve neighbouring time order |
 | remove | `s.remove(step)` / `del s[step]` | `KeyError` if absent |
+| evaluate at time | `s.interpolate(t, method="linear", extrapolate="error")` | lazy `Field`; methods `linear`, `nearest`, `previous`; extrapolation `error` or `clamp` |
+| integrate over time | `s.integral(start=None, end=None)` | lazy `Field`; exact piecewise-linear integral, endpoints interpolated |
+| average over time | `s.mean(start=None, end=None)` | lazy `Field`; time average |
+| initialize/replace | `s.init(times, value, *, start_step=0, dim=None)` | value/evaluated expression (`mf.T` allowed) at each timestamp |
 | rename | `s.rename("T2")` | moves every step; the handle follows |
 | iterate | `list(s)` → `(time, FieldRef)`, `s.items()` → `(step, time, FieldRef)` | chronological time order |
 | index | `s[0]` (step only) | `TypeError` for float keys; use `at_time` / `nearest` for times |
@@ -276,7 +280,9 @@ Angles are in radian. `mf.Transform` also offers the `identity`, `translation`,
 also accepts a plain 4x4 numpy array.
 
 Field expressions (notably `mf.M` for the on-the-fly measure) can be evaluated
-without a stored field:
+without a stored field. The time symbol `mf.T` is only valid where a time
+context exists (time-series initialization and append/insert expressions); pure
+spatial evaluation rejects it explicitly:
 
 - `mesh.eval(expr, dim=None)` → `{etype: array}`, e.g. `mf.M` or `mf.Field("T") * 2`
 - `mesh.eval_update(name, expr, dim=None)` stores the result in-place

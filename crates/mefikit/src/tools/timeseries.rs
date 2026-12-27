@@ -11,7 +11,8 @@ use std::fmt::{Display, Formatter};
 
 use ndarray as nd;
 
-use crate::mesh::{Dimension, FieldBase, UMesh, UMeshBase};
+use crate::mesh::{Dimension, FieldArcD, FieldBase, UMesh, UMeshBase};
+use crate::tools::fieldexpr::{self, FieldExpr};
 
 /// The encoded name of one step of a time series field.
 ///
@@ -290,6 +291,21 @@ pub enum TimeSeriesPlacement {
     Insert,
 }
 
+/// Validates a timestamp grid for series initialization (non-empty, finite,
+/// non-decreasing).
+pub fn validate_time_grid(times: &[f64]) -> Result<(), String> {
+    if times.is_empty() {
+        return Err("init requires at least one timestamp".to_string());
+    }
+    if let Some(&t) = times.iter().find(|t| !t.is_finite()) {
+        return Err(format!("timestamp {t} is not finite"));
+    }
+    if times.windows(2).any(|w| w[1] < w[0]) {
+        return Err("init timestamps must be non-decreasing".to_string());
+    }
+    Ok(())
+}
+
 /// Validates a retiming operation against neighbouring steps.
 pub fn validate_time_change(steps: &[TimeStep], step: u64, time: f64) -> Result<(), String> {
     if !time.is_finite() {
@@ -314,6 +330,87 @@ pub fn validate_time_change(steps: &[TimeStep], step: u64, time: f64) -> Result<
 }
 
 impl UMesh {
+    /// Resolves the dimension of an existing time series, or validates/returns
+    /// the requested/default dimension for a new one.
+    pub fn time_series_dim(&self, base: &str, dim: Option<Dimension>) -> Result<Dimension, String> {
+        if let Some((existing, _)) = self.resolve_time_series(base, None) {
+            if let Some(requested) = dim
+                && requested != existing
+            {
+                return Err(format!(
+                    "the time series '{base}' already exists on dimension {}: cannot add a step on dimension {}",
+                    u8::from(existing),
+                    u8::from(requested)
+                ));
+            }
+            return Ok(existing);
+        }
+        dim.or_else(|| self.topological_dimension()).ok_or_else(|| {
+            format!(
+                "cannot infer a dimension for the new time series '{base}': the mesh has no elements"
+            )
+        })
+    }
+
+    /// Replaces the whole time series `base` with pre-evaluated values at
+    /// `times`, using consecutive step labels starting at `start_step`.
+    pub fn replace_time_series(
+        &mut self,
+        base: &str,
+        dim: Option<Dimension>,
+        times: &[f64],
+        start_step: u64,
+        substep: Option<u64>,
+        values: Vec<FieldArcD>,
+    ) -> Result<Dimension, String> {
+        validate_time_grid(times)?;
+        if values.len() != times.len() {
+            return Err("init received a different number of values and timestamps".to_string());
+        }
+        let dim = self.time_series_dim(base, dim)?;
+        let old_steps = self
+            .resolve_time_series(base, Some(dim))
+            .map(|(_, steps)| steps)
+            .unwrap_or_default();
+        let old_names: std::collections::BTreeSet<String> =
+            old_steps.iter().map(|s| s.name.clone()).collect();
+        let mut new_fields = Vec::with_capacity(times.len());
+        for (i, (&time, value)) in times.iter().zip(values).enumerate() {
+            let step = start_step
+                .checked_add(i as u64)
+                .ok_or_else(|| "step number overflow in init".to_string())?;
+            let name = FieldKey::new(base, step, time).with_substep(substep).name();
+            if value.dimension() != Some(dim) {
+                return Err(format!(
+                    "init value at time {time} targets dimension {:?}, expected {}",
+                    value.dimension().map(u8::from),
+                    u8::from(dim)
+                ));
+            }
+            if self.blocks().any(|(et, block)| {
+                et.dimension() == dim
+                    && block.fields.contains_key(&name)
+                    && !old_names.contains(&name)
+            }) {
+                return Err(format!("a field named '{name}' already exists"));
+            }
+            if new_fields
+                .iter()
+                .any(|(existing, _): &(String, FieldArcD)| existing == &name)
+            {
+                return Err(format!("duplicate field name '{name}' in init"));
+            }
+            new_fields.push((name, value));
+        }
+        for name in old_names {
+            self.remove_field(&name, Some(dim));
+        }
+        for (name, value) in new_fields {
+            self.update_field(&name, value);
+        }
+        Ok(dim)
+    }
+
     /// Plans a new time-series step key without mutating the mesh.
     pub fn plan_time_series_step(
         &self,
@@ -327,26 +424,7 @@ impl UMesh {
         if !time.is_finite() {
             return Err("time must be finite".to_string());
         }
-        let existing = self.resolve_time_series(base, None);
-        let dim = match existing {
-            Some((existing_dim, _)) => {
-                if let Some(requested) = dim
-                    && requested != existing_dim
-                {
-                    return Err(format!(
-                        "the time series '{base}' already exists on dimension {}: cannot add a step on dimension {}",
-                        u8::from(existing_dim),
-                        u8::from(requested)
-                    ));
-                }
-                existing_dim
-            }
-            None => dim.or_else(|| self.topological_dimension()).ok_or_else(|| {
-                format!(
-                    "cannot infer a dimension for the new time series '{base}': the mesh has no elements"
-                )
-            })?,
-        };
+        let dim = self.time_series_dim(base, dim)?;
         let steps = self
             .resolve_time_series(base, Some(dim))
             .map(|(_, steps)| steps)
@@ -465,6 +543,329 @@ impl UMesh {
     }
 }
 
+/// Supported temporal interpolation methods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterpolationMethod {
+    /// Piecewise linear interpolation.
+    Linear,
+    /// Nearest sample, ties resolved by the lower step/substep.
+    Nearest,
+    /// Last sample at or before the requested time.
+    Previous,
+}
+
+impl InterpolationMethod {
+    /// Parses a method name.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "linear" => Ok(Self::Linear),
+            "nearest" => Ok(Self::Nearest),
+            "previous" => Ok(Self::Previous),
+            other => Err(format!(
+                "unknown interpolation method {other:?}; expected 'linear', 'nearest' or 'previous'"
+            )),
+        }
+    }
+}
+
+/// How to handle times outside the stored series range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extrapolation {
+    /// Reject out-of-range queries.
+    Error,
+    /// Use the first/last sample.
+    Clamp,
+}
+
+impl Extrapolation {
+    /// Parses an extrapolation policy name.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "error" => Ok(Self::Error),
+            "clamp" => Ok(Self::Clamp),
+            other => Err(format!(
+                "unknown extrapolation policy {other:?}; expected 'error' or 'clamp'"
+            )),
+        }
+    }
+}
+
+/// One source step with its scalar weight in a temporal linear combination.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeightedStep {
+    /// Step label.
+    pub step: u64,
+    /// Timestamp.
+    pub time: f64,
+    /// Optional substep label.
+    pub substep: Option<u64>,
+    /// Stored field name.
+    pub name: String,
+    /// Weight of this step.
+    pub weight: f64,
+}
+
+fn ordered_steps(steps: &[TimeStep]) -> Vec<&TimeStep> {
+    let mut ordered: Vec<&TimeStep> = steps.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.time
+            .total_cmp(&b.time)
+            .then_with(|| a.step.cmp(&b.step))
+            .then_with(|| a.substep.cmp(&b.substep))
+    });
+    ordered
+}
+
+fn weighted(step: &TimeStep, weight: f64) -> WeightedStep {
+    WeightedStep {
+        step: step.step,
+        time: step.time,
+        substep: step.substep,
+        name: step.name.clone(),
+        weight,
+    }
+}
+
+/// Computes the weights of a temporal interpolation at `time`.
+pub fn interpolation_weights(
+    steps: &[TimeStep],
+    time: f64,
+    method: InterpolationMethod,
+    extrapolate: Extrapolation,
+) -> Result<Vec<WeightedStep>, String> {
+    if !time.is_finite() {
+        return Err("time must be finite".to_string());
+    }
+    let ordered = ordered_steps(steps);
+    let Some(first) = ordered.first() else {
+        return Err("time series has no steps".to_string());
+    };
+    let last = ordered.last().expect("non-empty");
+    let min_time = first.time;
+    let max_time = last.time;
+    if time < min_time || time > max_time {
+        return match extrapolate {
+            Extrapolation::Error => Err(format!(
+                "time {time} is outside the series range [{min_time}, {max_time}]"
+            )),
+            Extrapolation::Clamp => Ok(vec![weighted(
+                if time < min_time { first } else { last },
+                1.0,
+            )]),
+        };
+    }
+    match method {
+        InterpolationMethod::Linear => {
+            let idx = ordered.partition_point(|s| s.time < time);
+            if idx < ordered.len() && ordered[idx].time == time {
+                let equal: Vec<&TimeStep> =
+                    ordered.iter().copied().filter(|s| s.time == time).collect();
+                if equal.len() > 1 {
+                    return Err(format!(
+                        "time {time} has multiple steps; select one explicitly with at()"
+                    ));
+                }
+                return Ok(vec![weighted(equal[0], 1.0)]);
+            }
+            if idx == 0 || idx == ordered.len() {
+                return Err(format!("time {time} is outside the series range"));
+            }
+            let left = ordered[idx - 1];
+            let right = ordered[idx];
+            let dt = right.time - left.time;
+            if dt <= 0.0 {
+                return Err(format!("cannot interpolate at repeated time {time}"));
+            }
+            let alpha = (time - left.time) / dt;
+            let mut result = vec![weighted(left, 1.0 - alpha), weighted(right, alpha)];
+            result.retain(|w| w.weight != 0.0);
+            Ok(result)
+        }
+        InterpolationMethod::Previous => {
+            let idx = ordered.partition_point(|s| s.time <= time);
+            if idx == 0 {
+                return match extrapolate {
+                    Extrapolation::Error => Err(format!(
+                        "time {time} is before the first step time {min_time}"
+                    )),
+                    Extrapolation::Clamp => Ok(vec![weighted(first, 1.0)]),
+                };
+            }
+            Ok(vec![weighted(ordered[idx - 1], 1.0)])
+        }
+        InterpolationMethod::Nearest => {
+            let best = ordered
+                .iter()
+                .copied()
+                .min_by(|a, b| {
+                    (a.time - time)
+                        .abs()
+                        .total_cmp(&(b.time - time).abs())
+                        .then_with(|| a.step.cmp(&b.step))
+                        .then_with(|| a.substep.cmp(&b.substep))
+                })
+                .expect("non-empty");
+            Ok(vec![weighted(best, 1.0)])
+        }
+    }
+}
+
+fn integration_bounds(
+    ordered: &[&TimeStep],
+    start: Option<f64>,
+    end: Option<f64>,
+) -> Result<(f64, f64), String> {
+    let Some(first) = ordered.first() else {
+        return Err("time series has no steps".to_string());
+    };
+    let last = ordered.last().expect("non-empty");
+    let start = start.unwrap_or(first.time);
+    let end = end.unwrap_or(last.time);
+    if !start.is_finite() || !end.is_finite() {
+        return Err("integration bounds must be finite".to_string());
+    }
+    if start > end {
+        return Err(format!(
+            "integration start {start} is greater than end {end}"
+        ));
+    }
+    if start == end {
+        return Err("integration interval has zero duration".to_string());
+    }
+    if start < first.time || end > last.time {
+        return Err(format!(
+            "integration bounds [{start}, {end}] are outside the series range [{}, {}]",
+            first.time, last.time
+        ));
+    }
+    if first.time == last.time {
+        return Err("cannot integrate a time series with a single timestamp".to_string());
+    }
+    Ok((start, end))
+}
+
+/// Computes the weights of the exact integral of the piecewise-linear series over
+/// `[start, end]`. Equal consecutive timestamps create zero-duration jumps and
+/// therefore do not contribute to the integral.
+pub fn integral_weights(
+    steps: &[TimeStep],
+    start: Option<f64>,
+    end: Option<f64>,
+) -> Result<Vec<WeightedStep>, String> {
+    let ordered = ordered_steps(steps);
+    let (start, end) = integration_bounds(&ordered, start, end)?;
+    let mut accumulated: BTreeMap<String, (TimeStep, f64)> = BTreeMap::new();
+    for pair in ordered.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let t0 = a.time;
+        let t1 = b.time;
+        if t1 <= t0 {
+            continue;
+        }
+        let lo = t0.max(start);
+        let hi = t1.min(end);
+        if lo >= hi {
+            continue;
+        }
+        let dt = t1 - t0;
+        let f0 = (lo - t0) / dt;
+        let f1 = (hi - t0) / dt;
+        let half = 0.5 * (hi - lo);
+        let wa = half * ((1.0 - f0) + (1.0 - f1));
+        let wb = half * (f0 + f1);
+        accumulated
+            .entry(a.name.clone())
+            .and_modify(|(_, w)| *w += wa)
+            .or_insert_with(|| (a.clone(), wa));
+        accumulated
+            .entry(b.name.clone())
+            .and_modify(|(_, w)| *w += wb)
+            .or_insert_with(|| (b.clone(), wb));
+    }
+    let mut result: Vec<WeightedStep> = accumulated
+        .into_values()
+        .filter(|(_, w)| *w != 0.0)
+        .map(|(step, weight)| WeightedStep {
+            step: step.step,
+            time: step.time,
+            substep: step.substep,
+            name: step.name,
+            weight,
+        })
+        .collect();
+    result.sort_by(|a, b| {
+        a.time
+            .total_cmp(&b.time)
+            .then_with(|| a.step.cmp(&b.step))
+            .then_with(|| a.substep.cmp(&b.substep))
+    });
+    Ok(result)
+}
+
+fn linear_combination(weights: &[WeightedStep], scale: f64) -> FieldExpr {
+    let mut expr: Option<FieldExpr> = None;
+    for w in weights {
+        let weight = w.weight * scale;
+        if weight == 0.0 {
+            continue;
+        }
+        let term = fieldexpr::arr(nd::arr0(weight)) * fieldexpr::field(&w.name);
+        expr = Some(match expr {
+            Some(existing) => existing + term,
+            None => term,
+        });
+    }
+    expr.unwrap_or_else(|| fieldexpr::arr(nd::arr0(0.0)))
+}
+
+impl UMesh {
+    /// Builds a lazy field expression interpolating the series at `time`.
+    pub fn time_series_interpolate_expr(
+        &self,
+        base: &str,
+        time: f64,
+        method: InterpolationMethod,
+        extrapolate: Extrapolation,
+    ) -> Result<FieldExpr, String> {
+        let (_, steps) = self
+            .resolve_time_series(base, None)
+            .ok_or_else(|| format!("no time series named '{base}'"))?;
+        let weights = interpolation_weights(&steps, time, method, extrapolate)?;
+        Ok(linear_combination(&weights, 1.0))
+    }
+
+    /// Builds a lazy field expression integrating the series over `[start, end]`.
+    pub fn time_series_integral_expr(
+        &self,
+        base: &str,
+        start: Option<f64>,
+        end: Option<f64>,
+    ) -> Result<FieldExpr, String> {
+        let (_, steps) = self
+            .resolve_time_series(base, None)
+            .ok_or_else(|| format!("no time series named '{base}'"))?;
+        let weights = integral_weights(&steps, start, end)?;
+        Ok(linear_combination(&weights, 1.0))
+    }
+
+    /// Builds a lazy field expression for the time average over `[start, end]`.
+    pub fn time_series_mean_expr(
+        &self,
+        base: &str,
+        start: Option<f64>,
+        end: Option<f64>,
+    ) -> Result<FieldExpr, String> {
+        let (_, steps) = self
+            .resolve_time_series(base, None)
+            .ok_or_else(|| format!("no time series named '{base}'"))?;
+        let ordered = ordered_steps(&steps);
+        let (start, end) = integration_bounds(&ordered, start, end)?;
+        let weights = integral_weights(&steps, Some(start), Some(end))?;
+        Ok(linear_combination(&weights, 1.0 / (end - start)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,6 +952,173 @@ mod tests {
             assert_eq!(info.step, Some(7));
             assert_eq!(info.time, Some(time));
         }
+    }
+
+    fn ts_steps() -> Vec<TimeStep> {
+        vec![
+            TimeStep {
+                step: 0,
+                time: 0.0,
+                substep: None,
+                name: "T_step_0_time_0".into(),
+            },
+            TimeStep {
+                step: 1,
+                time: 1.0,
+                substep: None,
+                name: "T_step_1_time_1".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn interpolation_weights_basic_methods() {
+        let steps = ts_steps();
+        let w = interpolation_weights(
+            &steps,
+            0.25,
+            InterpolationMethod::Linear,
+            Extrapolation::Error,
+        )
+        .unwrap();
+        assert_eq!(w.len(), 2);
+        assert!((w[0].weight - 0.75).abs() < 1e-12);
+        assert!((w[1].weight - 0.25).abs() < 1e-12);
+
+        let exact = interpolation_weights(
+            &steps,
+            1.0,
+            InterpolationMethod::Linear,
+            Extrapolation::Error,
+        )
+        .unwrap();
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].name, "T_step_1_time_1");
+
+        let prev = interpolation_weights(
+            &steps,
+            0.75,
+            InterpolationMethod::Previous,
+            Extrapolation::Error,
+        )
+        .unwrap();
+        assert_eq!(prev[0].step, 0);
+        let nearest = interpolation_weights(
+            &steps,
+            0.5,
+            InterpolationMethod::Nearest,
+            Extrapolation::Error,
+        )
+        .unwrap();
+        assert_eq!(nearest[0].step, 0);
+
+        assert!(
+            interpolation_weights(
+                &steps,
+                2.0,
+                InterpolationMethod::Linear,
+                Extrapolation::Error
+            )
+            .is_err()
+        );
+        let clamp = interpolation_weights(
+            &steps,
+            2.0,
+            InterpolationMethod::Linear,
+            Extrapolation::Clamp,
+        )
+        .unwrap();
+        assert_eq!(clamp[0].step, 1);
+    }
+
+    #[test]
+    fn interpolation_rejects_ambiguous_duplicate_time() {
+        let mut steps = ts_steps();
+        steps.push(TimeStep {
+            step: 2,
+            time: 1.0,
+            substep: Some(2),
+            name: "T_step_1_time_1_substep_2".into(),
+        });
+        assert!(
+            interpolation_weights(
+                &steps,
+                1.0,
+                InterpolationMethod::Linear,
+                Extrapolation::Error
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn integral_weights_integrate_linear_field() {
+        let steps = vec![
+            TimeStep {
+                step: 0,
+                time: 0.0,
+                substep: None,
+                name: "a".into(),
+            },
+            TimeStep {
+                step: 1,
+                time: 1.0,
+                substep: None,
+                name: "b".into(),
+            },
+            TimeStep {
+                step: 2,
+                time: 2.0,
+                substep: None,
+                name: "c".into(),
+            },
+        ];
+        let values = |w: &[WeightedStep]| -> f64 {
+            w.iter()
+                .map(|s| {
+                    let v = match s.name.as_str() {
+                        "a" => 2.0,
+                        "b" => 4.0,
+                        "c" => 6.0,
+                        _ => unreachable!(),
+                    };
+                    s.weight * v
+                })
+                .sum()
+        };
+        assert!((values(&integral_weights(&steps, None, None).unwrap()) - 8.0).abs() < 1e-12);
+        assert!(
+            (values(&integral_weights(&steps, Some(0.5), Some(1.5)).unwrap()) - 4.0).abs() < 1e-12
+        );
+        assert!(integral_weights(&steps, Some(0.0), Some(0.0)).is_err());
+        assert!(integral_weights(&steps, Some(0.0), Some(3.0)).is_err());
+    }
+
+    #[test]
+    fn integral_weights_ignore_zero_duration_segments() {
+        let steps = vec![
+            TimeStep {
+                step: 0,
+                time: 0.0,
+                substep: None,
+                name: "a".into(),
+            },
+            TimeStep {
+                step: 1,
+                time: 0.0,
+                substep: Some(1),
+                name: "a_dup".into(),
+            },
+            TimeStep {
+                step: 2,
+                time: 1.0,
+                substep: None,
+                name: "b".into(),
+            },
+        ];
+        let weights = integral_weights(&steps, None, None).unwrap();
+        let total: f64 = weights.iter().map(|w| w.weight).sum();
+        assert!((total - 1.0).abs() < 1e-12);
     }
 
     #[test]

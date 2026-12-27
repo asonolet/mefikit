@@ -323,6 +323,56 @@ removed["QUAD4"], ordered.times(), ordered.steps()
 
 
 
+## Time interpolation, integration and initialization
+
+`interpolate(t)` returns a lazy `Field` (linear, nearest or previous, with explicit
+extrapolation). `integral(start, end)` and `mean(start, end)` integrate the
+piecewise-linear series over time; arbitrary endpoint times are interpolated.
+`init(times, value)` replaces a series at explicit timestamps, and expressions
+can use the time symbol `mf.T` wherever a time context exists (`init` and
+time-series append/insert operations).
+
+
+```python
+thermal = mesh.time_series["thermal"]
+thermal.init([0.0, 1.0, 2.0], mf.T * 10.0 + 20.0 + mf.X, start_step=5)
+thermal.times(), thermal.steps(), thermal.substeps()
+```
+
+
+
+
+    ([0.0, 1.0, 2.0], [5, 6, 7], [None, None, None])
+
+
+
+
+```python
+mesh.fields["thermal_mid"] = thermal.interpolate(0.5)
+mesh.fields["thermal_mid"].numpy()
+```
+
+
+
+
+    array([25.25, 25.75, 25.25, 25.75])
+
+
+
+
+```python
+mesh.fields["thermal_avg"] = thermal.mean(0.0, 2.0)
+mesh.fields["thermal_int"] = thermal.integral(0.0, 2.0)
+mesh.fields["thermal_avg"].numpy(), mesh.fields["thermal_int"].numpy()
+```
+
+
+
+
+    (array([30.25, 30.75, 30.25, 30.75]), array([60.5, 61.5, 60.5, 61.5]))
+
+
+
 ## Mutating steps
 
 Timestamps can be rewritten in place, and steps removed again.
@@ -385,7 +435,7 @@ mesh.time_series
 
 
 
-    TimeSeriesMapping(["S", "S_early", "Temperature"])
+    TimeSeriesMapping(["S", "S_early", "Temperature", "thermal"])
 
 
 
@@ -402,7 +452,13 @@ sorted(mesh.fields.keys())
      'S_step_0_time_0',
      'S_step_2_time_-1',
      'Temperature_step_0_time_-0.1',
-     'Temperature_step_2_time_1']
+     'Temperature_step_2_time_1',
+     'thermal_avg',
+     'thermal_int',
+     'thermal_mid',
+     'thermal_step_5_time_0',
+     'thermal_step_6_time_1',
+     'thermal_step_7_time_2']
 
 
 
@@ -417,7 +473,7 @@ mesh.fields["steady"] = 3.0
 print(sorted(mesh.fields.keys()))
 ```
 
-    ['S_early_step_0_time_0', 'S_early_step_3_time_0.5', 'S_step_0_time_0', 'S_step_2_time_-1', 'Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1', 'steady']
+    ['S_early_step_0_time_0', 'S_early_step_3_time_0.5', 'S_step_0_time_0', 'S_step_2_time_-1', 'Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1', 'steady', 'thermal_avg', 'thermal_int', 'thermal_mid', 'thermal_step_5_time_0', 'thermal_step_6_time_1', 'thermal_step_7_time_2']
 
 
 ## Limitations

@@ -294,6 +294,105 @@ fn broadcast_fill(comp: &nd::ArcArrayD<f64>, n_elem: usize) -> PyResult<nd::ArcA
     Ok(broadcast.to_owned().into_shared())
 }
 
+pub(crate) fn validate_field_expr_time(
+    mesh: &mf::UMesh,
+    expr: &FieldExpr,
+    dim: Option<Dimension>,
+) -> PyResult<()> {
+    validate_field_expr_inner(mesh, expr, dim, true)
+}
+
+pub(crate) fn field_arc_from_broadcast(
+    m: &mf::UMesh,
+    arr: &nd::ArcArrayD<f64>,
+    forced_dim: Option<Dimension>,
+) -> PyResult<mf::FieldArcD> {
+    let dim = match forced_dim {
+        Some(d) => d,
+        None => m.topological_dimension().ok_or_else(|| {
+            PyValueError::new_err("cannot infer a target dimension: the mesh has no elements")
+        })?,
+    };
+    if etypes_at_dim(m, dim).is_empty() {
+        return Err(PyValueError::new_err(format!(
+            "cannot store a field on dimension {}: the mesh has no {} elements",
+            u8::from(dim),
+            u8::from(dim)
+        )));
+    }
+    let total_n = m.num_elements_of_dim(dim);
+    let as_element_array = arr.ndim() >= 1 && arr.shape()[0] == total_n;
+    let map = if as_element_array {
+        split_element_array(m, dim, arr)?
+    } else {
+        let mut map = BTreeMap::new();
+        for et in etypes_at_dim(m, dim) {
+            let n = m.block(et).expect("block exists").len();
+            map.insert(et, broadcast_fill(arr, n)?);
+        }
+        map
+    };
+    Ok(mf::FieldArcD::new(map))
+}
+
+pub(crate) fn field_arc_from_per_block(
+    m: &mf::UMesh,
+    map: BTreeMap<ElementType, nd::ArcArrayD<f64>>,
+    forced_dim: Option<Dimension>,
+) -> PyResult<mf::FieldArcD> {
+    let mut dims: HashSet<u8> = HashSet::new();
+    for et in map.keys() {
+        dims.insert(u8::from(et.dimension()));
+    }
+    if dims.len() != 1 {
+        return Err(PyValueError::new_err(
+            "all element types in a per-block field must share the same dimension",
+        ));
+    }
+    let dim = map.keys().next().expect("non-empty").dimension();
+    if let Some(fd) = forced_dim
+        && fd != dim
+    {
+        return Err(PyValueError::new_err(format!(
+            "per-block field targets dimension {}, but dimension {} was requested",
+            u8::from(dim),
+            u8::from(fd)
+        )));
+    }
+    let expected_types = etypes_at_dim(m, dim);
+    for et in &expected_types {
+        if !map.contains_key(et) {
+            return Err(PyValueError::new_err(format!(
+                "per-block assignment must cover all '{}' blocks at this dimension",
+                etype_to_str(*et)
+            )));
+        }
+    }
+    let mut comp_tail: Option<Vec<usize>> = None;
+    for (et, arr) in map.iter() {
+        let n = m.block(*et).expect("block exists").len();
+        if arr.ndim() < 1 || arr.shape()[0] != n {
+            return Err(PyValueError::new_err(format!(
+                "block '{}' expects an array with {} elements along its first axis, got shape {:?}",
+                etype_to_str(*et),
+                n,
+                arr.shape()
+            )));
+        }
+        let tail = arr.shape()[1..].to_vec();
+        match &comp_tail {
+            None => comp_tail = Some(tail),
+            Some(prev) if prev != &tail => {
+                return Err(PyValueError::new_err(
+                    "all arrays in a per-block field must share the same trailing shape",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(mf::FieldArcD::new(map))
+}
+
 /// Python exposes separate element-block and node-support field namespaces, so a node-target
 /// transfer is not valid through the element-block API even though `FieldExpr` itself is
 /// target-agnostic.
@@ -326,6 +425,28 @@ fn selection_targets_nodes(sel: &mf::Selection) -> bool {
             selection_targets_nodes(&binary.left) || selection_targets_nodes(&binary.right)
         }
         mf::Selection::NotExpr(not) => selection_targets_nodes(&not.0),
+        _ => false,
+    }
+}
+
+fn selection_uses_time(sel: &mf::Selection) -> bool {
+    match sel {
+        mf::Selection::FieldSelection(field) => {
+            let (left, right) = match field {
+                mf::FieldSelection::Gt(a, b)
+                | mf::FieldSelection::Geq(a, b)
+                | mf::FieldSelection::Lt(a, b)
+                | mf::FieldSelection::Leq(a, b)
+                | mf::FieldSelection::Eq(a, b)
+                | mf::FieldSelection::Neq(a, b) => (a, b),
+                _ => return false,
+            };
+            left.uses_time() || right.uses_time()
+        }
+        mf::Selection::BinarayExpr(binary) => {
+            selection_uses_time(&binary.left) || selection_uses_time(&binary.right)
+        }
+        mf::Selection::NotExpr(not) => selection_uses_time(&not.0),
         _ => false,
     }
 }
@@ -386,10 +507,11 @@ fn validate_field_references(
     Ok(())
 }
 
-pub(crate) fn validate_field_expr(
+pub(crate) fn validate_field_expr_inner(
     mesh: &mf::UMesh,
     expr: &FieldExpr,
     dim: Option<Dimension>,
+    allow_time: bool,
 ) -> PyResult<()> {
     if expr_targets_nodes(expr) {
         return Err(PyValueError::new_err(
@@ -397,9 +519,23 @@ pub(crate) fn validate_field_expr(
              eval_node",
         ));
     }
+    if expr.uses_time() && !allow_time {
+        return Err(PyValueError::new_err(
+            "expression uses mf.T, which requires a time context; use a time-series operation or \
+             pass an explicit time",
+        ));
+    }
     let mut references = Vec::new();
     expr.field_references(&mut references);
     validate_field_references(mesh, &references, dim)
+}
+
+pub(crate) fn validate_field_expr(
+    mesh: &mf::UMesh,
+    expr: &FieldExpr,
+    dim: Option<Dimension>,
+) -> PyResult<()> {
+    validate_field_expr_inner(mesh, expr, dim, false)
 }
 
 pub(crate) fn validate_field_expr_at(
@@ -419,6 +555,11 @@ pub(crate) fn validate_selection_fields(
         return Err(PyValueError::new_err(
             "selection references a transfer that targets node fields; selectors only see fields \
              stored on element blocks",
+        ));
+    }
+    if selection_uses_time(sel) {
+        return Err(PyValueError::new_err(
+            "selection expressions cannot use mf.T, which requires a time context",
         ));
     }
     let mut references = Vec::new();
@@ -603,10 +744,20 @@ pub(crate) fn assign_field_at(
     value: FieldValue,
     forced_dim: Option<Dimension>,
 ) -> PyResult<()> {
+    assign_field_at_time(m, name, value, forced_dim, None)
+}
+
+pub(crate) fn assign_field_at_time(
+    m: &mut mf::UMesh,
+    name: &str,
+    value: FieldValue,
+    forced_dim: Option<Dimension>,
+    time: Option<f64>,
+) -> PyResult<()> {
     match value {
         FieldValue::Expr(expr) => {
-            validate_field_expr(m, &expr, forced_dim)?;
-            m.eval_update_field(name, forced_dim, *expr);
+            validate_field_expr_inner(m, &expr, forced_dim, time.is_some())?;
+            m.eval_update_field_at(name, forced_dim, *expr, time);
             Ok(())
         }
         FieldValue::Broadcast(arr) => assign_broadcast_at(m, name, &arr, forced_dim),

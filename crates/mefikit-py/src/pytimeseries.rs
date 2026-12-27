@@ -4,11 +4,17 @@ use pyo3::types::{PyAny, PyIterator, PyList};
 
 use mefikit::mesh::Dimension;
 use mefikit::prelude as mf;
+use mefikit::tools::fieldexpr::MeshEvaluable;
 use mefikit::tools::timeseries::{
-    FieldKey, TimeSeriesPlacement, TimeStep, nearest_step, validate_time_change,
+    Extrapolation, FieldKey, InterpolationMethod, TimeSeriesPlacement, TimeStep, nearest_step,
+    validate_time_change, validate_time_grid,
 };
 
-use super::pyfields::{PyFieldRef, assign_field_at, extract_field_value};
+use super::pyfield::PyField;
+use super::pyfields::{
+    FieldValue, PyFieldRef, assign_field_at_time, extract_field_value, field_arc_from_broadcast,
+    field_arc_from_per_block, validate_field_expr_time,
+};
 use super::pyumesh::PyUMesh;
 
 #[pyclass]
@@ -56,7 +62,7 @@ impl PyTimeSeries {
                 .plan_time_series_step(&self.base, dim, time, placement, step, substep)
                 .map_err(PyValueError::new_err)?;
             let name = key.name();
-            assign_field_at(inner, &name, value, Some(dim))?;
+            assign_field_at_time(inner, &name, value, Some(dim), Some(time))?;
             Ok(self.make_ref(py, name))
         })
     }
@@ -429,6 +435,100 @@ impl PyTimeSeries {
 
     pub fn pop_back(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         self.pop_boundary(py, false)
+    }
+
+    #[pyo3(signature = (time, method="linear", extrapolate="error"))]
+    pub fn interpolate(&self, time: f64, method: &str, extrapolate: &str) -> PyResult<PyField> {
+        let method = InterpolationMethod::parse(method).map_err(PyValueError::new_err)?;
+        let extrapolate = Extrapolation::parse(extrapolate).map_err(PyValueError::new_err)?;
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let inner = &mesh.borrow().inner;
+            let expr = inner
+                .time_series_interpolate_expr(&self.base, time, method, extrapolate)
+                .map_err(PyValueError::new_err)?;
+            Ok(PyField { inner: expr })
+        })
+    }
+
+    #[pyo3(signature = (start=None, end=None))]
+    pub fn integral(&self, start: Option<f64>, end: Option<f64>) -> PyResult<PyField> {
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let inner = &mesh.borrow().inner;
+            let expr = inner
+                .time_series_integral_expr(&self.base, start, end)
+                .map_err(PyValueError::new_err)?;
+            Ok(PyField { inner: expr })
+        })
+    }
+
+    #[pyo3(signature = (start=None, end=None))]
+    pub fn mean(&self, start: Option<f64>, end: Option<f64>) -> PyResult<PyField> {
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let inner = &mesh.borrow().inner;
+            let expr = inner
+                .time_series_mean_expr(&self.base, start, end)
+                .map_err(PyValueError::new_err)?;
+            Ok(PyField { inner: expr })
+        })
+    }
+
+    #[pyo3(signature = (times, value, *, start_step=0, dim=None))]
+    pub fn init(
+        &self,
+        times: Vec<f64>,
+        value: &Bound<'_, PyAny>,
+        start_step: u64,
+        dim: Option<usize>,
+    ) -> PyResult<()> {
+        let dim = dim
+            .map(|d| Dimension::try_from(d).map_err(PyValueError::new_err))
+            .transpose()?;
+        let value = extract_field_value(value)?;
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let mut guard = mesh.borrow_mut();
+            let inner = &mut guard.inner;
+            validate_time_grid(&times).map_err(PyValueError::new_err)?;
+            let resolved_dim = inner
+                .time_series_dim(&self.base, dim)
+                .map_err(PyValueError::new_err)?;
+            let values: Vec<mf::FieldArcD> = match value {
+                FieldValue::Expr(expr) => {
+                    validate_field_expr_time(inner, &expr, Some(resolved_dim))?;
+                    let mut values = Vec::with_capacity(times.len());
+                    for &time in &times {
+                        values.push(
+                            inner
+                                .eval_field_at(Some(resolved_dim), (*expr).clone(), Some(time))
+                                .into_shared(),
+                        );
+                    }
+                    values
+                }
+                FieldValue::Broadcast(arr) => {
+                    let field = field_arc_from_broadcast(inner, &arr, Some(resolved_dim))?;
+                    vec![field; times.len()]
+                }
+                FieldValue::PerBlock(map) => {
+                    let field = field_arc_from_per_block(inner, map, Some(resolved_dim))?;
+                    vec![field; times.len()]
+                }
+            };
+            inner
+                .replace_time_series(
+                    &self.base,
+                    Some(resolved_dim),
+                    &times,
+                    start_step,
+                    None,
+                    values,
+                )
+                .map_err(PyValueError::new_err)?;
+            Ok(())
+        })
     }
 
     pub fn items(&self) -> Vec<(u64, f64, PyFieldRef)> {

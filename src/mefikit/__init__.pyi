@@ -1,7 +1,7 @@
 from collections.abc import Iterator, Sequence
 from enum import IntFlag
 from types import EllipsisType
-from typing import Any, TypeAlias, final
+from typing import Any, Literal, TypeAlias, final
 
 import medcoupling as mc
 import meshio as mio
@@ -73,6 +73,7 @@ __all__ = (
     "SelectionResult",
     "StepInfo",
     "SurfaceOverlay",
+    "T",
     "TimeSeries",
     "TimeSeriesMapping",
     "TimelinePolicy",
@@ -237,6 +238,7 @@ class Field:
     def __le__(self, other: _FieldInput, /) -> Selection: ...
 
 M: Field
+T: Field
 X: Field
 Y: Field
 Z: Field
@@ -388,6 +390,25 @@ class TimeSeries:
     def pop_front(self) -> dict[str, _ArrayDynF]: ...
     def pop_back(self) -> dict[str, _ArrayDynF]: ...
     def set_time(self, step: int, time: float) -> None: ...
+    def interpolate(
+        self,
+        time: float,
+        *,
+        method: Literal["linear", "nearest", "previous"] = "linear",
+        extrapolate: Literal["error", "clamp"] = "error",
+    ) -> Field: ...
+    def integral(
+        self, start: float | None = None, end: float | None = None
+    ) -> Field: ...
+    def mean(self, start: float | None = None, end: float | None = None) -> Field: ...
+    def init(
+        self,
+        times: Sequence[float],
+        value: _FieldValue,
+        *,
+        start_step: int = 0,
+        dim: int | None = None,
+    ) -> None: ...
     def remove(self, step: int) -> None: ...
     def rename(self, new_base: str) -> None: ...
     def items(self) -> list[tuple[int, float, FieldRef]]: ...

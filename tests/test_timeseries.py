@@ -485,3 +485,112 @@ def test_dim_on_empty_dimension_raises(quad2):
 def test_unknown_expr_field_raises(quad2):
     with pytest.raises(ValueError):
         quad2.time_series["T"].add(mf.Field("nope"), time=0.0)
+
+
+# --- temporal evaluation ---
+
+
+def test_interpolate_linear_previous_nearest_and_clamp(quad2):
+    s = quad2.time_series["T"]
+    s.append(10.0, time=0.0)
+    s.append(30.0, time=1.0)
+
+    quad2.fields["mid"] = s.interpolate(0.25)
+    assert np.allclose(quad2.fields["mid"].numpy(), 15.0)
+    assert np.allclose(quad2.eval(s.interpolate(0.5))["QUAD4"], 20.0)
+    assert np.allclose(quad2.eval(s.interpolate(1.0, method="previous"))["QUAD4"], 30.0)
+    assert np.allclose(quad2.eval(s.interpolate(0.5, method="previous"))["QUAD4"], 10.0)
+    assert np.allclose(quad2.eval(s.interpolate(0.5, method="nearest"))["QUAD4"], 10.0)
+    assert np.allclose(quad2.eval(s.interpolate(0.6, method="nearest"))["QUAD4"], 30.0)
+    assert np.allclose(
+        quad2.eval(s.interpolate(2.0, extrapolate="clamp"))["QUAD4"], 30.0
+    )
+    with pytest.raises(ValueError, match="outside"):
+        s.interpolate(2.0)
+    with pytest.raises(ValueError, match="unknown interpolation"):
+        s.interpolate(0.5, method="cubic")
+    with pytest.raises(ValueError, match="unknown extrapolation"):
+        s.interpolate(0.5, extrapolate="zero")
+
+
+def test_interpolate_rejects_ambiguous_duplicate_time(quad2):
+    s = quad2.time_series["T"]
+    s.append(1.0, time=0.5)
+    s.append(2.0, time=0.5)
+    with pytest.raises(ValueError, match="multiple steps"):
+        s.interpolate(0.5)
+
+
+def test_integral_and_mean_over_time(quad2):
+    s = quad2.time_series["T"]
+    s.append(10.0, time=0.0)
+    s.append(30.0, time=1.0)
+
+    assert np.allclose(quad2.eval(s.integral())["QUAD4"], 20.0)
+    assert np.allclose(quad2.eval(s.integral(0.25, 0.75))["QUAD4"], 10.0)
+    assert np.allclose(quad2.eval(s.mean())["QUAD4"], 20.0)
+    assert np.allclose(quad2.eval(s.mean(0.25, 0.75))["QUAD4"], 20.0)
+    quad2.fields["T_int"] = s.integral(0.0, 0.5)
+    assert np.allclose(quad2.fields["T_int"].numpy(), 7.5)
+
+    with pytest.raises(ValueError, match="zero duration"):
+        s.integral(0.5, 0.5)
+    with pytest.raises(ValueError, match="greater"):
+        s.integral(1.0, 0.0)
+    with pytest.raises(ValueError, match="outside"):
+        s.integral(0.0, 2.0)
+
+
+def test_integral_handles_constant_time_substeps(quad2):
+    s = quad2.time_series["T"]
+    s.append(0.0, time=0.0)
+    s.append(2.0, time=0.0, substep=1)
+    s.append(4.0, time=1.0)
+    # The zero-duration jump is ignored; the segment from the last t=0 sample
+    # (2) to the t=1 sample (4) integrates to 3.
+    assert np.allclose(quad2.eval(s.integral())["QUAD4"], 3.0)
+
+
+def test_init_with_expression_and_mf_t(quad2):
+    s = quad2.time_series["T"]
+    s.append(99.0, time=99.0)
+    x = quad2.eval(mf.X)["QUAD4"].ravel()
+
+    s.init([0.0, 1.0, 2.0], mf.T * 10.0 + mf.X, start_step=5)
+    assert s.steps() == [5, 6, 7]
+    assert s.times() == [0.0, 1.0, 2.0]
+    assert s.substeps() == [None, None, None]
+    assert "T_step_0_time_99" not in quad2.fields
+    assert np.allclose(s.at(5).numpy(), x)
+    assert np.allclose(s.at(6).numpy(), 10.0 + x)
+    assert np.allclose(s.at(7).numpy(), 20.0 + x)
+
+    s.init([0.0, 0.5], 7.0)
+    assert s.steps() == [0, 1]
+    assert s.times() == [0.0, 0.5]
+    assert np.allclose(s.at(0).numpy(), 7.0)
+    assert np.allclose(s.at(1).numpy(), 7.0)
+
+    with pytest.raises(ValueError, match="non-decreasing"):
+        s.init([1.0, 0.5], 1.0)
+    with pytest.raises(ValueError, match="at least one"):
+        s.init([], 1.0)
+
+
+def test_add_binds_time_symbol(quad2):
+    s = quad2.time_series["T"]
+    x = quad2.eval(mf.X)["QUAD4"].ravel()
+    ref = s.append(mf.T * 10.0 + mf.X, time=3.0)
+    assert np.allclose(ref.numpy(), 30.0 + x)
+    ref = s.insert(4.0, mf.T * 2.0 + mf.X)
+    assert np.allclose(ref.numpy(), 8.0 + x)
+
+
+def test_mf_t_requires_time_context(quad2):
+    quad2.fields["T"] = 1.0
+    with pytest.raises(ValueError, match=r"mf\.T"):
+        quad2.eval(mf.T)
+    with pytest.raises(ValueError, match=r"mf\.T"):
+        quad2.fields["bad"] = mf.T
+    with pytest.raises(ValueError, match=r"mf\.T"):
+        quad2.select(mf.T > 1.0)

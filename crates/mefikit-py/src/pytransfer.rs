@@ -78,6 +78,11 @@ fn transfer_expr<'py>(
     expr: &Bound<'py, PyAny>,
 ) -> PyResult<PyField> {
     let pyf: PyField = expr.try_into()?;
+    if pyf.inner.uses_time() {
+        return Err(PyValueError::new_err(
+            "transfer expressions cannot use mf.T, which requires a time context",
+        ));
+    }
     let guard = src_mesh.bind(py).borrow();
     let result = if op.src_support() == mf::Support::Node {
         let vm = guard
@@ -101,6 +106,11 @@ fn transfer_eval<'py>(
     expr: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let pyf: PyField = expr.try_into()?;
+    if pyf.inner.uses_time() {
+        return Err(PyValueError::new_err(
+            "transfer expressions cannot use mf.T, which requires a time context",
+        ));
+    }
     let guard = src_mesh.bind(py).borrow();
     let field = if op.src_support() == mf::Support::Node {
         let vm = guard

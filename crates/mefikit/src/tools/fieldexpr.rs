@@ -131,6 +131,8 @@ pub enum FieldExpr {
     Y,
     /// Z coordinate.
     Z,
+    /// Time coordinate (bound when evaluating temporal expressions).
+    Time,
     /// Index into a multi-component field.
     Index(Arc<FieldExpr>, SmallVec<[usize; 2]>),
     /// Surface normal (3-vector for 2D cells in 3D, in-plane 2-vector for 1D cells in 2D).
@@ -311,6 +313,11 @@ pub fn arr<D: nd::Dimension>(arr: nd::Array<f64, D>) -> FieldExpr {
     FieldExpr::Array(arr.into_dyn())
 }
 
+/// Creates a field expression for the time coordinate.
+pub fn time() -> FieldExpr {
+    FieldExpr::Time
+}
+
 /// Creates a field expression for the surface normal (3-vector for 2D cells in 3D,
 /// in-plane 2-vector for 1D cells in 2D).
 pub fn normal() -> FieldExpr {
@@ -443,7 +450,8 @@ fn collect_dim_hints(
         | FieldExpr::Centroid
         | FieldExpr::X
         | FieldExpr::Y
-        | FieldExpr::Z => {}
+        | FieldExpr::Z
+        | FieldExpr::Time => {}
         FieldExpr::Transfer { op, .. } => {
             field_dims.insert(op.tgt_dim());
         }
@@ -494,8 +502,23 @@ pub(crate) fn infer_dim(mesh: &UMeshView, exprs: &[&FieldExpr]) -> Dimension {
     );
 }
 
-impl Evaluable for FieldExpr {
-    fn evaluate<'a>(&'a self, mesh: &'a UMeshView<'a>, dim: Option<Dimension>) -> FieldCowD<'a> {
+impl FieldExpr {
+    /// Returns `true` when the expression references `mf.T` (or the time symbol).
+    pub fn uses_time(&self) -> bool {
+        match self {
+            FieldExpr::Time => true,
+            FieldExpr::BinaryExpr { left, right, .. } => left.uses_time() || right.uses_time(),
+            FieldExpr::UnaryExpr { expr, .. } | FieldExpr::Index(expr, _) => expr.uses_time(),
+            _ => false,
+        }
+    }
+
+    fn evaluate_with_time<'a>(
+        &'a self,
+        mesh: &'a UMeshView<'a>,
+        dim: Option<Dimension>,
+        time: Option<f64>,
+    ) -> FieldCowD<'a> {
         let dim = match dim {
             Some(d) => d,
             None => infer_dim(mesh, &[self]),
@@ -513,8 +536,8 @@ impl Evaluable for FieldExpr {
                 left,
                 right,
             } => {
-                let left_eval = left.evaluate(mesh, Some(dim));
-                let right_eval = right.evaluate(mesh, Some(dim));
+                let left_eval = left.evaluate_with_time(mesh, Some(dim), time);
+                let right_eval = right.evaluate_with_time(mesh, Some(dim), time);
                 match operator {
                     BinaryOp::Add => (&left_eval + &right_eval).into(),
                     BinaryOp::Sub => (&left_eval - &right_eval).into(),
@@ -527,7 +550,7 @@ impl Evaluable for FieldExpr {
                 }
             }
             FieldExpr::UnaryExpr { operator, expr } => {
-                let expr_eval = expr.evaluate(mesh, Some(dim));
+                let expr_eval = expr.evaluate_with_time(mesh, Some(dim), time);
                 match operator {
                     UnaryOp::Sin => expr_eval.mapv(|x| x.sin()).into(),
                     UnaryOp::Cos => expr_eval.mapv(|x| x.cos()).into(),
@@ -575,12 +598,24 @@ impl Evaluable for FieldExpr {
                     .collect(),
             )
             .into(),
+            FieldExpr::Time => {
+                let t = time.expect(
+                    "field expression uses the time symbol mf.T but no time context was provided",
+                );
+                FieldOwnedD::new(
+                    elems
+                        .iter()
+                        .map(|et| (*et, nd::arr0(t).into_dyn()))
+                        .collect(),
+                )
+                .into()
+            }
             // FieldExpr::Rcyl => mesh.coords().slice(nd::s![.., 0]).to_owned(),
             // FieldExpr::Rsph => mesh.coords().slice(nd::s![.., 0]).to_owned(),
             // FieldExpr::Theta => mesh.coords().slice(nd::s![.., 1]).to_owned(),
             // FieldExpr::Phi => mesh.coords().slice(nd::s![.., 2]).to_owned(),
             FieldExpr::Index(expr, index) => {
-                let eval = expr.evaluate(mesh, Some(dim));
+                let eval = expr.evaluate_with_time(mesh, Some(dim), time);
                 let idx = index[0];
                 FieldOwnedD::new(
                     eval.0
@@ -637,10 +672,23 @@ impl Evaluable for FieldExpr {
     }
 }
 
+impl Evaluable for FieldExpr {
+    fn evaluate<'a>(&'a self, mesh: &'a UMeshView<'a>, dim: Option<Dimension>) -> FieldCowD<'a> {
+        self.evaluate_with_time(mesh, dim, None)
+    }
+}
+
 /// Trait for evaluating field expressions on a mesh.
 pub trait MeshEvaluable {
     /// Evaluates an expression and returns the result as a new field.
     fn eval_field(&self, dim: Option<Dimension>, expr: FieldExpr) -> FieldOwnedD;
+    /// Evaluates an expression with an optional explicit time for `mf.T`.
+    fn eval_field_at(
+        &self,
+        dim: Option<Dimension>,
+        expr: FieldExpr,
+        time: Option<f64>,
+    ) -> FieldOwnedD;
 }
 
 /// Trait for evaluating and storing field expressions.
@@ -652,6 +700,14 @@ pub trait MeshEvalUpdatable: MeshEvaluable {
         dim: Option<Dimension>,
         expr: FieldExpr,
     ) -> Option<FieldArcD>;
+    /// Evaluates an expression with a time context and stores it as a named field.
+    fn eval_update_field_at(
+        &mut self,
+        name: &str,
+        dim: Option<Dimension>,
+        expr: FieldExpr,
+        time: Option<f64>,
+    ) -> Option<FieldArcD>;
 }
 
 impl<N, C, F, G> MeshEvaluable for UMeshBase<N, C, F, G>
@@ -662,7 +718,16 @@ where
     G: nd::Data<Elem = usize>,
 {
     fn eval_field(&self, dim: Option<Dimension>, expr: FieldExpr) -> FieldOwnedD {
-        expr.evaluate(&self.view(), dim).to_owned()
+        self.eval_field_at(dim, expr, None)
+    }
+
+    fn eval_field_at(
+        &self,
+        dim: Option<Dimension>,
+        expr: FieldExpr,
+        time: Option<f64>,
+    ) -> FieldOwnedD {
+        expr.evaluate_with_time(&self.view(), dim, time).to_owned()
     }
 }
 
@@ -673,7 +738,17 @@ impl MeshEvalUpdatable for UMesh {
         dim: Option<Dimension>,
         expr: FieldExpr,
     ) -> Option<FieldArcD> {
-        let field = self.eval_field(dim, expr);
+        self.eval_update_field_at(name, dim, expr, None)
+    }
+
+    fn eval_update_field_at(
+        &mut self,
+        name: &str,
+        dim: Option<Dimension>,
+        expr: FieldExpr,
+        time: Option<f64>,
+    ) -> Option<FieldArcD> {
+        let field = self.eval_field_at(dim, expr, time);
         self.update_field(name, field.into_shared())
     }
 }
@@ -752,6 +827,11 @@ where
     }
 
     fn eval_node_field(&self, expr: FieldExpr) -> Result<nd::ArcArrayD<f64>, String> {
+        if expr.uses_time() {
+            return Err(
+                "node-field expressions do not have a time context and cannot use mf.T".to_string(),
+            );
+        }
         let temp = self.node_expression_mesh(&expr)?;
         let view = temp.view();
         let result = expr.evaluate(&view, Some(Dimension::D0));

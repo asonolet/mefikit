@@ -115,6 +115,7 @@ mod mefipy {
         m.add("X", PyField::x())?;
         m.add("Y", PyField::y())?;
         m.add("Z", PyField::z())?;
+        m.add("T", PyField::time())?;
 
         // m.add("B", PyFieldExpr::barycenter())?;
         m.add("M", PyField::measure())?;
