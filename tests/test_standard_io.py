@@ -311,6 +311,7 @@ def test_vtkhdf_vtk_temporal_compatibility(tmp_path):
     pytest.importorskip("vtkmodules.vtkIOHDF")
     from vtkmodules.vtkIOHDF import vtkHDFReader
 
+    h5py = pytest.importorskip("h5py")
     path = str(tmp_path / "temporal.vtkhdf")
     mesh = mf.UMesh(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]))
     mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
@@ -319,6 +320,16 @@ def test_vtkhdf_vtk_temporal_compatibility(tmp_path):
     container = mf.MeshFile()
     container["mesh"] = mesh
     container.write(path, mode="overwrite")
+
+    with h5py.File(path, "r") as handle:
+        vtk = handle["VTKHDF"]
+        for name, expected in (
+            ("NumberOfPoints", [4, 4]),
+            ("NumberOfCells", [1, 1]),
+            ("NumberOfConnectivityIds", [4, 4]),
+        ):
+            np.testing.assert_array_equal(vtk[name][()], expected)
+            assert vtk[name].shape == (2,)
 
     import vtk
 

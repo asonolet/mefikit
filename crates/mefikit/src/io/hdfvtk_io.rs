@@ -414,16 +414,21 @@ fn write_block(
         )?;
     write_version(block)?;
 
+    // A temporal VTKHDF block needs one count entry per time step/partition,
+    // even when the geometry is static and its offsets repeat.
+    let count_len = resolved.timeline.len().max(1);
+    let repeated_counts = |value: i64| Array1::from(vec![value; count_len]);
     for (name, value) in [
         ("NumberOfPoints", n_points as i64),
         ("NumberOfCells", n_cells as i64),
         ("NumberOfConnectivityIds", connectivity.len() as i64),
     ] {
+        let values = repeated_counts(value);
         block
             .new_dataset::<i64>()
-            .shape([1])
+            .shape([count_len])
             .create(name)?
-            .write(&arr1(&[value]))?;
+            .write(&values)?;
     }
     block
         .new_dataset::<f64>()
@@ -457,11 +462,12 @@ fn write_block(
                 face_connectivity.len() as i64,
             ),
         ] {
+            let values = repeated_counts(value);
             block
                 .new_dataset::<i64>()
-                .shape([1])
+                .shape([count_len])
                 .create(name)?
-                .write(&arr1(&[value]))?;
+                .write(&values)?;
         }
         block
             .new_dataset::<i64>()
