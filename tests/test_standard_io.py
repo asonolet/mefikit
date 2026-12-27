@@ -1343,3 +1343,49 @@ def test_cgns_update_preserves_field_target_membership_array(tmp_path):
     loaded = mf.MeshFile.read(path)["mesh"]
     assert set(loaded.groups) == {"g"}
     assert list(loaded.groups["g"].ids()["QUAD4"]) == [0]
+
+
+@pytest.mark.parametrize("ext", ["cgns", "vtkhdf"])
+def test_update_rejects_geometry_change(tmp_path, ext):
+    coords = np.array(
+        [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+        ]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uintp)
+    )
+    mesh.fields["pressure"] = {"QUAD4": np.array([1.0, 2.0])}
+    mesh.node_fields["temperature"] = np.array([10.0, 20.0, 30.0, 40.0, 50.0, 60.0])
+    mesh.groups["wall"] = {"QUAD4": [1]}
+    path = str(tmp_path / f"update-geometry.{ext}")
+    options = (
+        mf.CgnsWriteOptions(groups={"wall": mf.CgnsSubRegion()})
+        if ext == "cgns"
+        else mf.VtkhdfWriteOptions(groups={"wall": mf.VtkhdfCellMask()})
+    )
+    original = mf.MeshFile()
+    original["mesh"] = mesh
+    original.write(path, mode="overwrite", options=options)
+
+    changed_coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    changed = mf.UMesh(changed_coords)
+    changed.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    replacement = mf.MeshFile()
+    replacement["mesh"] = changed
+    with pytest.raises(ValueError, match="geometry"):
+        replacement.write(path, mode="update")
+
+    loaded = mf.MeshFile.read(path)["mesh"]
+    np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [1.0, 2.0])
+    np.testing.assert_allclose(
+        np.asarray(loaded.node_fields["temperature"].numpy()).ravel(),
+        [10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
+    )
+    assert list(loaded.groups["wall"].ids()["QUAD4"]) == [1]

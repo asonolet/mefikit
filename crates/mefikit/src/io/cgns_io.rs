@@ -19,7 +19,7 @@ use super::cell_index::{
 use super::container::{
     FieldInfo, FieldStepSelection, FieldSupport, FileSelection, FileStructure, MeshFile, MeshInfo,
     MeshSelection, StepInfo, WriteMode, WriteReport, resolve_field_step_selection,
-    validate_field_names, write_atomic,
+    validate_field_names, validate_update_geometry, write_atomic,
 };
 use super::error::MefikitIOError;
 use super::hdf_utils::{read_group_attr, read_index_array, read_string_data};
@@ -3384,6 +3384,7 @@ fn write_cgns_update(
     let opts = options.cloned().unwrap_or(default_options);
     for &(name, mesh) in meshes {
         if let Some(previous) = merged.meshes.get(name) {
+            validate_update_geometry(previous, mesh, name)?;
             merged
                 .meshes
                 .insert(name.to_string(), merge_mesh(previous, mesh));

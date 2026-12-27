@@ -460,6 +460,66 @@ pub(crate) fn validate_field_names(meshes: &[(&str, &UMesh)]) -> Result<(), Mefi
     Ok(())
 }
 
+/// Rejects update-mode replacement of an existing mesh whose geometry changed.
+///
+/// Update mode preserves fields, groups and node fields that are not present in
+/// memory; those entries are indexed against the original geometry, so replacing
+/// the geometry with a different topology or coordinate table would produce an
+/// inconsistent file.
+pub(crate) fn validate_update_geometry(
+    existing: &UMesh,
+    incoming: &UMesh,
+    mesh_name: &str,
+) -> Result<(), MefikitIOError> {
+    let same_coords = existing.coords().shape() == incoming.coords().shape()
+        && existing
+            .coords()
+            .iter()
+            .zip(incoming.coords().iter())
+            .all(|(left, right)| left == right);
+    let same_blocks = existing.element_types().count() == incoming.element_types().count()
+        && existing.blocks().all(|(element_type, block)| {
+            let Some(other) = incoming.block(*element_type) else {
+                return false;
+            };
+            if block.len() != other.len() {
+                return false;
+            }
+            match (
+                existing.regular_connectivity(*element_type),
+                incoming.regular_connectivity(*element_type),
+            ) {
+                (Ok(left), Ok(right)) => {
+                    left.shape() == right.shape()
+                        && left.iter().zip(right.iter()).all(|(a, b)| a == b)
+                }
+                (Err(_), Err(_)) => {
+                    let (Ok((left_data, left_offsets)), Ok((right_data, right_offsets))) = (
+                        existing.poly_connectivity(*element_type),
+                        incoming.poly_connectivity(*element_type),
+                    ) else {
+                        return false;
+                    };
+                    left_data.len() == right_data.len()
+                        && left_data.iter().zip(right_data.iter()).all(|(a, b)| a == b)
+                        && left_offsets.len() == right_offsets.len()
+                        && left_offsets
+                            .iter()
+                            .zip(right_offsets.iter())
+                            .all(|(a, b)| a == b)
+                }
+                _ => false,
+            }
+        });
+    if !same_coords || !same_blocks {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "cannot update mesh {mesh_name:?}: geometry differs from the existing mesh; update \
+             mode only replaces fields and entries of unchanged geometry"
+        )));
+    }
+    Ok(())
+}
+
 /// Writes named meshes through a temporary file and atomically replaces the target.
 pub(crate) fn write_atomic<F>(path: &Path, f: F) -> Result<(), MefikitIOError>
 where
