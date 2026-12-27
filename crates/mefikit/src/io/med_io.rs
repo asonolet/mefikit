@@ -166,8 +166,9 @@
 //!
 //! * `NDT`/`NOR` are the MED iteration and sub-iteration indices, `PDT` the
 //!   computation time, `RDT`/`ROR` the reference time. mefikit writes `NDT` as
-//!   the field step label and `NOR` as the optional substep (`0` when absent);
-//!   a static field uses the conventional `(NDT=1, NOR=0, PDT=0)` step.
+//!   the field step label and `NOR` as the optional substep (`-1` when absent
+//!   for a time-series step). A plain/static field uses the conventional
+//!   `(NDT=1, NOR=0, PDT=0)` step.
 //! * `NOM` stores one 16-char name per field component: the field name for a
 //!   scalar field, or `V1`, `V2`, … for multi-component fields. It is a
 //!   fixed-ascii attribute of exactly `16 * NCO` bytes.
@@ -222,7 +223,6 @@ use crate::mesh::Regularity;
 use crate::mesh::UMesh;
 use crate::mesh::UMeshView;
 use crate::tools::timeseries::{FieldKey, TimeStep};
-use serde::{Deserialize, Serialize};
 
 use hdf5_metno::types::FixedAscii;
 use hdf5_metno::types::TypeDescriptor;
@@ -669,72 +669,15 @@ const MED_GROUPE_NAME_SIZE: usize = 80;
 /// MED caps the number of field components at `MED_NUM_CDT = 32`.
 const MED_NOM_MAX: usize = MED_NOM_LEN * 32;
 
-const MED_MANIFEST_GROUP: &str = "Mefikit";
-const MED_MANIFEST_DATASET: &str = "manifest";
-const MED_MANIFEST_VERSION: u32 = 1;
-
-/// Optional provenance manifest stored in a MED file by mefikit.
-///
-/// MED `NDT`/`NOR` values cannot distinguish an absent substep from an explicit
-/// `substep=0` when all steps collapse to `NOR=0`; the manifest preserves the
-/// exact optional substep for each written field step without changing the
-/// standard MED field layout.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct MedManifest {
-    #[serde(default)]
-    version: u32,
-    #[serde(default)]
-    pub(crate) meshes: BTreeMap<String, MedMeshManifest>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct MedMeshManifest {
-    #[serde(default)]
-    pub(crate) fields: BTreeMap<String, MedFieldManifest>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct MedFieldManifest {
-    /// Exact optional substep for each MED step group key (`NDT`+`NOR`).
-    #[serde(default)]
-    pub(crate) substeps: BTreeMap<String, Option<u64>>,
-}
-
 fn med_step_key(step: u64, nor: i64) -> String {
     format!("{step:020}{nor:020}")
 }
 
-pub(crate) fn read_med_manifest(file: &File) -> Option<MedManifest> {
-    let group = file.group(MED_MANIFEST_GROUP).ok()?;
-    let ds = group.dataset(MED_MANIFEST_DATASET).ok()?;
-    let bytes = ds.as_reader().read_1d::<u8>().ok()?.to_vec();
-    let text = String::from_utf8(bytes).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-fn write_med_manifest(file: &File, manifest: &MedManifest) -> Result<(), MefikitIOError> {
-    let root = file.as_group()?;
-    let group = match root.group(MED_MANIFEST_GROUP) {
-        Ok(group) => group,
-        Err(_) => root.create_group(MED_MANIFEST_GROUP)?,
-    };
-    let _ = group.unlink(MED_MANIFEST_DATASET);
-    let text = serde_json::to_string(manifest)
-        .map_err(|e| MefikitIOError::Encode(format!("MED manifest serialization failed: {e}")))?;
-    let bytes: Vec<u8> = text.into_bytes();
-    group
-        .new_dataset::<u8>()
-        .shape([bytes.len()])
-        .create(MED_MANIFEST_DATASET)?
-        .write(&Array1::from(bytes))?;
-    Ok(())
-}
-
-fn med_nor(substep: Option<u64>, any_substep: bool) -> i64 {
+/// MED order used for an explicit substep or for an absent substep of a series.
+fn med_series_nor(substep: Option<u64>) -> i64 {
     match substep {
         Some(substep) => substep as i64,
-        None if any_substep => -1,
-        None => 0,
+        None => -1,
     }
 }
 
@@ -825,7 +768,10 @@ pub(crate) fn write_fields_named(
             let Some(field) = mesh.field(&step.name, Some(dim)) else {
                 continue;
             };
-            if let Some(write_step) = make_field_step(step.step, step.time, step.substep, &field) {
+            if let Some(mut write_step) =
+                make_field_step(step.step, step.time, step.substep, &field)
+            {
+                write_step.nor = med_series_nor(step.substep);
                 write_steps.push(write_step);
             }
         }
@@ -840,45 +786,17 @@ pub(crate) fn write_fields_named(
         }
     }
 
-    let mut node_groups = collect_node_fields(mesh, mesh_name)?;
+    let node_groups = collect_node_fields(mesh, mesh_name)?;
 
     if groups.is_empty() && node_groups.is_empty() {
         return Ok(());
     }
 
-    for group in groups.values_mut() {
-        prepare_med_steps(&group.name, &mut group.steps)?;
-    }
-    for group in node_groups.values_mut() {
-        prepare_med_node_steps(&group.name, &mut group.steps)?;
-    }
-
-    let mut manifest = read_med_manifest(file).unwrap_or_default();
-    manifest.version = MED_MANIFEST_VERSION;
-    let mesh_manifest = manifest.meshes.entry(mesh_name.to_string()).or_default();
     for group in groups.values() {
-        mesh_manifest.fields.insert(
-            group.name.clone(),
-            MedFieldManifest {
-                substeps: group
-                    .steps
-                    .iter()
-                    .map(|step| (med_step_key(step.step, step.nor), step.substep))
-                    .collect(),
-            },
-        );
+        prepare_med_steps(&group.name, &group.steps)?;
     }
     for group in node_groups.values() {
-        mesh_manifest.fields.insert(
-            group.name.clone(),
-            MedFieldManifest {
-                substeps: group
-                    .steps
-                    .iter()
-                    .map(|step| (med_step_key(step.step, step.nor), step.substep))
-                    .collect(),
-            },
-        );
+        prepare_med_node_steps(&group.name, &group.steps)?;
     }
 
     let cha = group_or_create(file, "CHA")?;
@@ -890,20 +808,17 @@ pub(crate) fn write_fields_named(
     for group in node_groups.values() {
         write_node_field_group(&cha, mesh_name, mesh, group)?;
     }
-    write_med_manifest(file, &manifest)?;
 
     Ok(())
 }
 
-fn prepare_med_steps(field_name: &str, steps: &mut [FieldWriteStep]) -> Result<(), MefikitIOError> {
-    let any_substep = steps.iter().any(|step| step.substep.is_some());
+fn prepare_med_steps(field_name: &str, steps: &[FieldWriteStep]) -> Result<(), MefikitIOError> {
     let mut seen = BTreeSet::new();
-    for step in steps.iter_mut() {
+    for step in steps {
         validate_med_label("step", step.step)?;
         if let Some(substep) = step.substep {
             validate_med_label("substep", substep)?;
         }
-        step.nor = med_nor(step.substep, any_substep);
         if !seen.insert((step.step, step.nor)) {
             return Err(MefikitIOError::InvalidMesh(format!(
                 "field {field_name:?} has multiple steps with the same MED iteration/order \
@@ -917,16 +832,14 @@ fn prepare_med_steps(field_name: &str, steps: &mut [FieldWriteStep]) -> Result<(
 
 fn prepare_med_node_steps(
     field_name: &str,
-    steps: &mut [NodeFieldWriteStep],
+    steps: &[NodeFieldWriteStep],
 ) -> Result<(), MefikitIOError> {
-    let any_substep = steps.iter().any(|step| step.substep.is_some());
     let mut seen = BTreeSet::new();
-    for step in steps.iter_mut() {
+    for step in steps {
         validate_med_label("step", step.step)?;
         if let Some(substep) = step.substep {
             validate_med_label("substep", substep)?;
         }
-        step.nor = med_nor(step.substep, any_substep);
         if !seen.insert((step.step, step.nor)) {
             return Err(MefikitIOError::InvalidMesh(format!(
                 "node field {field_name:?} has multiple steps with the same MED iteration/order \
@@ -1032,9 +945,10 @@ fn collect_node_fields(
             let Some(view) = mesh.node_field(&step.name) else {
                 continue;
             };
-            if let Some(write_step) =
+            if let Some(mut write_step) =
                 make_node_field_step(step.step, step.time, step.substep, n_nodes, &view)
             {
+                write_step.nor = med_series_nor(step.substep);
                 write_steps.push(write_step);
             }
         }
@@ -2046,22 +1960,8 @@ struct FieldStep {
     group: Group,
 }
 
-/// MED order (`NOR`) is considered used only when the field's steps do not all
-/// share the same value.
-fn med_orders_used(orders: impl Iterator<Item = i64>) -> bool {
-    let mut orders = orders;
-    let Some(first) = orders.next() else {
-        return false;
-    };
-    orders.any(|order| order != first)
-}
-
-fn med_substep(order: i64, orders_used: bool) -> Option<u64> {
-    if orders_used {
-        u64::try_from(order).ok()
-    } else {
-        None
-    }
+fn med_substep(order: i64) -> Option<u64> {
+    u64::try_from(order).ok()
 }
 
 fn med_step_number(iteration: i64, file_index: usize) -> u64 {
@@ -2115,9 +2015,8 @@ fn read_node_field(
     mesh: &mut UMesh,
     n_co: usize,
     field_steps: Option<&BTreeMap<String, FieldStepSelection>>,
-    manifest_substeps: Option<&BTreeMap<String, Option<u64>>>,
 ) -> Result<(), MefikitIOError> {
-    let mut steps: Vec<(usize, i64, i64, f64, String, Group)> = Vec::new();
+    let mut steps: Vec<(usize, i64, i64, f64, Group)> = Vec::new();
     for (index, step_name) in field_grp
         .member_names()
         .unwrap_or_default()
@@ -2130,29 +2029,22 @@ fn read_node_field(
         let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
         let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
         let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
-        steps.push((index, iteration, order, time, step_name, step_grp));
+        steps.push((index, iteration, order, time, step_grp));
     }
-    let orders_used = med_orders_used(steps.iter().map(|s| s.2));
-    steps.sort_by_key(|(index, iteration, order, _, _, _)| (*iteration, *order, *index));
+    steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
     let total_steps = steps.len();
     let steps: Vec<(usize, u64, f64, Option<u64>, Group)> = steps
         .into_iter()
         .enumerate()
-        .map(
-            |(file_index, (_, iteration, order, time, step_name, group))| {
-                let substep = match manifest_substeps.and_then(|map| map.get(&step_name)) {
-                    Some(substep) => *substep,
-                    None => med_substep(order, orders_used),
-                };
-                (
-                    file_index,
-                    med_step_number(iteration, file_index),
-                    time,
-                    substep,
-                    group,
-                )
-            },
-        )
+        .map(|(file_index, (_, iteration, order, time, group))| {
+            (
+                file_index,
+                med_step_number(iteration, file_index),
+                time,
+                med_substep(order),
+                group,
+            )
+        })
         .collect();
     if total_steps == 0 {
         return Ok(());
@@ -2245,7 +2137,6 @@ pub(crate) fn read_fields_named(
     mesh: &mut UMesh,
     field_steps: Option<&BTreeMap<String, FieldStepSelection>>,
 ) -> Result<(), MefikitIOError> {
-    let manifest = read_med_manifest(file);
     let cha = match file.group("CHA") {
         Ok(group) => group,
         Err(_) => return Ok(()),
@@ -2288,26 +2179,12 @@ pub(crate) fn read_fields_named(
             )));
         }
 
-        let manifest_substeps = manifest
-            .as_ref()
-            .and_then(|m| m.meshes.get(mesh_name))
-            .and_then(|m| m.fields.get(&field_name))
-            .map(|field| &field.substeps);
-
         if node_steps > 0 {
-            read_node_field(
-                &field_grp,
-                &field_name,
-                mesh_name,
-                mesh,
-                n_co,
-                field_steps,
-                manifest_substeps,
-            )?;
+            read_node_field(&field_grp, &field_name, mesh_name, mesh, n_co, field_steps)?;
             continue;
         }
 
-        let mut steps: Vec<(usize, i64, i64, f64, String, Group)> = Vec::new();
+        let mut steps: Vec<(usize, i64, i64, f64, Group)> = Vec::new();
         for (index, step_name) in field_grp
             .member_names()
             .unwrap_or_default()
@@ -2320,27 +2197,20 @@ pub(crate) fn read_fields_named(
             let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
             let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
             let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
-            steps.push((index, iteration, order, time, step_name, step_grp));
+            steps.push((index, iteration, order, time, step_grp));
         }
-        let orders_used = med_orders_used(steps.iter().map(|s| s.2));
-        steps.sort_by_key(|(index, iteration, order, _, _, _)| (*iteration, *order, *index));
+        steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
         let total_steps = steps.len();
         let steps: Vec<FieldStep> = steps
             .into_iter()
             .enumerate()
             .map(
-                |(file_index, (_, iteration, order, time, step_name, group))| {
-                    let substep = match manifest_substeps.and_then(|map| map.get(&step_name)) {
-                        Some(substep) => *substep,
-                        None => med_substep(order, orders_used),
-                    };
-                    FieldStep {
-                        file_index,
-                        step: med_step_number(iteration, file_index),
-                        time,
-                        substep,
-                        group,
-                    }
+                |(file_index, (_, iteration, order, time, group))| FieldStep {
+                    file_index,
+                    step: med_step_number(iteration, file_index),
+                    time,
+                    substep: med_substep(order),
+                    group,
                 },
             )
             .collect();
@@ -2986,7 +2856,7 @@ mod tests {
             FieldStepSelection::Indices(BTreeSet::from([0])),
         );
         let mut mesh0 = me::make_mesh_2d_quad();
-        read_node_field(&field, "T", "mesh", &mut mesh0, 1, Some(&selected), None).unwrap();
+        read_node_field(&field, "T", "mesh", &mut mesh0, 1, Some(&selected)).unwrap();
         let values0 = mesh0.node_field("T_step_10_time_1_substep_1").unwrap();
         assert_eq!(
             values0.values,
@@ -2999,7 +2869,7 @@ mod tests {
             FieldStepSelection::Indices(BTreeSet::from([1])),
         );
         let mut mesh1 = me::make_mesh_2d_quad();
-        read_node_field(&field, "T", "mesh", &mut mesh1, 1, Some(&selected), None).unwrap();
+        read_node_field(&field, "T", "mesh", &mut mesh1, 1, Some(&selected)).unwrap();
         let values1 = mesh1.node_field("T_step_10_time_0_substep_2").unwrap();
         assert_eq!(
             values1.values,
@@ -3051,8 +2921,7 @@ mod tests {
             4.0
         );
 
-        // A field whose MED `NOR` is constant must not gain a substep: patch the
-        // two U steps to have the same non-zero order and check it is ignored.
+        // An explicit non-negative MED order becomes the substep, even when uniform.
         {
             let file = File::open_rw(&path).unwrap();
             let u = file.group("CHA").unwrap().group("U").unwrap();
@@ -3062,21 +2931,15 @@ mod tests {
             }
         }
         let uniform = read(&path).unwrap();
-        assert!(uniform.field("U_step_7_time_0", None).is_some());
-        assert!(uniform.field("U_step_9_time_0.5", None).is_some());
-        assert!(
-            uniform
-                .time_series_bases()
-                .iter()
-                .all(|(base, _)| base != "U_substep")
-        );
+        assert!(uniform.field("U_step_7_time_0_substep_3", None).is_some());
+        assert!(uniform.field("U_step_9_time_0.5_substep_3", None).is_some());
         let (_, u_steps) = uniform.resolve_time_series("U", None).unwrap();
         assert_eq!(
             u_steps
                 .iter()
                 .map(|s| (s.step, s.substep))
                 .collect::<Vec<_>>(),
-            vec![(7, None), (9, None)]
+            vec![(7, Some(3)), (9, Some(3))]
         );
 
         std::fs::remove_file(&path).unwrap();

@@ -255,8 +255,6 @@ fn inspect_file_handle(file: &File) -> Result<FileStructure, MefikitIOError> {
     let Ok(cha) = file.group("CHA") else {
         return Ok(structure);
     };
-    let manifest = med_io::read_med_manifest(file);
-
     for field_name in cha.member_names().unwrap_or_default() {
         let field_grp = cha.group(&field_name)?;
         let mesh_name = read_group_attr(&field_grp, "MAI")
@@ -265,11 +263,6 @@ fn inspect_file_handle(file: &File) -> Result<FileStructure, MefikitIOError> {
             .to_string();
         let components = med_io::read_optional_attr::<i64>(&field_grp, "NCO").unwrap_or(1) as usize;
 
-        let manifest_substeps = manifest
-            .as_ref()
-            .and_then(|m| m.meshes.get(&mesh_name))
-            .and_then(|m| m.fields.get(&field_name))
-            .map(|field| &field.substeps);
         let mut steps = Vec::new();
         for (file_index, step_name) in field_grp
             .member_names()
@@ -283,35 +276,19 @@ fn inspect_file_handle(file: &File) -> Result<FileStructure, MefikitIOError> {
             let iteration = med_io::read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
             let order = med_io::read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
             let time = med_io::read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
-            let manifest_substep = manifest_substeps.and_then(|map| map.get(&step_name).copied());
-            steps.push((iteration, order, file_index, time, manifest_substep));
+            steps.push((iteration, order, file_index, time));
         }
-        let orders_used = {
-            let mut orders = steps.iter().map(|(_, order, _, _, _)| *order);
-            orders
-                .next()
-                .is_some_and(|first| orders.any(|order| order != first))
-        };
-        steps.sort_by_key(|(iteration, order, file_index, _, _)| (*iteration, *order, *file_index));
+        steps.sort_by_key(|(iteration, order, file_index, _)| (*iteration, *order, *file_index));
         let is_series = steps.len() > 1;
         let steps: Vec<StepInfo> = if is_series {
             steps
                 .into_iter()
                 .enumerate()
-                .map(
-                    |(index, (_iteration, order, _file_index, time, manifest_substep))| {
-                        let substep = match manifest_substep {
-                            Some(substep) => substep,
-                            None if orders_used => u64::try_from(order).ok(),
-                            None => None,
-                        };
-                        StepInfo {
-                            index,
-                            time,
-                            substep,
-                        }
-                    },
-                )
+                .map(|(index, (_iteration, order, _file_index, time))| StepInfo {
+                    index,
+                    time,
+                    substep: u64::try_from(order).ok(),
+                })
                 .collect()
         } else {
             Vec::new()

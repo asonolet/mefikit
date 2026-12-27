@@ -378,7 +378,7 @@ def test_medcoupling_reads_multi_mesh_container(tmp_path):
     np.testing.assert_array_equal(density.getArray().toNumPyArray(), [5.0])
 
     temperature = fields.getFieldWithName("T")
-    assert temperature.getTimeSteps() == [(0, 0, 0.0), (1, 0, 0.25), (2, 0, 1.0)]
+    assert temperature.getTimeSteps() == [(0, -1, 0.0), (1, -1, 0.25), (2, -1, 1.0)]
     values = [
         temperature.field(iteration, order, fluid_mesh).getArray().toNumPyArray()[0]
         for iteration, order, _time in temperature.getTimeSteps()
@@ -419,7 +419,7 @@ def test_med_sparse_iterations_and_substeps(tmp_path):
         loaded.fields["T_step_10_time_0_substep_1"].values()["HEX8"], [1.0]
     )
 
-    # Uniform non-zero MED order is not considered a substep.
+    # A non-negative MED order is preserved as the substep, even when uniform.
     with h5py.File(path, "r+") as handle:
         u = handle["CHA/U"]
         for name in u:
@@ -429,9 +429,9 @@ def test_med_sparse_iterations_and_substeps(tmp_path):
             u[name].attrs.create("NOR", np.int64(4))
 
     uniform = mf.MeshFile.read(str(path))["mesh"]
-    assert uniform.time_series["U"].substeps() == [None, None]
+    assert uniform.time_series["U"].substeps() == [4, 4]
     assert uniform.time_series["U"].steps() == [7, 9]
-    assert "U_step_7_time_0" in uniform.fields
+    assert "U_step_7_time_0_substep_4" in uniform.fields
 
     out = tmp_path / "uniform.med"
     uniform_container = mf.MeshFile()
@@ -439,7 +439,7 @@ def test_med_sparse_iterations_and_substeps(tmp_path):
     uniform_container.write(str(out))
     with h5py.File(out, "r") as handle:
         u = handle["CHA/U"]
-        assert [int(u[name].attrs["NOR"]) for name in u if name != "NOM"] == [0, 0]
+        assert [int(u[name].attrs["NOR"]) for name in u if name != "NOM"] == [4, 4]
 
 
 def test_med_inspect_and_selection_follow_med_step_order(tmp_path):
@@ -521,7 +521,7 @@ def test_med_distinguishes_absent_substep_from_zero_substep(tmp_path):
             -1,
             0,
         ]
-        assert "Mefikit" in handle
+        assert sorted(handle.keys()) == ["CHA", "ENS_MAA", "FAS", "INFOS_GENERALES"]
 
 
 def test_med_preserves_uniform_explicit_substeps(tmp_path):
