@@ -123,16 +123,19 @@ MED order label). The `mesh.time_series` mapping groups them by base into
 |---|---|---|
 | list bases | `mesh.time_series.keys()` / `items()` / `len()` / `name in mesh.time_series` | sorted |
 | get a series | `s = mesh.time_series["T"]` | factory: creates a handle even before the series exists |
-| add a step | `mesh.time_series["T"].add(value, time=0.5, dim=None)` | step = max + 1; returns a `FieldRef`; creates the series on first add |
-| series metadata | `s.base`, `s.dim()`, `s.steps()`, `s.times()` | times need not be sorted nor unique |
+| append a step | `s.add(value, time=0.5, dim=None)` / `s.append(...)` | non-decreasing time; step = max + 1; returns a `FieldRef` |
+| prepend a step | `s.prepend(value, time=...)` | time must not exceed the first step |
+| insert by time | `s.insert(time, value, step=None, dim=None, substep=None)` | chronological; preserves sparse step labels |
+| slice to a new series | `s.slice(name, start=None, end=None)` | copies steps with `start <= time <= end`; preserves step/substep labels |
+| pop endpoint | `s.pop_front()` / `s.pop_back()` | removes and returns the endpoint step values |
+| series metadata | `s.base`, `s.dim()`, `s.steps()`, `s.times()`, `s.substeps()` | chronological; times are non-decreasing and may repeat |
 | get a step | `s.at(step)` / `s.at_time(t)` | `KeyError` if absent |
 | closest step | `s.nearest(t)` | ties go to the lower step |
-| last step | `s.latest()` | highest step number |
-| add to series | `s.add(value, time=...)` | appends at `max step + 1` |
-| re-stamp | `s.set_time(step, t)` | `ValueError` on name collision |
+| last step | `s.latest()` | chronologically last step |
+| re-stamp | `s.set_time(step, t)` | must preserve neighbouring time order |
 | remove | `s.remove(step)` / `del s[step]` | `KeyError` if absent |
 | rename | `s.rename("T2")` | moves every step; the handle follows |
-| iterate | `list(s)` → `(time, FieldRef)`, `s.items()` → `(step, time, FieldRef)` | in step order |
+| iterate | `list(s)` → `(time, FieldRef)`, `s.items()` → `(step, time, FieldRef)` | chronological time order |
 | index | `s[0]` (step only) | `TypeError` for float keys; use `at_time` / `nearest` for times |
 
 Static, non-stepped fields are unaffected and live in `mesh.fields` alongside

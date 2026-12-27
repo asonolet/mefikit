@@ -89,17 +89,26 @@ def test_base_and_dim(ts):
 
 
 def test_times_roundtrip(quad2):
-    for t in (0.5, 1.0 / 3, -1e-5):
+    times = (-1e-5, 1.0 / 3, 0.5)
+    for t in times:
         quad2.time_series["T"].add(1.0, time=t)
-    assert quad2.time_series["T"].times() == [0.5, 1.0 / 3, -1e-5]
+    assert quad2.time_series["T"].times() == list(times)
 
 
-def test_times_need_not_be_monotonic(quad2):
-    quad2.time_series["T"].add(0.0, time=1.0)
-    quad2.time_series["T"].add(0.0, time=0.0)
+def test_add_rejects_decreasing_time(quad2):
     s = quad2.time_series["T"]
-    assert s.times() == [1.0, 0.0]
-    assert np.allclose(s.latest().numpy().ravel(), [0.0, 0.0])
+    s.add(1.0, time=1.0)
+    with pytest.raises(ValueError, match="non-decreasing"):
+        s.add(2.0, time=0.5)
+    assert s.times() == [1.0]
+
+
+def test_add_accepts_constant_time(quad2):
+    s = quad2.time_series["T"]
+    s.add(1.0, time=0.5)
+    s.add(2.0, time=0.5)
+    assert s.times() == [0.5, 0.5]
+    assert s.steps() == [0, 1]
 
 
 def test_at(ts):
@@ -238,7 +247,7 @@ def test_fieldref_metadata_all_access_paths(ts):
 
 
 def test_fieldref_metadata_from_raw_field_name(quad2):
-    for t in (1.0 / 3.0, -1e-5, 0.0):
+    for t in (-1e-5, 0.0, 1.0 / 3.0):
         ref = quad2.time_series["T"].add(1.0, time=t)
         raw = quad2.fields[ref.name]
         assert raw.name == ref.name
@@ -294,6 +303,72 @@ def test_fieldref_metadata_substep(quad2):
     quad2.time_series["T"].rename("Q")
     assert quad2.time_series["Q"].at(0).substep == 3
     assert quad2.time_series["Q"].at(0).name == "Q_step_0_time_0.5_substep_3"
+
+
+def test_append_prepend_insert_and_pop(quad2):
+    s = quad2.time_series["T"]
+    a = s.append(1.0, time=0.0)
+    b = s.append(2.0, time=1.0)
+    c = s.prepend(3.0, time=-1.0)
+    d = s.insert(0.5, 4.0)
+    assert (a.step, b.step, c.step, d.step) == (0, 1, 2, 3)
+    assert s.times() == [-1.0, 0.0, 0.5, 1.0]
+    assert s.steps() == [2, 0, 3, 1]
+    assert np.allclose(s.at(2).numpy().ravel(), 3.0)
+
+    popped = s.pop_back()
+    assert np.allclose(popped["QUAD4"], 2.0)
+    assert s.times() == [-1.0, 0.0, 0.5]
+    popped = s.pop_front()
+    assert np.allclose(popped["QUAD4"], 3.0)
+    assert s.times() == [0.0, 0.5]
+    assert s.steps() == [0, 3]
+
+
+def test_insert_with_explicit_step_and_substep(quad2):
+    s = quad2.time_series["T"]
+    ref = s.insert(0.0, 1.0, step=10, substep=1)
+    assert (ref.step, ref.substep) == (10, 1)
+    ref = s.insert(1.0, 2.0, step=10, substep=2)
+    assert (ref.step, ref.substep) == (10, 2)
+    assert s.steps() == [10, 10]
+    assert s.substeps() == [1, 2]
+    with pytest.raises(ValueError, match="already exists"):
+        s.insert(2.0, 3.0, step=10, substep=2)
+
+
+def test_insert_rejects_decreasing_append_and_slice(quad2):
+    s = quad2.time_series["T"]
+    s.append(1.0, time=0.0)
+    s.append(2.0, time=1.0)
+    with pytest.raises(ValueError, match="non-decreasing"):
+        s.append(3.0, time=0.5)
+    with pytest.raises(ValueError, match="non-increasing"):
+        s.prepend(3.0, time=0.5)
+    with pytest.raises(ValueError, match="finite"):
+        s.append(3.0, time=float("nan"))
+
+
+def test_slice_creates_time_subseries(quad2):
+    s = quad2.time_series["T"]
+    s.append(1.0, time=0.0, substep=1)
+    s.append(2.0, time=0.5, substep=2)
+    s.append(3.0, time=1.0, substep=3)
+
+    sub = s.slice("early", 0.0, 0.5)
+    assert sub.base == "early"
+    assert sub.times() == [0.0, 0.5]
+    assert sub.steps() == [0, 1]
+    assert sub.substeps() == [1, 2]
+    assert np.allclose(sub.at(0).numpy().ravel(), 1.0)
+    assert s.times() == [0.0, 0.5, 1.0]
+
+    with pytest.raises(ValueError, match="no steps"):
+        s.slice("empty", 2.0, 3.0)
+    with pytest.raises(ValueError, match="already exists"):
+        s.slice("early", 0.0, 1.0)
+    with pytest.raises(ValueError, match="greater"):
+        s.slice("bad", 1.0, 0.0)
 
 
 # --- mutation ---

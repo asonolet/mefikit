@@ -4,37 +4,12 @@ use pyo3::types::{PyAny, PyIterator, PyList};
 
 use mefikit::mesh::Dimension;
 use mefikit::prelude as mf;
-use mefikit::tools::timeseries::{FieldKey, TimeStep, nearest_step};
+use mefikit::tools::timeseries::{
+    FieldKey, TimeSeriesPlacement, TimeStep, nearest_step, validate_time_change,
+};
 
 use super::pyfields::{PyFieldRef, assign_field_at, extract_field_value};
 use super::pyumesh::PyUMesh;
-
-fn resolve_series_dim(
-    inner: &mf::UMesh,
-    base: &str,
-    dim: Option<Dimension>,
-) -> PyResult<Dimension> {
-    if let Some((existing, _)) = inner.resolve_time_series(base, None) {
-        if let Some(d) = dim
-            && d != existing
-        {
-            return Err(PyValueError::new_err(format!(
-                "the time series '{base}' already exists on dimension {}: cannot add a step on dimension {}",
-                u8::from(existing),
-                u8::from(d)
-            )));
-        }
-        return Ok(existing);
-    }
-    if let Some(d) = dim {
-        return Ok(d);
-    }
-    inner.topological_dimension().ok_or_else(|| {
-        PyValueError::new_err(format!(
-            "cannot infer a dimension for the new time series '{base}': the mesh has no elements"
-        ))
-    })
-}
 
 #[pyclass]
 #[pyo3(name = "TimeSeriesMapping")]
@@ -56,6 +31,62 @@ impl PyTimeSeriesMapping {
             mesh: self.mesh.clone_ref(py),
             base,
         })
+    }
+}
+
+impl PyTimeSeries {
+    fn place(
+        &self,
+        value: &Bound<'_, PyAny>,
+        time: f64,
+        placement: TimeSeriesPlacement,
+        step: Option<u64>,
+        dim: Option<usize>,
+        substep: Option<u64>,
+    ) -> PyResult<PyFieldRef> {
+        let dim = dim
+            .map(|d| Dimension::try_from(d).map_err(PyValueError::new_err))
+            .transpose()?;
+        let value = extract_field_value(value)?;
+        Python::attach(|py| {
+            let mesh = self.mesh.bind(py);
+            let mut guard = mesh.borrow_mut();
+            let inner = &mut guard.inner;
+            let (dim, key) = inner
+                .plan_time_series_step(&self.base, dim, time, placement, step, substep)
+                .map_err(PyValueError::new_err)?;
+            let name = key.name();
+            assign_field_at(inner, &name, value, Some(dim))?;
+            Ok(self.make_ref(py, name))
+        })
+    }
+
+    fn pop_boundary(&self, py: Python<'_>, front: bool) -> PyResult<Py<PyAny>> {
+        let mesh = self.mesh.bind(py);
+        let (dim, step) = {
+            let guard = mesh.borrow();
+            let (dim, steps) = guard
+                .inner
+                .resolve_time_series(&self.base, None)
+                .ok_or_else(|| {
+                    PyKeyError::new_err(format!("no time series named '{}'", self.base))
+                })?;
+            let step = if front {
+                steps.first().cloned()
+            } else {
+                steps.last().cloned()
+            }
+            .ok_or_else(|| PyKeyError::new_err(format!("time series '{}' is empty", self.base)))?;
+            (dim, step)
+        };
+        let field_ref = self.make_ref(py, step.name.clone());
+        let values = field_ref.values(py)?;
+        let mut guard = mesh.borrow_mut();
+        guard
+            .inner
+            .remove_field(&step.name, Some(dim))
+            .ok_or_else(|| PyKeyError::new_err(step.name))?;
+        Ok(values.into_any().unbind())
     }
 }
 
@@ -230,25 +261,48 @@ impl PyTimeSeries {
         dim: Option<usize>,
         substep: Option<u64>,
     ) -> PyResult<PyFieldRef> {
-        let value = extract_field_value(value)?;
-        Python::attach(|py| {
-            let mesh = self.mesh.bind(py);
-            let mut guard = mesh.borrow_mut();
-            let inner = &mut guard.inner;
-            let dim = match dim {
-                Some(d) => {
-                    let d = Dimension::try_from(d).map_err(PyValueError::new_err)?;
-                    resolve_series_dim(inner, &self.base, Some(d))?
-                }
-                None => resolve_series_dim(inner, &self.base, None)?,
-            };
-            let step = inner.next_step(&self.base, Some(dim));
-            let name = FieldKey::new(self.base.as_str(), step, time)
-                .with_substep(substep)
-                .name();
-            assign_field_at(inner, &name, value, Some(dim))?;
-            Ok(self.make_ref(py, name))
-        })
+        self.place(value, time, TimeSeriesPlacement::Append, None, dim, substep)
+    }
+
+    #[pyo3(signature = (value, time, dim=None, substep=None))]
+    pub fn append(
+        &self,
+        value: &Bound<'_, PyAny>,
+        time: f64,
+        dim: Option<usize>,
+        substep: Option<u64>,
+    ) -> PyResult<PyFieldRef> {
+        self.place(value, time, TimeSeriesPlacement::Append, None, dim, substep)
+    }
+
+    #[pyo3(signature = (value, time, dim=None, substep=None))]
+    pub fn prepend(
+        &self,
+        value: &Bound<'_, PyAny>,
+        time: f64,
+        dim: Option<usize>,
+        substep: Option<u64>,
+    ) -> PyResult<PyFieldRef> {
+        self.place(
+            value,
+            time,
+            TimeSeriesPlacement::Prepend,
+            None,
+            dim,
+            substep,
+        )
+    }
+
+    #[pyo3(signature = (time, value, step=None, dim=None, substep=None))]
+    pub fn insert(
+        &self,
+        time: f64,
+        value: &Bound<'_, PyAny>,
+        step: Option<u64>,
+        dim: Option<usize>,
+        substep: Option<u64>,
+    ) -> PyResult<PyFieldRef> {
+        self.place(value, time, TimeSeriesPlacement::Insert, step, dim, substep)
     }
 
     pub fn set_time(&self, step: u64, time: f64) -> PyResult<()> {
@@ -262,6 +316,7 @@ impl PyTimeSeries {
             let old = steps.iter().find(|s| s.step == step).ok_or_else(|| {
                 PyKeyError::new_err(format!("no step {step} in time series '{}'", self.base))
             })?;
+            validate_time_change(&steps, step, time).map_err(PyValueError::new_err)?;
             let new_name = FieldKey::new(self.base.as_str(), step, time)
                 .with_substep(old.substep)
                 .name();
@@ -344,6 +399,36 @@ impl PyTimeSeries {
         })?;
         slf.base = new_base.to_owned();
         Ok(())
+    }
+
+    #[pyo3(signature = (name, start=None, end=None))]
+    pub fn slice(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        start: Option<f64>,
+        end: Option<f64>,
+    ) -> PyResult<PyTimeSeries> {
+        {
+            let mesh = self.mesh.bind(py);
+            let mut guard = mesh.borrow_mut();
+            guard
+                .inner
+                .slice_time_series(&self.base, name, start, end)
+                .map_err(PyValueError::new_err)?;
+        }
+        Ok(PyTimeSeries {
+            mesh: self.mesh.clone_ref(py),
+            base: name.to_owned(),
+        })
+    }
+
+    pub fn pop_front(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.pop_boundary(py, true)
+    }
+
+    pub fn pop_back(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.pop_boundary(py, false)
     }
 
     pub fn items(&self) -> Vec<(u64, f64, PyFieldRef)> {

@@ -271,6 +271,58 @@ s.at(3).numpy()
 
 
 
+## Ordered operations
+
+`append`, `prepend`, `insert` and `slice` keep time ordered non-decreasingly
+(constant times are allowed). Step labels are stable sparse identifiers: they are
+not renumbered when steps are inserted or removed. `insert` places the new step
+chronologically at the given time and accepts an explicit `step`/`substep`.
+
+
+
+```python
+ordered = mesh.time_series["S"]
+ordered.append(1.0, time=0.0)
+ordered.append(2.0, time=1.0)
+ordered.prepend(3.0, time=-1.0)
+ordered.insert(0.5, 4.0)
+ordered.times(), ordered.steps()
+```
+
+
+
+
+    ([-1.0, 0.0, 0.5, 1.0], [2, 0, 3, 1])
+
+
+
+
+```python
+early = ordered.slice("S_early", start=0.0, end=0.5)
+early.times(), early.steps()
+```
+
+
+
+
+    ([0.0, 0.5], [0, 3])
+
+
+
+
+```python
+removed = ordered.pop_back()
+ordered.remove(3)
+removed["QUAD4"], ordered.times(), ordered.steps()
+```
+
+
+
+
+    (array([2., 2., 2., 2.]), [-1.0, 0.0], [2, 0])
+
+
+
 ## Mutating steps
 
 Timestamps can be rewritten in place, and steps removed again.
@@ -333,7 +385,7 @@ mesh.time_series
 
 
 
-    TimeSeriesMapping(["Temperature"])
+    TimeSeriesMapping(["S", "S_early", "Temperature"])
 
 
 
@@ -345,7 +397,12 @@ sorted(mesh.fields.keys())
 
 
 
-    ['Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1']
+    ['S_early_step_0_time_0',
+     'S_early_step_3_time_0.5',
+     'S_step_0_time_0',
+     'S_step_2_time_-1',
+     'Temperature_step_0_time_-0.1',
+     'Temperature_step_2_time_1']
 
 
 
@@ -360,7 +417,7 @@ mesh.fields["steady"] = 3.0
 print(sorted(mesh.fields.keys()))
 ```
 
-    ['Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1', 'steady']
+    ['S_early_step_0_time_0', 'S_early_step_3_time_0.5', 'S_step_0_time_0', 'S_step_2_time_-1', 'Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1', 'steady']
 
 
 ## Limitations

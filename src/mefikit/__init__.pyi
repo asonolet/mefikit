@@ -360,6 +360,33 @@ class TimeSeries:
         dim: int | None = None,
         substep: int | None = None,
     ) -> FieldRef: ...
+    def append(
+        self,
+        value: _FieldValue,
+        time: float,
+        dim: int | None = None,
+        substep: int | None = None,
+    ) -> FieldRef: ...
+    def prepend(
+        self,
+        value: _FieldValue,
+        time: float,
+        dim: int | None = None,
+        substep: int | None = None,
+    ) -> FieldRef: ...
+    def insert(
+        self,
+        time: float,
+        value: _FieldValue,
+        step: int | None = None,
+        dim: int | None = None,
+        substep: int | None = None,
+    ) -> FieldRef: ...
+    def slice(
+        self, name: str, start: float | None = None, end: float | None = None
+    ) -> TimeSeries: ...
+    def pop_front(self) -> dict[str, _ArrayDynF]: ...
+    def pop_back(self) -> dict[str, _ArrayDynF]: ...
     def set_time(self, step: int, time: float) -> None: ...
     def remove(self, step: int) -> None: ...
     def rename(self, new_base: str) -> None: ...

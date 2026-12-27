@@ -11,7 +11,7 @@ use std::fmt::{Display, Formatter};
 
 use ndarray as nd;
 
-use crate::mesh::{Dimension, FieldBase, UMeshBase};
+use crate::mesh::{Dimension, FieldBase, UMesh, UMeshBase};
 
 /// The encoded name of one step of a time series field.
 ///
@@ -269,8 +269,199 @@ where
                 name,
             });
         }
-        steps.sort_by_key(|s| s.step);
+        steps.sort_by(|a, b| {
+            a.time
+                .total_cmp(&b.time)
+                .then_with(|| a.step.cmp(&b.step))
+                .then_with(|| a.substep.cmp(&b.substep))
+        });
         steps
+    }
+}
+
+/// Where a new time-series step should be placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeSeriesPlacement {
+    /// After existing steps; requires a non-decreasing time.
+    Append,
+    /// Before existing steps; requires a time not greater than the first one.
+    Prepend,
+    /// Chronologically by time; equal timestamps are ordered after existing ones.
+    Insert,
+}
+
+/// Validates a retiming operation against neighbouring steps.
+pub fn validate_time_change(steps: &[TimeStep], step: u64, time: f64) -> Result<(), String> {
+    if !time.is_finite() {
+        return Err("time must be finite".to_string());
+    }
+    let Some(index) = steps.iter().position(|s| s.step == step) else {
+        return Err(format!("no step {step}"));
+    };
+    if index > 0 && time < steps[index - 1].time {
+        return Err(format!(
+            "time {time} would decrease below previous time {}",
+            steps[index - 1].time
+        ));
+    }
+    if index + 1 < steps.len() && time > steps[index + 1].time {
+        return Err(format!(
+            "time {time} would increase above next time {}",
+            steps[index + 1].time
+        ));
+    }
+    Ok(())
+}
+
+impl UMesh {
+    /// Plans a new time-series step key without mutating the mesh.
+    pub fn plan_time_series_step(
+        &self,
+        base: &str,
+        dim: Option<Dimension>,
+        time: f64,
+        placement: TimeSeriesPlacement,
+        step: Option<u64>,
+        substep: Option<u64>,
+    ) -> Result<(Dimension, FieldKey), String> {
+        if !time.is_finite() {
+            return Err("time must be finite".to_string());
+        }
+        let existing = self.resolve_time_series(base, None);
+        let dim = match existing {
+            Some((existing_dim, _)) => {
+                if let Some(requested) = dim
+                    && requested != existing_dim
+                {
+                    return Err(format!(
+                        "the time series '{base}' already exists on dimension {}: cannot add a step on dimension {}",
+                        u8::from(existing_dim),
+                        u8::from(requested)
+                    ));
+                }
+                existing_dim
+            }
+            None => dim.or_else(|| self.topological_dimension()).ok_or_else(|| {
+                format!(
+                    "cannot infer a dimension for the new time series '{base}': the mesh has no elements"
+                )
+            })?,
+        };
+        let steps = self
+            .resolve_time_series(base, Some(dim))
+            .map(|(_, steps)| steps)
+            .unwrap_or_default();
+        match placement {
+            TimeSeriesPlacement::Append => {
+                if let Some(last) = steps.last()
+                    && time < last.time
+                {
+                    return Err(format!(
+                        "append requires a non-decreasing time: {time} < {}",
+                        last.time
+                    ));
+                }
+            }
+            TimeSeriesPlacement::Prepend => {
+                if let Some(first) = steps.first()
+                    && time > first.time
+                {
+                    return Err(format!(
+                        "prepend requires a non-increasing time relative to the first step: {time} > {}",
+                        first.time
+                    ));
+                }
+            }
+            TimeSeriesPlacement::Insert => {}
+        }
+        let step = match step {
+            Some(step) => {
+                if steps.iter().any(|s| s.step == step && s.substep == substep) {
+                    return Err(format!(
+                        "a step with step={step} and substep={substep:?} already exists in time series '{base}'"
+                    ));
+                }
+                step
+            }
+            None => match placement {
+                TimeSeriesPlacement::Prepend => match steps.first() {
+                    Some(first) if first.step > 0 => first.step - 1,
+                    Some(_) => self.next_step(base, Some(dim)),
+                    None => 0,
+                },
+                TimeSeriesPlacement::Append | TimeSeriesPlacement::Insert => {
+                    self.next_step(base, Some(dim))
+                }
+            },
+        };
+        let key = FieldKey::new(base, step, time).with_substep(substep);
+        let name = key.name();
+        let collides = self
+            .blocks()
+            .any(|(et, block)| et.dimension() == dim && block.fields.contains_key(name.as_str()));
+        if collides {
+            return Err(format!("a field named '{name}' already exists"));
+        }
+        Ok((dim, key))
+    }
+
+    /// Copies the steps of `base` whose time lies in `[start, end]` into a new
+    /// series called `target`, preserving step labels and substeps.
+    pub fn slice_time_series(
+        &mut self,
+        base: &str,
+        target: &str,
+        start: Option<f64>,
+        end: Option<f64>,
+    ) -> Result<Dimension, String> {
+        if start.is_some_and(|v| !v.is_finite()) || end.is_some_and(|v| !v.is_finite()) {
+            return Err("slice bounds must be finite".to_string());
+        }
+        if let (Some(s), Some(e)) = (start, end)
+            && s > e
+        {
+            return Err(format!("slice start {s} is greater than end {e}"));
+        }
+        if base == target {
+            return Err("slice target must differ from the source series".to_string());
+        }
+        if self.resolve_time_series(target, None).is_some()
+            || self
+                .blocks()
+                .any(|(_, block)| block.fields.contains_key(target))
+        {
+            return Err(format!("target name '{target}' already exists"));
+        }
+        let (dim, steps) = self
+            .resolve_time_series(base, None)
+            .ok_or_else(|| format!("no time series named '{base}'"))?;
+        let selected: Vec<TimeStep> = steps
+            .into_iter()
+            .filter(|s| start.is_none_or(|v| s.time >= v) && end.is_none_or(|v| s.time <= v))
+            .collect();
+        if selected.is_empty() {
+            return Err("slice selects no steps".to_string());
+        }
+        let mut copies = Vec::with_capacity(selected.len());
+        for step in &selected {
+            let field = self
+                .field(&step.name, Some(dim))
+                .ok_or_else(|| format!("missing field '{}'", step.name))?;
+            let name = FieldKey::new(target, step.step, step.time)
+                .with_substep(step.substep)
+                .name();
+            if self
+                .blocks()
+                .any(|(et, block)| et.dimension() == dim && block.fields.contains_key(&name))
+            {
+                return Err(format!("a field named '{name}' already exists"));
+            }
+            copies.push((name, field.to_owned().into_shared()));
+        }
+        for (name, field) in copies {
+            self.update_field(&name, field);
+        }
+        Ok(dim)
     }
 }
 
