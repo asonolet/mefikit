@@ -465,6 +465,29 @@ void test_file_options_and_metadata() {
         "MED substep metadata exposed");
 }
 
+void test_ffi_validation_errors() {
+  auto mesh = make_grid(1, 0.0, 1.0);
+  mesh->set_field_uniform("T_step_0_time_0", mefikit::ElementType::QUAD4, 1,
+                          {1.0});
+  bool shape_rejected = false;
+  try {
+    mesh->set_field_uniform("T_step_1_time_1", mefikit::ElementType::QUAD4, 2,
+                            {2.0, 2.0});
+  } catch (const rust::Error &) {
+    shape_rejected = true;
+  }
+  check(shape_rejected, "FFI field setter enforces time-series shape");
+
+  auto options = mefikit::WriteOptions::vtkhdf_write(true);
+  bool nan_rejected = false;
+  try {
+    options->set_missing_steps(mefikit::MissingStepKind::Constant, std::nan(""));
+  } catch (const rust::Error &) {
+    nan_rejected = true;
+  }
+  check(nan_rejected, "NaN missing-step constant is rejected");
+}
+
 void test_node_fields() {
   auto mesh = make_grid(1, 0.0, 1.0);
   check(mesh->node_block_ids().empty(), "fresh mesh has no node fields");
@@ -509,6 +532,7 @@ int main() {
     test_transfer_matrix();
     test_reorient();
     test_file_options_and_metadata();
+    test_ffi_validation_errors();
     test_node_fields();
     std::cout << "C++ API: OK\n";
     return 0;

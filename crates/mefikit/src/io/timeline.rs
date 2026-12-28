@@ -360,4 +360,16 @@ mod tests {
         assert_eq!(key.step, 10);
         assert_eq!(key.substep, Some(2));
     }
+
+    #[test]
+    fn from_field_missing_with_only_static_fields_is_rejected() {
+        let specs = vec![FieldSpec {
+            name: "pressure".into(),
+            support: SeriesSupport::Cells(Dimension::D3),
+            is_series: false,
+            steps: Vec::new(),
+        }];
+        let result = resolve_timeline(&specs, &TimelinePolicy::FromField("missing".into()));
+        assert!(result.is_err());
+    }
 }

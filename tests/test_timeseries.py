@@ -795,3 +795,26 @@ def test_time_series_rejects_shape_changes_on_part_of_steps(quad2):
     assert all(ref.values()["QUAD4"].shape == (2, 2) for ref in s)
     with pytest.raises(ValueError, match="shape"):
         s.add(7.0, time=2.0)
+
+
+@pytest.mark.parametrize("query", [float("nan"), float("inf"), float("-inf")])
+def test_nearest_rejects_nonfinite_queries(quad2, query):
+    quad2.time_series["T"].add(1.0, time=0.0)
+    with pytest.raises(ValueError, match="finite"):
+        quad2.time_series["T"].nearest(query)
+
+
+def test_signed_zero_times_keep_append_and_prepend_order(quad2):
+    s = quad2.time_series["T"]
+    s.append(1.0, time=0.0)
+    s.append(2.0, time=-0.0)
+    assert [ref.step for ref in s] == [0, 1]
+    assert s.steps() == [0, 1]
+    np.testing.assert_allclose([ref.numpy()[0] for ref in s], [1.0, 2.0])
+
+    u = quad2.time_series["U"]
+    u.insert(-0.0, 1.0, step=10)
+    added = u.prepend(2.0, time=0.0)
+    assert added.step == 9
+    assert [ref.step for ref in u] == [9, 10]
+    np.testing.assert_allclose([ref.numpy()[0] for ref in u], [2.0, 1.0])

@@ -1125,6 +1125,30 @@ mod test {
     }
 
     #[test]
+    fn eval_field_at_materializes_constant_arrays_over_elements() {
+        let mesh = me::make_imesh_2d(2);
+        let n = mesh.block(ElementType::QUAD4).unwrap().len();
+        let expr = FieldExpr::Time * arr(nd::array![1.0, 2.0, 3.0]);
+        let result = mesh.eval_field_at(None, expr, Some(2.0));
+        let values = result.0.get(&ElementType::QUAD4).unwrap();
+        assert_eq!(values.shape(), &[n, 3]);
+        assert_eq!(values[[0, 2]], 6.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "scalar")]
+    fn index_scalar_field_is_rejected() {
+        let mut mesh = me::make_imesh_2d(2);
+        let n = mesh.block(ElementType::QUAD4).unwrap().len();
+        let values = nd::Array1::from_elem(n, 1.0).into_dyn().into_shared();
+        mesh.update_field(
+            "S",
+            FieldArcD::new(BTreeMap::from([(ElementType::QUAD4, values)])),
+        );
+        let _ = mesh.eval_field(None, field("S").index(&[0]));
+    }
+
+    #[test]
     fn test_eval_node_field() {
         let mut mesh = me::make_mesh_2d_quad();
         mesh.set_node_field("T", nd::array![1.0, 2.0, 3.0, 4.0].into_dyn().into_shared())

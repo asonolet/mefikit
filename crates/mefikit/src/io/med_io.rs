@@ -3562,6 +3562,8 @@ mod tests {
         assert!(!med_field_is_series(&[(0, 1)]));
         assert!(!med_field_is_series(&[(1, 0)]));
         assert!(!med_field_is_series(&[(1, 1)]));
+        assert!(med_field_is_series(&[(0, 2)]));
+        assert!(med_field_is_series(&[(1, 2)]));
         assert!(med_field_is_series(&[(0, -1)]));
         assert!(med_field_is_series(&[(2, 0)]));
         assert!(med_field_is_series(&[(0, 0), (1, 1)]));

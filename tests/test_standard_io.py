@@ -1977,3 +1977,224 @@ def test_cgns_update_preserves_bc_family_group_without_manifest(tmp_path):
         "wall",
         "fambc",
     }
+
+
+def test_vtkhdf_inspect_validates_manifest_timeline_and_values(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    import shutil
+
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    for time, value in [(0.0, 1.0), (1.0, 2.0)]:
+        mesh.time_series["T"].add({"QUAD4": np.array([value])}, time=time)
+    base_path = str(tmp_path / "manifest-timeline-base.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(base_path, mode="overwrite")
+
+    missing_path = str(tmp_path / "manifest-missing-values.vtkhdf")
+    shutil.copyfile(base_path, missing_path)
+    with h5py.File(missing_path, "r+") as handle:
+        del handle["VTKHDF/Steps/Values"]
+    with pytest.raises(ValueError, match="Steps/Values"):
+        mf.MeshFile.inspect(missing_path)
+    with pytest.raises(ValueError, match="Steps/Values"):
+        mf.MeshFile.read(missing_path)
+
+    for name, values in [
+        ("mismatched-times", [0.0, 9.0]),
+        ("mismatched-length", [0.0]),
+    ]:
+        path = str(tmp_path / f"manifest-{name}.vtkhdf")
+        shutil.copyfile(base_path, path)
+        with h5py.File(path, "r+") as handle:
+            del handle["VTKHDF/Steps/Values"]
+            handle["VTKHDF/Steps"].create_dataset(
+                "Values", data=np.asarray(values, dtype=np.float64)
+            )
+        with pytest.raises(ValueError, match=r"manifest|timeline|Steps/Values"):
+            mf.MeshFile.inspect(path)
+        with pytest.raises(ValueError, match=r"manifest|timeline|Steps/Values"):
+            mf.MeshFile.read(path)
+
+
+def test_cgns_manifestless_phed_hides_helper_faces(tmp_path):
+    mesh = mf.build_cmesh(
+        np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3), [0.0, 1.0]
+    ).polyze()
+    path = str(tmp_path / "pheed-manifestless.cgns")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        container.write(
+            path,
+            mode="overwrite",
+            options=mf.CgnsWriteOptions(write_manifest=False),
+        )
+    structure = mf.MeshFile.inspect(path)
+    assert structure.meshes["mesh"].element_types == {"PHED": mesh.num_elements()}
+    loaded = mf.MeshFile.read(path)["mesh"]
+    assert loaded.block_types() == ["PHED"]
+    assert loaded.num_elements() == mesh.num_elements()
+
+
+def test_vtkhdf_update_manifestless_cell_mask_with_explicit_options(tmp_path):
+    coords = np.array(
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [2.0, 0.0], [2.0, 1.0]]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uintp)
+    )
+    mesh.fields["pressure"] = {"QUAD4": np.array([1.0, 2.0])}
+    mesh.groups["wall"] = {"QUAD4": [0]}
+    path = str(tmp_path / "manifestless-mask-update.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.VtkhdfWriteOptions(
+            groups={"wall": mf.VtkhdfCellMask()}, write_manifest=False
+        ),
+    )
+
+    partial = mf.MeshFile.read(path, {"mesh": {"pressure": None}})
+    partial["mesh"].fields["pressure"] = {"QUAD4": np.array([7.0, 8.0])}
+    partial.write(
+        path,
+        mode="update",
+        options=mf.VtkhdfWriteOptions(groups={"wall": mf.VtkhdfCellMask()}),
+    )
+    full = mf.MeshFile.read(path)["mesh"]
+    assert set(full.groups) == {"wall"}
+    assert list(full.groups["wall"].ids()["QUAD4"]) == [0]
+    assert "group_wall" not in full.fields
+    np.testing.assert_allclose(full.fields["pressure"].values()["QUAD4"], [7.0, 8.0])
+
+
+def test_vtkhdf_dotted_dataset_names_roundtrip(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["pressure.field"] = {"QUAD4": np.array([4.0])}
+    mesh.groups["wall.side"] = {"QUAD4": [0]}
+    path = str(tmp_path / "dotted.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.VtkhdfWriteOptions(
+            groups={"wall.side": mf.VtkhdfCellMask(name="wall.mask")}
+        ),
+    )
+    loaded = mf.MeshFile.read(path)["mesh"]
+    np.testing.assert_allclose(loaded.fields["pressure.field"].values()["QUAD4"], [4.0])
+    assert set(loaded.groups) == {"wall.side"}
+    assert list(loaded.groups["wall.side"].ids()["QUAD4"]) == [0]
+
+
+@pytest.mark.parametrize("ext", ["cgns", "vtkhdf"])
+def test_standard_timeline_from_missing_field_on_static_mesh_is_rejected(tmp_path, ext):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["pressure"] = {"QUAD4": np.array([1.0])}
+    path = str(tmp_path / f"static-from-field.{ext}")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    options_cls = mf.CgnsWriteOptions if ext == "cgns" else mf.VtkhdfWriteOptions
+    with pytest.raises(ValueError, match="not a time series"):
+        container.write(
+            path,
+            mode="overwrite",
+            options=options_cls(timeline=mf.TimelinePolicy.from_field("missing")),
+        )
+
+
+def test_vtkhdf_empty_cell_mask_prefix_does_not_convert_fields(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["pressure"] = {"QUAD4": np.array([4.0])}
+    path = str(tmp_path / "empty-prefix.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite")
+    options = mf.VtkhdfReadOptions(cell_mask_prefix="")
+    structure = mf.MeshFile.inspect(path, options=options)
+    assert structure.meshes["mesh"].groups == []
+    assert "pressure" in structure.fields
+    loaded = mf.MeshFile.read(path, options=options)["mesh"]
+    assert set(loaded.groups) == set()
+    assert "pressure" in loaded.fields
+    np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [4.0])
+
+
+def test_empty_optional_target_strings_and_nan_missing_steps():
+    assert mf.CgnsBoundaryCondition("BCWall", family="").family is None
+    assert mf.CgnsFamily(bc_type="").bc_type is None
+    assert mf.CgnsFieldTarget("").name is None
+    assert mf.VtkhdfCellMask(name="").name is None
+    with pytest.raises(ValueError, match="finite"):
+        mf.VtkhdfWriteOptions(missing_steps=float("nan"))
+
+
+@pytest.mark.parametrize("ext", ["cgns", "vtkhdf"])
+def test_standard_update_rejects_unsupported_geometry(tmp_path, ext):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    path = str(tmp_path / f"unsupported-{ext}.{ext}")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(path, mode="overwrite")
+
+    if ext == "vtkhdf":
+        with h5py.File(path, "r+") as handle:
+            vtk = handle["VTKHDF"]
+            types = vtk["Types"][()]
+            connectivity = vtk["Connectivity"][()]
+            offsets = vtk["Offsets"][()]
+            new_connectivity = np.concatenate([connectivity, connectivity])
+            new_offsets = np.concatenate(
+                [offsets, np.array([len(new_connectivity)], dtype=offsets.dtype)]
+            )
+            del vtk["Types"]
+            vtk.create_dataset(
+                "Types",
+                data=np.concatenate([types, np.array([255], dtype=types.dtype)]),
+            )
+            del vtk["Offsets"]
+            vtk.create_dataset("Offsets", data=new_offsets)
+            del vtk["Connectivity"]
+            vtk.create_dataset("Connectivity", data=new_connectivity)
+            del vtk["NumberOfCells"]
+            vtk.create_dataset("NumberOfCells", data=np.array([2], dtype=np.int64))
+            del vtk["NumberOfConnectivityIds"]
+            vtk.create_dataset(
+                "NumberOfConnectivityIds",
+                data=np.array([len(new_connectivity)], dtype=np.int64),
+            )
+    else:
+        with h5py.File(path, "r+") as handle:
+            zone = handle["mesh/mesh"]
+            handle.copy(zone["QUAD4"], zone, name="Unsupported")
+            zone["Unsupported"][" data"][:] = [999, 0]
+            zone["Unsupported"]["ElementRange"][" data"][:] = [2, 2]
+    structure = mf.MeshFile.inspect(path)
+    assert structure.meshes["mesh"].unsupported_element_types
+
+    replacement_mesh = mf.UMesh(coords)
+    replacement_mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp)
+    )
+    replacement = mf.MeshFile()
+    replacement["mesh"] = replacement_mesh
+    with pytest.raises(ValueError, match="unsupported"):
+        replacement.write(path, mode="update")
+    assert mf.MeshFile.inspect(path).meshes["mesh"].unsupported_element_types
