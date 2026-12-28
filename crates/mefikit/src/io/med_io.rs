@@ -2007,7 +2007,11 @@ fn med_substep(order: i64) -> Option<u64> {
 pub(crate) fn med_field_is_series(step_labels: &[(i64, i64)]) -> bool {
     match step_labels {
         [] => false,
-        [(iteration, order)] => !(*iteration == 1 && *order >= 0),
+        // Static fields written by mefikit or external MED tools conventionally
+        // use iteration 0 or 1 with a non-negative order. A single-step time
+        // series is only recognized unambiguously through the mefikit absent-
+        // substep encoding (NOR < 0), or a non-static iteration label.
+        [(iteration, order)] => !((*iteration == 0 || *iteration == 1) && *order >= 0),
         _ => true,
     }
 }
@@ -3549,6 +3553,18 @@ mod tests {
         let mesh2 = read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_mesh_eq(&mesh, &mesh2);
+    }
+
+    #[test]
+    fn test_med_single_step_field_classification() {
+        assert!(!med_field_is_series(&[]));
+        assert!(!med_field_is_series(&[(0, 0)]));
+        assert!(!med_field_is_series(&[(0, 1)]));
+        assert!(!med_field_is_series(&[(1, 0)]));
+        assert!(!med_field_is_series(&[(1, 1)]));
+        assert!(med_field_is_series(&[(0, -1)]));
+        assert!(med_field_is_series(&[(2, 0)]));
+        assert!(med_field_is_series(&[(0, 0), (1, 1)]));
     }
 
     #[test]

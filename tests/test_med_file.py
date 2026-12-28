@@ -709,6 +709,43 @@ def test_med_update_preserves_groups_when_incoming_omits_them(tmp_path):
     np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [5.0])
 
 
+def test_med_external_static_zero_iteration_is_not_series(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["uP0"] = {"QUAD4": np.array([7.0])}
+    mesh.node_fields["n"] = np.array([1.0, 2.0, 3.0, 4.0])
+    path = tmp_path / "external-static.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    with h5py.File(path, "r+") as handle:
+        for field_name in ("uP0", "n"):
+            field = handle["CHA"][field_name]
+            step_name = next(iter(field))
+            step = field[step_name]
+            step.attrs.create("NDT", np.int64(0))
+            step.attrs.create("NOR", np.int64(0))
+            step.attrs.create("PDT", np.float64(0.0))
+
+    structure = mf.MeshFile.inspect(str(path))
+    assert structure.fields["uP0"].is_series is False
+    assert structure.fields["uP0"].steps == []
+    assert structure.fields["n"].is_series is False
+    assert structure.fields["n"].steps == []
+
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    assert set(loaded.fields) == {"uP0"}
+    assert set(loaded.node_fields) == {"n"}
+    assert list(loaded.time_series) == []
+    np.testing.assert_allclose(loaded.fields["uP0"].values()["QUAD4"], [7.0])
+    np.testing.assert_allclose(
+        np.asarray(loaded.node_fields["n"].numpy()).ravel(), [1.0, 2.0, 3.0, 4.0]
+    )
+
+
 def test_med_update_rejects_node_to_cell_field_change(tmp_path):
     coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
     mesh = mf.UMesh(coords)
