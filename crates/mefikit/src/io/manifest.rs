@@ -174,14 +174,6 @@ pub enum GroupRecord {
         /// Standard CellData field name.
         field_name: String,
     },
-    /// VTKHDF point mask field.
-    VtkhdfPointMask {
-        /// Standard PointData field name.
-        field_name: String,
-        /// Exact original element membership (canonical element type -> local ids).
-        #[serde(default)]
-        elements: BTreeMap<ElementType, Vec<usize>>,
-    },
 }
 
 /// A single CGNS subregion split record.

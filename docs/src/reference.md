@@ -420,6 +420,10 @@ container.write(
 )
 ```
 
+A VTKHDF `CellData` mask has one 0/1 entry per cell, matching mefikit's
+per-element group membership exactly, including top-dimensional and
+mixed-dimension groups. `PointData` is reserved for node fields.
+
 The resolved mesh timeline is the union of the time-series field steps by
 default, with a warning when fields have different step lists and a documented
 fallback for missing VTKHDF steps (`missing_steps="nan"`, `"previous"`, a
@@ -456,6 +460,12 @@ named by `FamilyName` (including family-associated BCs). Manifest-restored BC
 family annotations remain available through `families_to_groups`, and updating
 a manifestless file preserves both family groups and the own names of
 family-associated subregions.
+
+For VTKHDF, manifest-owned cell masks keep their recorded group names even when
+explicit read options also select them. When updating a file, manifest-recorded
+group conversions are preserved unless explicitly overridden or skipped;
+`default_group` applies only to groups not covered by the manifest or explicit
+`groups` map.
 
 ## Field transfers
 

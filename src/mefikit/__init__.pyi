@@ -80,7 +80,6 @@ __all__ = (
     "Transform",
     "UMesh",
     "VtkhdfCellMask",
-    "VtkhdfPointMask",
     "VtkhdfReadOptions",
     "VtkhdfWriteOptions",
     "X",
@@ -594,11 +593,6 @@ class VtkhdfCellMask:
     def __new__(cls, name: str | None = ...) -> VtkhdfCellMask: ...
 
 @final
-class VtkhdfPointMask:
-    name: str | None
-    def __new__(cls, name: str | None = ...) -> VtkhdfPointMask: ...
-
-@final
 class CgnsReadOptions:
     def __new__(
         cls,
@@ -624,7 +618,6 @@ class VtkhdfReadOptions:
         cls,
         cell_mask_fields: Sequence[str] | None = ...,
         cell_mask_prefix: str | None = ...,
-        point_mask_fields: Sequence[str] | None = ...,
     ) -> VtkhdfReadOptions: ...
 
 @final

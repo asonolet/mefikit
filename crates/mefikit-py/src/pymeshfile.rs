@@ -452,23 +452,6 @@ impl PyVtkhdfCellMask {
     }
 }
 
-#[pyclass(frozen, module = "mefikit.mefipy", skip_from_py_object)]
-#[pyo3(name = "VtkhdfPointMask")]
-#[derive(Clone)]
-pub struct PyVtkhdfPointMask {
-    #[pyo3(get)]
-    pub name: Option<String>,
-}
-
-#[pymethods]
-impl PyVtkhdfPointMask {
-    #[new]
-    #[pyo3(signature = (name=None))]
-    fn new(name: Option<String>) -> Self {
-        Self { name }
-    }
-}
-
 fn parse_vtkhdf_group_target(value: &Bound<'_, PyAny>) -> PyResult<VtkhdfGroupTarget> {
     if value.is_none() {
         return Ok(VtkhdfGroupTarget::Skip);
@@ -477,7 +460,6 @@ fn parse_vtkhdf_group_target(value: &Bound<'_, PyAny>) -> PyResult<VtkhdfGroupTa
         return match s.to_ascii_lowercase().as_str() {
             "skip" => Ok(VtkhdfGroupTarget::Skip),
             "cell_mask" | "mask" => Ok(VtkhdfGroupTarget::CellMask { name: None }),
-            "point_mask" => Ok(VtkhdfGroupTarget::PointMask { name: None }),
             other => Err(PyValueError::new_err(format!(
                 "unknown VTKHDF group target {other:?}"
             ))),
@@ -488,13 +470,8 @@ fn parse_vtkhdf_group_target(value: &Bound<'_, PyAny>) -> PyResult<VtkhdfGroupTa
             name: obj.name.clone(),
         });
     }
-    if let Ok(obj) = value.extract::<PyRef<'_, PyVtkhdfPointMask>>() {
-        return Ok(VtkhdfGroupTarget::PointMask {
-            name: obj.name.clone(),
-        });
-    }
     Err(PyTypeError::new_err(
-        "unsupported VTKHDF group target; use 'skip', VtkhdfCellMask or VtkhdfPointMask",
+        "unsupported VTKHDF group target; use 'skip' or VtkhdfCellMask",
     ))
 }
 
@@ -602,17 +579,12 @@ pub struct PyVtkhdfReadOptions {
 #[pymethods]
 impl PyVtkhdfReadOptions {
     #[new]
-    #[pyo3(signature = (cell_mask_fields=None, cell_mask_prefix=None, point_mask_fields=None))]
-    fn new(
-        cell_mask_fields: Option<Vec<String>>,
-        cell_mask_prefix: Option<String>,
-        point_mask_fields: Option<Vec<String>>,
-    ) -> Self {
+    #[pyo3(signature = (cell_mask_fields=None, cell_mask_prefix=None))]
+    fn new(cell_mask_fields: Option<Vec<String>>, cell_mask_prefix: Option<String>) -> Self {
         Self {
             inner: VtkhdfReadOptions {
                 cell_mask_fields: cell_mask_fields.unwrap_or_default(),
                 cell_mask_prefix,
-                point_mask_fields: point_mask_fields.unwrap_or_default(),
             },
         }
     }

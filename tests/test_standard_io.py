@@ -442,7 +442,7 @@ def test_cgns_heterogeneous_location_timelines_roundtrip(tmp_path):
     )
 
 
-def test_vertex_bc_and_point_mask_top_dim_group_roundtrip(tmp_path):
+def test_vertex_bc_and_vtkhdf_cell_mask_top_dim_group_roundtrip(tmp_path):
     coords = np.array(
         [
             [0.0, 0.0, 0.0],
@@ -468,7 +468,7 @@ def test_vertex_bc_and_point_mask_top_dim_group_roundtrip(tmp_path):
         ),
         (
             "vtkhdf",
-            mf.VtkhdfWriteOptions(groups={"wall": mf.VtkhdfPointMask()}),
+            mf.VtkhdfWriteOptions(groups={"wall": mf.VtkhdfCellMask()}),
         ),
     ]:
         path = str(tmp_path / f"topdim.{ext}")
@@ -480,6 +480,54 @@ def test_vertex_bc_and_point_mask_top_dim_group_roundtrip(tmp_path):
         loaded = mf.MeshFile.read(path)["mesh"]
         assert set(loaded.groups) == {"wall"}
         assert list(loaded.groups["wall"].ids()["HEX8"]) == [0]
+
+
+def test_vtkhdf_cell_mask_groups_cover_top_and_mixed_dimensions(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    mesh = _mesh()
+    mesh.groups["top"] = {"QUAD4": [1]}
+    mesh.groups["mixed"] = {"QUAD4": [0], "SEG2": [1]}
+
+    for manifest in (True, False):
+        path = str(tmp_path / f"cell-masks-{manifest}.vtkhdf")
+        container = mf.MeshFile()
+        container["mesh"] = mesh
+        container.write(
+            path,
+            mode="overwrite",
+            options=mf.VtkhdfWriteOptions(
+                groups={
+                    "top": mf.VtkhdfCellMask(),
+                    "mixed": mf.VtkhdfCellMask(),
+                },
+                write_manifest=manifest,
+            ),
+        )
+        read_options = (
+            None
+            if manifest
+            else mf.VtkhdfReadOptions(cell_mask_fields=["group_top", "group_mixed"])
+        )
+        with h5py.File(path, "r") as handle:
+            assert "group_top" in handle["VTKHDF/CellData"]
+            assert "group_mixed" in handle["VTKHDF/CellData"]
+            assert "group_top" not in handle["VTKHDF/PointData"]
+            assert "group_mixed" not in handle["VTKHDF/PointData"]
+            assert set(handle["VTKHDF/PointData"].keys()) == {"temperature"}
+
+        structure = mf.MeshFile.inspect(path, options=read_options)
+        assert set(structure.meshes["mesh"].groups) == {"top", "mixed"}
+        loaded = mf.MeshFile.read(path, options=read_options)["mesh"]
+        assert set(loaded.groups) == {"top", "mixed"}
+        assert sorted(loaded.groups["top"].ids()["QUAD4"]) == [1]
+        assert sorted(loaded.groups["mixed"].ids()["QUAD4"]) == [0]
+        assert sorted(loaded.groups["mixed"].ids()["SEG2"]) == [1]
+
+
+def test_vtkhdf_point_mask_api_is_removed():
+    assert not hasattr(mf, "VtkhdfPointMask")
+    with pytest.raises(TypeError):
+        mf.VtkhdfReadOptions(point_mask_fields=["group_wall"])
 
 
 def test_vtkhdf_previous_fill_before_first_step_is_nan(tmp_path):
@@ -544,6 +592,179 @@ def test_vtkhdf_mask_read_options_merge_with_manifest_and_prefix(tmp_path):
     assert structure2.meshes["mesh"].groups == ["wall"]
     loaded2 = mf.MeshFile.read(path2, options=prefix_options)["mesh"]
     assert set(loaded2.groups) == {"wall"}
+
+
+def test_vtkhdf_manifest_cell_mask_not_reconverted_by_read_options(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["mask_extra"] = {"QUAD4": np.array([1.0])}
+    mesh.groups["outlet"] = {"QUAD4": [0]}
+    path = str(tmp_path / "mask-manifest-options.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.VtkhdfWriteOptions(
+            groups={"outlet": mf.VtkhdfCellMask(name="mask_outlet")}
+        ),
+    )
+
+    for read_options in (
+        mf.VtkhdfReadOptions(cell_mask_fields=["mask_outlet", "mask_extra"]),
+        mf.VtkhdfReadOptions(cell_mask_prefix="mask_"),
+    ):
+        structure = mf.MeshFile.inspect(path, options=read_options)
+        assert set(structure.meshes["mesh"].groups) == {"outlet", "mask_extra"}
+        loaded = mf.MeshFile.read(path, options=read_options)["mesh"]
+        assert set(loaded.groups) == {"outlet", "mask_extra"}
+        assert list(loaded.groups["outlet"].ids()["QUAD4"]) == [0]
+        assert list(loaded.groups["mask_extra"].ids()["QUAD4"]) == [0]
+        assert "mask_outlet" not in loaded.fields
+        assert "mask_extra" not in loaded.fields
+
+
+def test_vtkhdf_update_preserves_manifest_groups_with_explicit_options(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    path = str(tmp_path / "update-groups.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = _mesh()
+    container.write(
+        path,
+        mode="overwrite",
+        options=mf.VtkhdfWriteOptions(
+            groups={
+                "wall": mf.VtkhdfCellMask(name="wall_mask"),
+                "hot": mf.VtkhdfCellMask(name="hot_mask"),
+            }
+        ),
+    )
+
+    def update(options, mutate=None):
+        partial = mf.MeshFile.read(path, {"mesh": {"pressure": None}})
+        if mutate is not None:
+            mutate(partial["mesh"])
+        partial.write(path, mode="update", options=options)
+
+    update(
+        mf.VtkhdfWriteOptions(),
+        lambda mesh: mesh.fields.__setitem__(
+            "pressure", {"QUAD4": np.array([7.0, 8.0])}
+        ),
+    )
+    full = mf.MeshFile.read(path)["mesh"]
+    assert set(full.groups) == {"wall", "hot"}
+    assert sorted(full.groups["wall"].ids()["SEG2"]) == [0]
+    assert sorted(full.groups["hot"].ids()["QUAD4"]) == [1]
+    np.testing.assert_allclose(full.fields["pressure"].values()["QUAD4"], [7.0, 8.0])
+    with h5py.File(path, "r") as handle:
+        cell_data = handle["VTKHDF/CellData"]
+        assert "wall_mask" in cell_data
+        assert "hot_mask" in cell_data
+        assert "group_wall" not in cell_data
+        assert "group_hot" not in cell_data
+
+    update(
+        mf.VtkhdfWriteOptions(
+            groups={"hot": mf.VtkhdfCellMask(name="hot_renamed")},
+            default_group=mf.VtkhdfCellMask(),
+        ),
+        lambda mesh: mesh.groups.__setitem__("new", {"QUAD4": [0]}),
+    )
+    full = mf.MeshFile.read(path)["mesh"]
+    assert set(full.groups) == {"wall", "hot", "new"}
+    assert list(full.groups["wall"].ids()["SEG2"]) == [0]
+    assert list(full.groups["hot"].ids()["QUAD4"]) == [1]
+    assert list(full.groups["new"].ids()["QUAD4"]) == [0]
+    with h5py.File(path, "r") as handle:
+        cell_data = handle["VTKHDF/CellData"]
+        assert "wall_mask" in cell_data
+        assert "hot_renamed" in cell_data
+        assert "hot_mask" not in cell_data
+        assert "group_new" in cell_data
+
+    update(mf.VtkhdfWriteOptions(groups={"wall": "skip"}))
+    full = mf.MeshFile.read(path)["mesh"]
+    assert set(full.groups) == {"hot", "new"}
+    with h5py.File(path, "r") as handle:
+        cell_data = handle["VTKHDF/CellData"]
+        assert "wall_mask" not in cell_data
+        assert "group_wall" not in cell_data
+        assert "hot_renamed" in cell_data
+        assert "group_new" in cell_data
+
+
+def test_vtkhdf_temporal_offsets_are_validated(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    import shutil
+
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    for t, value in [(0.0, 1.0), (1.0, 2.0)]:
+        mesh.time_series["T"].add({"QUAD4": np.array([value])}, time=t)
+    mesh.node_fields["N_step_0_time_0"] = np.full(4, 10.0)
+    mesh.node_fields["N_step_1_time_1"] = np.full(4, 20.0)
+    base_path = str(tmp_path / "offsets-base.vtkhdf")
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(base_path, mode="overwrite")
+
+    cases = [
+        (
+            "cell-truncated",
+            "VTKHDF/Steps/CellDataOffsets/T",
+            "T",
+            [0],
+            "CellDataOffsets/T",
+        ),
+        (
+            "point-truncated",
+            "VTKHDF/Steps/PointDataOffsets/N",
+            "N",
+            [0],
+            "PointDataOffsets/N",
+        ),
+        (
+            "cell-out-of-range",
+            "VTKHDF/Steps/CellDataOffsets/T",
+            "T",
+            [0, 99],
+            "exceeds dataset",
+        ),
+        (
+            "point-out-of-range",
+            "VTKHDF/Steps/PointDataOffsets/N",
+            "N",
+            [0, 99],
+            "exceeds dataset",
+        ),
+        (
+            "cell-decreasing",
+            "VTKHDF/Steps/CellDataOffsets/T",
+            "T",
+            [1, 0],
+            "decreasing",
+        ),
+        (
+            "point-negative",
+            "VTKHDF/Steps/PointDataOffsets/N",
+            "N",
+            [0, -4],
+            "negative",
+        ),
+    ]
+    for name, dataset_path, field, values, match in cases:
+        path = str(tmp_path / f"{name}.vtkhdf")
+        shutil.copyfile(base_path, path)
+        with h5py.File(path, "r+") as handle:
+            del handle[dataset_path]
+            handle.create_dataset(dataset_path, data=np.asarray(values, dtype=np.int64))
+        with pytest.raises(ValueError, match=match):
+            mf.MeshFile.inspect(path)
+        with pytest.raises(ValueError, match=match):
+            mf.MeshFile.read(path, {"mesh": {field: 1}})
 
 
 def test_cgns_scalar_arrays_for_vector_and_tensor_fields(tmp_path):
@@ -912,7 +1133,7 @@ def test_vtkhdf_inspect_num_cells_falls_back_to_types(tmp_path):
     assert mf.MeshFile.read(path)["mesh"].num_elements() == 1
 
 
-def test_vtkhdf_cell_and_point_mask_names_are_independent(tmp_path):
+def test_vtkhdf_cell_mask_and_point_field_names_are_independent(tmp_path):
     h5py = pytest.importorskip("h5py")
     path = str(tmp_path / "mask-names.vtkhdf")
     with h5py.File(path, "w") as handle:

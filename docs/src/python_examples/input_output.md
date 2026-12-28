@@ -113,8 +113,8 @@ CGNS and VTKHDF use standard layouts only:
 - **VTKHDF**: node/cell fields are standard `PointData`/`CellData`; temporal
   data uses the standard `Steps` group and offset tables; composite meshes use
   standard `MultiBlockDataSet` with `Assembly`. Groups are explicitly converted
-  to standard `CellData`/`PointData` 0/1 masks through `VtkhdfWriteOptions`; no
-  custom group datasets are written.
+  to standard `CellData` 0/1 masks through `VtkhdfWriteOptions`; no custom
+  group datasets are written and `PointData` is reserved for node fields.
 
 Mefikit writes a manifest recording these conversions when `write_manifest` is
 enabled (default). Reading a mefikit-written file restores groups, names and

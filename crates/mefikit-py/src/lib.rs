@@ -69,8 +69,7 @@ mod mefipy {
     use super::pymeshfile::{
         PyCgnsBoundaryCondition, PyCgnsFamily, PyCgnsFieldTarget, PyCgnsReadOptions,
         PyCgnsSubRegion, PyCgnsWriteOptions, PyFieldInfo, PyFileStructure, PyMeshFile, PyMeshInfo,
-        PyStepInfo, PyTimelinePolicy, PyVtkhdfCellMask, PyVtkhdfPointMask, PyVtkhdfReadOptions,
-        PyVtkhdfWriteOptions,
+        PyStepInfo, PyTimelinePolicy, PyVtkhdfCellMask, PyVtkhdfReadOptions, PyVtkhdfWriteOptions,
     };
 
     #[pymodule_export]
