@@ -10,8 +10,8 @@ use hdf5_metno::{File, Group};
 
 use super::container::{
     FieldInfo, FieldStepSelection, FieldSupport, FileSelection, FileStructure, MeshFile, MeshInfo,
-    MeshSelection, StepInfo, WriteMode, mesh_field_names, resolve_field_step_selection,
-    validate_field_names, validate_update_geometry, write_atomic,
+    MeshSelection, StepInfo, WriteMode, mesh_field_names, preserve_missing_groups,
+    resolve_field_step_selection, validate_field_names, validate_update_geometry, write_atomic,
 };
 use super::error::MefikitIOError;
 use super::hdf_utils::read_group_attr;
@@ -109,16 +109,7 @@ pub fn write_named_meshes(
                             let existing = med_io::read_mesh_base(&file, mesh_name)?;
                             validate_update_geometry(&existing, mesh, mesh_name)?;
                             let mut merged = mesh.clone();
-                            let incoming_groups: BTreeSet<String> =
-                                merged.group_names().into_iter().collect();
-                            for group_name in existing.group_names() {
-                                if !incoming_groups.contains(&group_name) {
-                                    merged.add_to_group(
-                                        &group_name,
-                                        &existing.group_elements(&group_name),
-                                    );
-                                }
-                            }
+                            preserve_missing_groups(&existing, &mut merged);
                             merged_meshes.push((mesh_name.to_string(), merged));
                         } else {
                             merged_meshes.push((mesh_name.to_string(), mesh.clone()));
@@ -327,7 +318,7 @@ fn inspect_file_handle(file: &File) -> Result<FileStructure, MefikitIOError> {
             .iter()
             .map(|(iteration, order, _, _)| (*iteration, *order))
             .collect();
-        let is_series = med_io::med_field_is_series(&labels);
+        let is_series = med_io::med_field_is_series_in_group(&field_grp, &labels);
         let steps: Vec<StepInfo> = if is_series {
             steps
                 .into_iter()

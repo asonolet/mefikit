@@ -473,6 +473,61 @@ pub(crate) fn validate_field_names(meshes: &[(&str, &UMesh)]) -> Result<(), Mefi
     Ok(())
 }
 
+/// Copies groups present on `existing` that are absent from `merged`.
+pub(crate) fn preserve_missing_groups(existing: &UMesh, merged: &mut UMesh) {
+    let incoming_groups: BTreeSet<String> = merged.group_names().into_iter().collect();
+    for group_name in existing.group_names() {
+        if !incoming_groups.contains(&group_name) {
+            let ids = existing.group_elements(&group_name);
+            merged.add_to_group(&group_name, &ids);
+        }
+    }
+}
+
+/// Merges an incoming update mesh with unloaded fields, node fields and groups
+/// from the existing mesh.
+pub(crate) fn merge_mesh_entries(existing: &UMesh, incoming: &UMesh) -> UMesh {
+    let mut merged = incoming.clone();
+    for (element_type, block) in existing.blocks() {
+        if let Some(target) = merged.element_blocks.get_mut(element_type) {
+            for (name, values) in &block.fields {
+                if !target.fields.contains_key(name) {
+                    target.fields.insert(name.clone(), values.clone());
+                }
+            }
+        }
+    }
+    if let Some(block) = existing.node_block() {
+        for name in block.fields.keys() {
+            if merged.node_field(name).is_none()
+                && let Some(view) = existing.node_field(name)
+            {
+                let _ = merged.set_node_field(name, view.values.to_owned().into_shared());
+            }
+        }
+    }
+    preserve_missing_groups(existing, &mut merged);
+    merged
+}
+
+/// Rejects update-mode rewrites when the existing file contains element types
+/// this reader skipped and the rewrite would silently drop.
+pub(crate) fn reject_unsupported_update_geometry(
+    structure: &FileStructure,
+    format: &str,
+) -> Result<(), MefikitIOError> {
+    for (mesh_name, info) in &structure.meshes {
+        if !info.unsupported_element_types.is_empty() {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "cannot update mesh {mesh_name:?}: the existing {format} file contains unsupported \
+                 element type(s) {:?}; update mode would delete them",
+                info.unsupported_element_types
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Rejects update-mode replacement of an existing mesh whose geometry changed.
 ///
 /// Update mode preserves fields, groups and node fields that are not present in

@@ -18,8 +18,9 @@ use super::cell_index::{
 };
 use super::container::{
     FieldInfo, FieldStepSelection, FieldSupport, FileSelection, FileStructure, MeshFile, MeshInfo,
-    MeshSelection, StepInfo, WriteMode, WriteReport, resolve_field_step_selection,
-    validate_field_names, validate_update_geometry, write_atomic,
+    MeshSelection, StepInfo, WriteMode, WriteReport, merge_mesh_entries,
+    reject_unsupported_update_geometry, resolve_field_step_selection, validate_field_names,
+    validate_update_geometry, write_atomic,
 };
 use super::error::MefikitIOError;
 use super::hdf_utils::{read_group_attr, read_index_array, read_string_data};
@@ -387,10 +388,28 @@ fn add_element_with_id(
     elements.insert_1based(global_1based, element_type, local);
 }
 
-fn is_synthetic_ngon_section(section: &Group) -> bool {
-    let path = section.name();
-    let leaf = path.rsplit('/').next().unwrap_or(path.as_str());
-    leaf.starts_with("NGON_Faces")
+fn phed_face_reference_ids(zone: &Group) -> Result<BTreeSet<i64>, MefikitIOError> {
+    let mut refs = BTreeSet::new();
+    for section in children_with_label(zone, "Elements_t")? {
+        let code = read_element_type(&section)?;
+        if CGNS_MAPPING.to_element(code as u32).ok() != Some(ElementType::PHED) {
+            continue;
+        }
+        for value in read_element_connectivity(&section)? {
+            let face_id = value.checked_abs().ok_or_else(|| {
+                MefikitIOError::MalformedFile(format!("PHED face reference {value} is invalid"))
+            })?;
+            if face_id > 0 {
+                refs.insert(face_id);
+            }
+        }
+    }
+    Ok(refs)
+}
+
+fn pgon_section_all_referenced(range: [i64; 2], phed_face_refs: &BTreeSet<i64>) -> bool {
+    range[1] >= range[0]
+        && (range[0]..=range[1]).all(|global_id| phed_face_refs.contains(&global_id))
 }
 
 fn read_elements(
@@ -401,6 +420,11 @@ fn read_elements(
 ) -> Result<ElementMap, MefikitIOError> {
     let el_group = children_with_label(zone, "Elements_t")?;
     let n_nodes = mesh.coords().nrows();
+    let phed_face_refs = if detect_synthetic_faces {
+        phed_face_reference_ids(zone)?
+    } else {
+        BTreeSet::new()
+    };
     let mut elements = ElementMap::default();
 
     struct OffsetSection {
@@ -427,7 +451,7 @@ fn read_elements(
                 })?;
                 validate_section_offsets(&offsets, n_cells, conn.len(), "PGON")?;
                 let is_synthetic_ngon =
-                    detect_synthetic_faces && is_synthetic_ngon_section(element);
+                    detect_synthetic_faces && pgon_section_all_referenced(range, &phed_face_refs);
                 if !omit_polyhedron_faces && !is_synthetic_ngon {
                     for i in 0..n_cells {
                         let start = offsets[i] as usize;
@@ -1322,7 +1346,6 @@ fn read_time_metadata(base: &Group, zone: &Group) -> Result<Option<SolutionTime>
             }
         }
     }
-    let _ = steps;
     Ok(Some(SolutionTime { by_name }))
 }
 
@@ -2392,16 +2415,21 @@ fn inspect_internal(
                 .as_ref()
                 .is_some_and(|m| m.synthetic_polyhedron_faces);
             let detect_synthetic_faces = manifest_for_base.is_none();
+            let phed_face_refs = if detect_synthetic_faces {
+                phed_face_reference_ids(&zone)?
+            } else {
+                BTreeSet::new()
+            };
             for section in children_with_label(&zone, "Elements_t")? {
                 let code = read_element_type(&section)?;
                 let mapped = CGNS_MAPPING.to_element(code as u32).ok();
+                let range = read_element_range(&section)?;
                 let synthetic_ngon = detect_synthetic_faces
                     && mapped == Some(ElementType::PGON)
-                    && is_synthetic_ngon_section(&section);
+                    && pgon_section_all_referenced(range, &phed_face_refs);
                 if (omit_synthetic_faces || synthetic_ngon) && mapped == Some(ElementType::PGON) {
                     continue;
                 }
-                let range = read_element_range(&section)?;
                 let count = (range[1] - range[0] + 1).max(0) as usize;
                 num_cells += count;
                 match mapped {
@@ -2852,7 +2880,7 @@ fn write_fields_and_time(
     options: &CgnsWriteOptions,
     manifest: &mut MeshManifest,
     report: &mut WriteReport,
-) -> Result<bool, MefikitIOError> {
+) -> Result<(), MefikitIOError> {
     let cell_dim = mesh.topological_dimension().unwrap_or(Dimension::D3);
     let layout = BlockLayout::new(mesh);
     let specs = collect_field_specs(mesh)?;
@@ -3046,7 +3074,7 @@ fn write_fields_and_time(
             write_char_pointer_array(&zid, &name, &rows)?;
         }
     }
-    Ok(!resolved.timeline.is_empty())
+    Ok(())
 }
 
 fn write_groups(
@@ -3274,7 +3302,6 @@ fn write_groups(
             }
         }
     }
-    let _ = report;
     Ok(())
 }
 
@@ -3386,7 +3413,7 @@ fn write_cgns_fresh(
             synthetic_polyhedron_faces,
             ..Default::default()
         };
-        let _has_time = write_fields_and_time(
+        write_fields_and_time(
             &base,
             &zone,
             &view,
@@ -3415,40 +3442,6 @@ fn write_cgns_fresh(
         }
     }
     Ok(report)
-}
-
-fn merge_mesh(existing: &UMesh, incoming: &UMesh) -> UMesh {
-    let mut merged = incoming.clone();
-    // Preserve unloaded cell fields from existing mesh.
-    for (existing_et, existing_block) in existing.blocks() {
-        let Some(target) = merged.element_blocks.get_mut(existing_et) else {
-            continue;
-        };
-        for (name, values) in &existing_block.fields {
-            if !target.fields.contains_key(name) {
-                target.fields.insert(name.clone(), values.clone());
-            }
-        }
-    }
-    // Preserve unloaded node fields.
-    if let Some(existing_block) = existing.node_block() {
-        for (name, values) in &existing_block.fields {
-            if merged.node_field(name).is_none() {
-                let ids = existing.node_block_ids().unwrap().to_vec();
-                let _ = merged.set_node_field(name, values.clone());
-                let _ = ids;
-            }
-        }
-    }
-    // Preserve groups not explicitly present on the incoming mesh.
-    let incoming_groups: BTreeSet<String> = merged.group_names().into_iter().collect();
-    for group_name in existing.group_names() {
-        if !incoming_groups.contains(&group_name) {
-            let ids = existing.group_elements(&group_name);
-            merged.add_to_group(&group_name, &ids);
-        }
-    }
-    merged
 }
 
 fn merge_update_options(
@@ -3480,15 +3473,7 @@ fn write_cgns_update(
         return write_cgns_fresh(path, meshes, &opts);
     }
     let existing_structure = inspect_internal(path, None)?;
-    for (mesh_name, info) in &existing_structure.meshes {
-        if !info.unsupported_element_types.is_empty() {
-            return Err(MefikitIOError::InvalidMesh(format!(
-                "cannot update mesh {mesh_name:?}: the existing CGNS file contains unsupported \
-                 element type(s) {:?}; update mode would delete them",
-                info.unsupported_element_types
-            )));
-        }
-    }
+    reject_unsupported_update_geometry(&existing_structure, "CGNS")?;
     let manifest = {
         let file = File::open(path)?;
         read_manifest_from_file(&file)?
@@ -3517,7 +3502,7 @@ fn write_cgns_update(
             validate_update_geometry(previous, mesh, name)?;
             merged
                 .meshes
-                .insert(name.to_string(), merge_mesh(previous, mesh));
+                .insert(name.to_string(), merge_mesh_entries(previous, mesh));
         } else {
             merged.meshes.insert(name.to_string(), mesh.clone());
         }

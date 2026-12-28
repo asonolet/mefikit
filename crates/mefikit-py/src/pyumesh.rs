@@ -230,12 +230,15 @@ impl PyUMesh {
         &mut self,
         name: &str,
         field: BTreeMap<String, np::PyReadonlyArray<'_, f64, nd::IxDyn>>,
-    ) {
+    ) -> PyResult<()> {
         let field: BTreeMap<ElementType, _> = field
             .iter()
             .map(|(et, f)| (str_to_etype(et), f.as_array().to_shared()))
             .collect();
-        self.inner.update_field(name, FieldArcD::new(field));
+        self.inner
+            .try_update_field(name, FieldArcD::new(field))
+            .map_err(PyValueError::new_err)?;
+        Ok(())
     }
 
     /// Number of nodes (coordinate rows) of the mesh.

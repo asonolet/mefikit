@@ -17,8 +17,9 @@ use super::cell_index::{
 };
 use super::container::{
     FieldInfo, FieldStepSelection, FieldSupport, FileSelection, FileStructure, MeshFile, MeshInfo,
-    MeshSelection, StepInfo, StepSelection, WriteMode, WriteReport, resolve_field_step_selection,
-    validate_field_names, validate_update_geometry, write_atomic,
+    MeshSelection, StepInfo, StepSelection, WriteMode, WriteReport, merge_mesh_entries,
+    reject_unsupported_update_geometry, resolve_field_step_selection, validate_field_names,
+    validate_update_geometry, write_atomic,
 };
 use super::error::MefikitIOError;
 use super::hdf_utils::read_group_attr;
@@ -372,9 +373,7 @@ fn write_block(
     let mut polyhedron_offsets: Vec<i64> = vec![0];
     let mut has_polyhedron = false;
     let mut cells: Vec<(ElementType, usize)> = Vec::new();
-    let mut element_types = BTreeMap::new();
-    for (et, block_ref) in mesh.blocks() {
-        *element_types.entry(*et).or_insert(0) += block_ref.len();
+    for (_, block_ref) in mesh.blocks() {
         for el in block_ref.iter(mesh.coords()) {
             let conn = el.connectivity();
             let code = VTK_MAPPING.to_code(el.element_type()).ok_or_else(|| {
@@ -573,7 +572,6 @@ fn write_block(
         let Some(first_point) = first_present else {
             continue;
         };
-        let name_at = |point: &TimePoint| super::timeline::field_name(spec, point);
         let Some(first_block) = values_for_point(mesh, spec, first_point, &layout, n_cells) else {
             report.warnings.push(format!(
                 "VTKHDF cannot represent field {:?}; skipped",
@@ -585,7 +583,7 @@ fn write_block(
         let has_missing = resolved.timeline.iter().any(|p| !has_step(spec, p));
         if has_missing && options.missing_steps == MissingStepFill::DropField {
             report.warnings.push(format!(
-                "VTKHF field {:?} has missing timeline steps and was dropped",
+                "VTKHDF field {:?} has missing timeline steps and was dropped",
                 spec.name
             ));
             continue;
@@ -597,21 +595,12 @@ fn write_block(
                 match options.missing_steps {
                     MissingStepFill::Auto | MissingStepFill::NaN => "NaN",
                     MissingStepFill::Previous => "the previous value",
-                    MissingStepFill::Constant(v) => {
-                        let _ = v;
-                        "a constant"
-                    }
+                    MissingStepFill::Constant(_) => "a constant",
                     MissingStepFill::DropField => unreachable!(),
                 }
             ));
         }
-        let n_components: usize = first_block.shape()[1..].iter().product();
         let recorded_trailing_shape = first_block.shape()[1..].to_vec();
-        let mut trailing_shape = first_block.shape()[1..].to_vec();
-        if trailing_shape.is_empty() {
-            trailing_shape.push(1);
-        }
-        let trailing_len = n_components.max(1);
         let mut all = ArrayD::from_elem(
             IxDyn(&{
                 let mut shape = vec![resolved.timeline.len() * n_rows];
@@ -645,7 +634,7 @@ fn write_block(
             let Some(values) = block_values else { continue };
             if values.shape() != first_block.shape() {
                 return Err(MefikitIOError::InvalidMesh(format!(
-                    "VTKHDF field {:?} changes its trailing shape between steps: expected {:?},                      got {:?}",
+                    "VTKHDF field {:?} changes its trailing shape between steps: expected {:?}, got {:?}",
                     spec.name,
                     first_block.shape(),
                     values.shape()
@@ -658,18 +647,12 @@ fn write_block(
             dest.assign(&values);
             prev_block = Some(values);
         }
-        let _ = (trailing_len, trailing_shape, n_components);
         validate_dataset_name(&spec.name)?;
         all = flatten_field_trailing(all)?;
-        let flat_shape = all.shape().to_vec();
-        let writes_shape = if flat_shape.len() == 2 && flat_shape[1] == 1 {
+        if all.ndim() == 2 && all.shape()[1] == 1 {
             // Store pure scalars as 1-D like static scalars.
             all = all.index_axis(Axis(1), 0).to_owned();
-            all.shape().to_vec()
-        } else {
-            flat_shape
-        };
-        let _ = writes_shape;
+        }
         let dataset = parent
             .new_dataset::<f64>()
             .shape(all.shape())
@@ -697,7 +680,6 @@ fn write_block(
                 trailing_shape: recorded_trailing_shape,
             },
         );
-        let _ = name_at;
     }
 
     write_steps_group(block, &resolved.timeline, &offsets_by_kind, has_polyhedron)?;
@@ -739,7 +721,6 @@ fn write_block(
             }
         }
     }
-    let _ = element_types;
     Ok(())
 }
 
@@ -898,13 +879,11 @@ fn validate_vtkhdf_face_offsets(
 
 fn read_block_mesh(
     block: &Group,
-    mesh_name: &str,
     selection: Option<&MeshSelection>,
     options: Option<&VtkhdfReadOptions>,
     manifest: Option<&MeshManifest>,
-    manifest_mesh_name: &str,
 ) -> Result<UMesh, MefikitIOError> {
-    let _timeline = validated_timeline(block, manifest)?;
+    validated_timeline(block, manifest)?;
     let points: Array2<f64> = block.dataset("Points")?.read()?;
     let raw_offsets: Vec<i64> = block
         .dataset("Offsets")?
@@ -1277,8 +1256,6 @@ fn read_block_mesh(
             }
         }
     }
-    let _ = mesh_name;
-    let _ = manifest_mesh_name;
     if !groups.is_empty() {
         mesh.set_groups(groups);
     }
@@ -1749,14 +1726,7 @@ fn read_file_internal(
         }
         let mesh_sel = selection.and_then(|s| s.meshes.get(mesh_name));
         let mesh_manifest = manifest.as_ref().and_then(|m| m.meshes.get(mesh_name));
-        let mesh = read_block_mesh(
-            block,
-            mesh_name,
-            mesh_sel,
-            options,
-            mesh_manifest,
-            mesh_name,
-        )?;
+        let mesh = read_block_mesh(block, mesh_sel, options, mesh_manifest)?;
         meshes.insert(mesh_name.to_string(), mesh);
         Ok(())
     };
@@ -2148,36 +2118,6 @@ pub fn inspect(
 
 // ── update and entry points ──────────────────────────────────────────────────
 
-fn merge_mesh_fields(existing: &UMesh, incoming: &UMesh) -> UMesh {
-    let mut merged = incoming.clone();
-    for (et, block) in existing.blocks() {
-        if let Some(target) = merged.element_blocks.get_mut(et) {
-            for (name, values) in &block.fields {
-                if !target.fields.contains_key(name) {
-                    target.fields.insert(name.clone(), values.clone());
-                }
-            }
-        }
-    }
-    if let Some(block) = existing.node_block() {
-        for name in block.fields.keys() {
-            if merged.node_field(name).is_none()
-                && let Some(view) = existing.node_field(name)
-            {
-                let _ = merged.set_node_field(name, view.values.to_owned().into_shared());
-            }
-        }
-    }
-    let incoming_groups: BTreeSet<String> = merged.group_names().into_iter().collect();
-    for group_name in existing.group_names() {
-        if !incoming_groups.contains(&group_name) {
-            let ids = existing.group_elements(&group_name);
-            merged.add_to_group(&group_name, &ids);
-        }
-    }
-    merged
-}
-
 fn write_vtkhdf_update(
     path: &Path,
     meshes: &[(&str, &UMesh)],
@@ -2188,15 +2128,7 @@ fn write_vtkhdf_update(
         return write_vtkhdf_fresh(path, meshes, &opts);
     }
     let structure = inspect(path, None)?;
-    for (mesh_name, info) in &structure.meshes {
-        if !info.unsupported_element_types.is_empty() {
-            return Err(MefikitIOError::InvalidMesh(format!(
-                "cannot update mesh {mesh_name:?}: the existing VTKHDF file contains unsupported \
-                 element type(s) {:?}; update mode would delete them",
-                info.unsupported_element_types
-            )));
-        }
-    }
+    reject_unsupported_update_geometry(&structure, "VTKHDF")?;
     let manifest = {
         let file = File::open(path)?;
         read_manifest(&file)?
@@ -2258,7 +2190,7 @@ fn write_vtkhdf_update(
             validate_update_geometry(previous, mesh, name)?;
             merged
                 .meshes
-                .insert(name.to_string(), merge_mesh_fields(previous, mesh));
+                .insert(name.to_string(), merge_mesh_entries(previous, mesh));
         } else {
             merged.meshes.insert(name.to_string(), mesh.clone());
         }

@@ -168,7 +168,10 @@
 //!   computation time, `RDT`/`ROR` the reference time. mefikit writes `NDT` as
 //!   the field step label and `NOR` as the optional substep (`-1` when absent
 //!   for a time-series step). A plain/static field uses the conventional
-//!   `(NDT=1, NOR=0, PDT=0)` step.
+//!   `(NDT=1, NOR=0, PDT=0)` step. External static MED files also use `(0, 0)`
+//!   and `(1, 1)` steps; a single-step series with one of those ambiguous
+//!   labels is marked with an extra `MEFIKIT_SERIES` attribute on the field
+//!   group so it round-trips as a time series.
 //! * `NOM` stores one 16-char name per field component: the field name for a
 //!   scalar field, or `V1`, `V2`, … for multi-component fields. It is a
 //!   fixed-ascii attribute of exactly `16 * NCO` bytes.
@@ -691,6 +694,12 @@ const MED_GROUPE_NAME_SIZE: usize = 80;
 /// MED fixed width for the mesh name stored in field `MAI` attributes.
 const MED_MESH_NAME_SIZE: usize = 64;
 
+/// Marker used only when a one-step MED time series uses an NDT/NOR pair
+/// conventionally interpreted as a static field. External MED static fixtures
+/// use (0, 0), (1, 0), and (1, 1), so a single-step series with those labels is
+/// otherwise indistinguishable from a static field.
+const MED_SERIES_MARKER: &str = "MEFIKIT_SERIES";
+
 /// Upper bound on `16 * n_components` for the in-memory `FixedAscii` buffer.
 /// MED caps the number of field components at `MED_NUM_CDT = 32`.
 const MED_NOM_MAX: usize = MED_NOM_LEN * 32;
@@ -893,6 +902,11 @@ pub(crate) fn validate_med_name(kind: &str, name: &str) -> Result<(), MefikitIOE
     if name.is_empty() || name.contains('/') || name.contains('\0') || name == "." || name == ".." {
         return Err(MefikitIOError::Encode(format!(
             "MED {kind} name {name:?} is not a valid HDF5 group name"
+        )));
+    }
+    if !name.is_ascii() {
+        return Err(MefikitIOError::Encode(format!(
+            "MED {kind} name {name:?} must contain only ASCII characters; MED fixed-width names are ASCII"
         )));
     }
     let max_len = match kind {
@@ -1163,6 +1177,11 @@ fn write_node_field_group(
         write_field_nom_attr(&field_grp, "NOM", &nom_bytes, nom_len)?;
     }
 
+    let marker = group.series
+        && group.steps.len() == 1
+        && med_group_needs_series_marker(true, group.steps[0].step, group.steps[0].nor);
+    set_med_series_marker(&field_grp, marker)?;
+
     let incoming_keys: BTreeSet<String> = group
         .steps
         .iter()
@@ -1325,6 +1344,11 @@ fn write_field_group(
         let nom_len = nom_bytes.len();
         write_field_nom_attr(&field_grp, "NOM", &nom_bytes, nom_len)?;
     }
+
+    let marker = group.series
+        && group.steps.len() == 1
+        && med_group_needs_series_marker(true, group.steps[0].step, group.steps[0].nor);
+    set_med_series_marker(&field_grp, marker)?;
 
     let incoming_keys: BTreeSet<String> = group
         .steps
@@ -2159,19 +2183,43 @@ fn med_substep(order: i64) -> Option<u64> {
     u64::try_from(order).ok()
 }
 
+fn med_is_static_single_step_label(iteration: i64, order: i64) -> bool {
+    matches!((iteration, order), (0, 0) | (1, 0) | (1, 1))
+}
+
 pub(crate) fn med_field_is_series(step_labels: &[(i64, i64)]) -> bool {
     match step_labels {
         [] => false,
         // Static fields written by mefikit or external MED tools conventionally
-        // use iteration 0 or 1 with order 0 (or legacy order 1). Larger positive
-        // orders are explicit substeps and identify a one-step time series. The
-        // (0, 0)/(1, 0) labels remain an inherent MED ambiguity that is resolved
-        // as static to preserve external MED readers' convention.
-        [(iteration, order)] => {
-            !((*iteration == 0 || *iteration == 1) && (*order == 0 || *order == 1))
-        }
+        // use iteration/order labels (0, 0), (1, 0), or (1, 1). A single-step
+        // series using one of those labels carries an explicit marker attribute.
+        [(iteration, order)] => !med_is_static_single_step_label(*iteration, *order),
         _ => true,
     }
+}
+
+pub(crate) fn med_field_is_series_in_group(field_grp: &Group, step_labels: &[(i64, i64)]) -> bool {
+    read_optional_attr::<i64>(field_grp, MED_SERIES_MARKER).is_some_and(|marker| marker != 0)
+        || med_field_is_series(step_labels)
+}
+
+fn set_med_series_marker(field_grp: &Group, present: bool) -> Result<(), MefikitIOError> {
+    if present {
+        match field_grp.attr(MED_SERIES_MARKER) {
+            Ok(attr) => attr.write_scalar(&1i64)?,
+            Err(_) => write_scalar_attr(field_grp, MED_SERIES_MARKER, 1i64)?,
+        }
+    } else if field_grp.attr(MED_SERIES_MARKER).is_ok() {
+        field_grp.delete_attr(MED_SERIES_MARKER)?;
+    }
+    Ok(())
+}
+
+fn med_group_needs_series_marker(series: bool, step: u64, nor: i64) -> bool {
+    series
+        && i64::try_from(step)
+            .map(|iteration| !med_field_is_series(&[(iteration, nor)]))
+            .unwrap_or(false)
 }
 
 fn med_step_number(iteration: i64, file_index: usize) -> u64 {
@@ -2246,7 +2294,7 @@ fn read_node_field(
         .iter()
         .map(|(_, iteration, order, _, _)| (*iteration, *order))
         .collect();
-    let is_series = med_field_is_series(&labels);
+    let is_series = med_field_is_series_in_group(field_grp, &labels);
     let total_steps = steps.len();
     let steps: Vec<(usize, u64, f64, Option<u64>, Group)> = steps
         .into_iter()
@@ -2419,7 +2467,7 @@ pub(crate) fn read_fields_named(
             .iter()
             .map(|(_, iteration, order, _, _)| (*iteration, *order))
             .collect();
-        let is_series = med_field_is_series(&labels);
+        let is_series = med_field_is_series_in_group(&field_grp, &labels);
         let total_steps = steps.len();
         let steps: Vec<FieldStep> = steps
             .into_iter()
@@ -3717,7 +3765,7 @@ mod tests {
     fn test_med_single_step_field_classification() {
         assert!(!med_field_is_series(&[]));
         assert!(!med_field_is_series(&[(0, 0)]));
-        assert!(!med_field_is_series(&[(0, 1)]));
+        assert!(med_field_is_series(&[(0, 1)]));
         assert!(!med_field_is_series(&[(1, 0)]));
         assert!(!med_field_is_series(&[(1, 1)]));
         assert!(med_field_is_series(&[(0, 2)]));

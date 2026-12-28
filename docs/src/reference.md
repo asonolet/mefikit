@@ -353,7 +353,9 @@ iteration/order (`NDT`/`NOR`) order. The MED writer maps the mefikit step label
 to `NDT` and an explicit substep to `NOR`; an absent substep of a time-series
 step is written as `NOR=-1`. On read, negative or missing `NOR` maps to
 `substep=None`, while non-negative `NOR` maps to `substep=Some(NOR)` (including
-`NOR=0`), using only standard MED metadata. CGNS and VTKHDF standard metadata
+`NOR=0`). Single-step series whose `(NDT, NOR)` label matches the conventional
+static labels `(0, 0)`, `(1, 0)` or `(1, 1)` carry a small `MEFIKIT_SERIES`
+marker attribute so they are not confused with external static fields. CGNS and VTKHDF standard metadata
 contain only the chronological timeline/time values; their optional mefikit
 manifest preserves original sparse `step`/`substep` labels for exact mefikit
 round-trip. Reading a standard CGNS or VTKHDF file without a manifest assigns
