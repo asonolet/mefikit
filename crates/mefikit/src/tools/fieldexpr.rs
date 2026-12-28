@@ -513,26 +513,56 @@ impl FieldExpr {
         }
     }
 
+    fn has_element_axis(&self) -> bool {
+        match self {
+            FieldExpr::Array(_) | FieldExpr::Time => false,
+            FieldExpr::BinaryExpr { left, right, .. } => {
+                left.has_element_axis() || right.has_element_axis()
+            }
+            FieldExpr::UnaryExpr { expr, .. } | FieldExpr::Index(expr, _) => {
+                expr.has_element_axis()
+            }
+            _ => true,
+        }
+    }
+
     fn evaluate_with_time<'a>(
         &'a self,
         mesh: &'a UMeshView<'a>,
         dim: Option<Dimension>,
         time: Option<f64>,
     ) -> FieldCowD<'a> {
+        let has_element_axis = self.has_element_axis();
         let result = self.evaluate_inner(mesh, dim, time);
-        if result.0.values().all(|array| array.ndim() > 0) {
+        if has_element_axis && result.0.values().all(|array| array.ndim() > 0) {
             return result;
         }
         let map = result
             .0
             .into_iter()
             .map(|(element_type, array)| {
-                let array = if array.ndim() == 0 {
-                    let len = mesh.block(element_type).map_or(0, |block| block.len());
-                    let value = array.iter().next().copied().unwrap_or(f64::NAN);
-                    nd::ArrayD::from_elem(nd::IxDyn(&[len]), value)
+                let len = mesh.block(element_type).map_or(0, |block| block.len());
+                let array = if has_element_axis {
+                    if array.ndim() == 0 {
+                        let value = array.iter().next().copied().unwrap_or(f64::NAN);
+                        nd::ArrayD::from_elem(nd::IxDyn(&[len]), value)
+                    } else {
+                        array.into_owned()
+                    }
                 } else {
-                    array.into_owned()
+                    let mut shape = Vec::with_capacity(array.ndim() + 1);
+                    shape.push(len);
+                    shape.extend_from_slice(array.shape());
+                    let shape = nd::IxDyn(&shape);
+                    array
+                        .broadcast(shape.clone())
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "cannot broadcast scalar expression result {:?} over {len} elements",
+                                array.shape()
+                            )
+                        })
+                        .to_owned()
                 };
                 (element_type, array)
             })
@@ -563,16 +593,26 @@ impl FieldExpr {
                 left,
                 right,
             } => {
+                let left_has_element_axis = left.has_element_axis();
+                let right_has_element_axis = right.has_element_axis();
                 let left_eval = left.evaluate_inner(mesh, Some(dim), time);
                 let right_eval = right.evaluate_inner(mesh, Some(dim), time);
+                let binary = |op: &dyn Fn(f64, f64) -> f64| {
+                    left_eval
+                        .map_zip_broadcast_axes(
+                            &right_eval,
+                            left_has_element_axis,
+                            right_has_element_axis,
+                            op,
+                        )
+                        .into()
+                };
                 match operator {
-                    BinaryOp::Add => (&left_eval + &right_eval).into(),
-                    BinaryOp::Sub => (&left_eval - &right_eval).into(),
-                    BinaryOp::Mul => (&left_eval * &right_eval).into(),
-                    BinaryOp::Div => (&left_eval / &right_eval).into(),
-                    BinaryOp::Pow => left_eval
-                        .map_zip_broadcast(&right_eval, |a, b| a.powf(b))
-                        .into(),
+                    BinaryOp::Add => binary(&|a, b| a + b),
+                    BinaryOp::Sub => binary(&|a, b| a - b),
+                    BinaryOp::Mul => binary(&|a, b| a * b),
+                    BinaryOp::Div => binary(&|a, b| a / b),
+                    BinaryOp::Pow => binary(&|a, b| a.powf(b)),
                     BinaryOp::MatMul => left_eval.map_matmul(&right_eval).into(),
                 }
             }
@@ -643,17 +683,30 @@ impl FieldExpr {
             // FieldExpr::Phi => mesh.coords().slice(nd::s![.., 2]).to_owned(),
             FieldExpr::Index(expr, index) => {
                 let eval = expr.evaluate_inner(mesh, Some(dim), time);
-                let idx = index[0];
+                let has_element_axis = expr.has_element_axis();
                 FieldOwnedD::new(
                     eval.0
                         .iter()
                         .map(|(k, v)| {
-                            let indexed = if v.ndim() == 0 {
-                                v.to_owned()
-                            } else {
-                                v.index_axis(nd::Axis(v.ndim() - 1), idx).to_owned()
-                            };
-                            (*k, indexed)
+                            let mut current = v.view().to_owned();
+                            for &idx in index.iter() {
+                                if current.ndim() == 0
+                                    || (has_element_axis && current.ndim() == 1)
+                                {
+                                    panic!(
+                                        "cannot index scalar field or scalar expression with component index {idx}"
+                                    );
+                                }
+                                let axis = current.ndim() - 1;
+                                let len = current.shape()[axis];
+                                if idx >= len {
+                                    panic!(
+                                        "component index {idx} is out of bounds for component axis of length {len}"
+                                    );
+                                }
+                                current = current.index_axis(nd::Axis(axis), idx).to_owned();
+                            }
+                            (*k, current)
                         })
                         .collect(),
                 )
@@ -730,7 +783,7 @@ pub trait MeshEvalUpdatable: MeshEvaluable {
         name: &str,
         dim: Option<Dimension>,
         expr: FieldExpr,
-    ) -> Option<FieldArcD>;
+    ) -> Result<Option<FieldArcD>, String>;
     /// Evaluates an expression with a time context and stores it as a named field.
     fn eval_update_field_at(
         &mut self,
@@ -738,7 +791,7 @@ pub trait MeshEvalUpdatable: MeshEvaluable {
         dim: Option<Dimension>,
         expr: FieldExpr,
         time: Option<f64>,
-    ) -> Option<FieldArcD>;
+    ) -> Result<Option<FieldArcD>, String>;
 }
 
 impl<N, C, F, G> MeshEvaluable for UMeshBase<N, C, F, G>
@@ -768,7 +821,7 @@ impl MeshEvalUpdatable for UMesh {
         name: &str,
         dim: Option<Dimension>,
         expr: FieldExpr,
-    ) -> Option<FieldArcD> {
+    ) -> Result<Option<FieldArcD>, String> {
         self.eval_update_field_at(name, dim, expr, None)
     }
 
@@ -778,9 +831,9 @@ impl MeshEvalUpdatable for UMesh {
         dim: Option<Dimension>,
         expr: FieldExpr,
         time: Option<f64>,
-    ) -> Option<FieldArcD> {
+    ) -> Result<Option<FieldArcD>, String> {
         let field = self.eval_field_at(dim, expr, time);
-        self.update_field(name, field.into_shared())
+        self.try_update_field(name, field.into_shared())
     }
 }
 
@@ -884,7 +937,7 @@ impl MeshNodeEvalUpdatable for UMesh {
         let previous = self
             .node_field(name)
             .map(|field| field.values.to_owned().into_shared());
-        self.set_node_field(name, values)?;
+        self.try_set_node_field(name, values)?;
         Ok(previous)
     }
 }

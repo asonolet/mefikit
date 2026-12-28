@@ -168,7 +168,7 @@ impl PyNodeFieldsMapping {
                 })?;
             guard
                 .inner
-                .set_node_field(name, values)
+                .try_set_node_field(name, values)
                 .map_err(PyValueError::new_err)
         })
     }
@@ -182,7 +182,7 @@ impl PyNodeFieldsMapping {
                 .into_shared();
             guard
                 .inner
-                .set_node_field(name, values)
+                .try_set_node_field(name, values)
                 .map_err(PyValueError::new_err)
         })
     }
@@ -312,7 +312,7 @@ impl PyNodeFieldsMapping {
             let mut guard = mesh.borrow_mut();
             guard
                 .inner
-                .set_node_field(name, array.into_shared())
+                .try_set_node_field(name, array.into_shared())
                 .map_err(PyValueError::new_err)
         })
     }

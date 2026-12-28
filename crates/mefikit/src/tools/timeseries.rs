@@ -196,16 +196,29 @@ pub fn find_step_index(
     Ok(index)
 }
 
+/// Compares timestamps with signed zero normalized, matching [`TimePoint::same`].
+pub(crate) fn time_cmp(a: f64, b: f64) -> std::cmp::Ordering {
+    let a = if a == 0.0 { 0.0 } else { a };
+    let b = if b == 0.0 { 0.0 } else { b };
+    a.total_cmp(&b)
+}
+
 /// Returns the step whose time is closest to `time`, preferring the lower
 /// `(step, substep)` label when two steps are equidistant.
-pub fn nearest_step(steps: &[TimeStep], time: f64) -> Option<&TimeStep> {
-    steps.iter().min_by(|a, b| {
-        (a.time - time)
-            .abs()
-            .total_cmp(&(b.time - time).abs())
-            .then_with(|| a.step.cmp(&b.step))
-            .then_with(|| a.substep.cmp(&b.substep))
-    })
+pub fn nearest_step(steps: &[TimeStep], time: f64) -> Result<&TimeStep, String> {
+    if !time.is_finite() {
+        return Err(format!("time {time} is not finite"));
+    }
+    steps
+        .iter()
+        .min_by(|a, b| {
+            (a.time - time)
+                .abs()
+                .total_cmp(&(b.time - time).abs())
+                .then_with(|| a.step.cmp(&b.step))
+                .then_with(|| a.substep.cmp(&b.substep))
+        })
+        .ok_or_else(|| "time series has no steps".to_string())
 }
 
 /// Returns the trailing shape shared by every element block of `field`.
@@ -400,8 +413,7 @@ where
             });
         }
         steps.sort_by(|a, b| {
-            a.time
-                .total_cmp(&b.time)
+            time_cmp(a.time, b.time)
                 .then_with(|| a.step.cmp(&b.step))
                 .then_with(|| a.substep.cmp(&b.substep))
         });
@@ -429,7 +441,10 @@ pub fn validate_time_grid(times: &[f64]) -> Result<(), String> {
     if let Some(&t) = times.iter().find(|t| !t.is_finite()) {
         return Err(format!("timestamp {t} is not finite"));
     }
-    if times.windows(2).any(|w| w[1] < w[0]) {
+    if times
+        .windows(2)
+        .any(|w| time_cmp(w[1], w[0]) == std::cmp::Ordering::Less)
+    {
         return Err("init timestamps must be non-decreasing".to_string());
     }
     Ok(())
@@ -443,13 +458,15 @@ pub fn validate_time_change(steps: &[TimeStep], index: usize, time: f64) -> Resu
     if index >= steps.len() {
         return Err(format!("step index {index} is out of range"));
     }
-    if index > 0 && time < steps[index - 1].time {
+    if index > 0 && time_cmp(time, steps[index - 1].time) == std::cmp::Ordering::Less {
         return Err(format!(
             "time {time} would decrease below previous time {}",
             steps[index - 1].time
         ));
     }
-    if index + 1 < steps.len() && time > steps[index + 1].time {
+    if index + 1 < steps.len()
+        && time_cmp(time, steps[index + 1].time) == std::cmp::Ordering::Greater
+    {
         return Err(format!(
             "time {time} would increase above next time {}",
             steps[index + 1].time
@@ -470,6 +487,60 @@ pub struct InitStepSpec<'a> {
 }
 
 impl UMesh {
+    /// Updates a cell field while enforcing the shared trailing shape of
+    /// time-series steps. This is the core checked mutation path used by
+    /// evaluators and bindings.
+    pub fn try_update_field(
+        &mut self,
+        name: &str,
+        field: FieldArcD,
+    ) -> Result<Option<FieldArcD>, String> {
+        if let Some(dim) = field.dimension() {
+            let trailing_shape = field_trailing_shape(&field)?;
+            self.validate_time_series_step_shape(name, dim, &trailing_shape)?;
+        }
+        Ok(self.update_field(name, field))
+    }
+
+    /// Sets a node field while enforcing the shared trailing shape of
+    /// time-series steps.
+    pub fn try_set_node_field(
+        &mut self,
+        name: &str,
+        values: nd::ArcArrayD<f64>,
+    ) -> Result<(), String> {
+        if let Some(key) = FieldKey::parse(name)
+            && values.ndim() > 0
+        {
+            let trailing_shape = values.shape()[1..].to_vec();
+            if let Some(block) = self.node_block() {
+                for (other_name, other) in &block.fields {
+                    if other_name == name {
+                        continue;
+                    }
+                    let Some(other_key) = FieldKey::parse(other_name) else {
+                        continue;
+                    };
+                    if other_key.base != key.base {
+                        continue;
+                    }
+                    let other_shape = if other.ndim() == 0 {
+                        Vec::new()
+                    } else {
+                        other.shape()[1..].to_vec()
+                    };
+                    if other_shape != trailing_shape {
+                        return Err(format!(
+                            "step {name:?} has trailing shape {trailing_shape:?}, but step {other_name:?} of time series {:?} has {other_shape:?}; all steps must share the same shape",
+                            key.base
+                        ));
+                    }
+                }
+            }
+        }
+        self.set_node_field(name, values)
+    }
+
     /// Resolves the dimension of an existing time series, or validates/returns
     /// the requested/default dimension for a new one.
     pub fn time_series_dim(&self, base: &str, dim: Option<Dimension>) -> Result<Dimension, String> {
@@ -604,7 +675,7 @@ impl UMesh {
         match placement {
             TimeSeriesPlacement::Append => {
                 if let Some(last) = steps.last()
-                    && time < last.time
+                    && time_cmp(time, last.time) == std::cmp::Ordering::Less
                 {
                     return Err(format!(
                         "append requires a non-decreasing time: {time} < {}",
@@ -614,7 +685,7 @@ impl UMesh {
             }
             TimeSeriesPlacement::Prepend => {
                 if let Some(first) = steps.first()
-                    && time > first.time
+                    && time_cmp(time, first.time) == std::cmp::Ordering::Greater
                 {
                     return Err(format!(
                         "prepend requires a non-increasing time relative to the first step: {time} > {}",
@@ -631,7 +702,7 @@ impl UMesh {
                 ));
             }
             let compare_to = |other: &TimeStep| {
-                time.total_cmp(&other.time)
+                time_cmp(time, other.time)
                     .then_with(|| step.cmp(&other.step))
                     .then_with(|| substep.cmp(&other.substep))
             };
@@ -659,7 +730,7 @@ impl UMesh {
                 TimeSeriesPlacement::Insert => {
                     if let Some(last_equal_time) = steps
                         .iter()
-                        .filter(|other| time.total_cmp(&other.time) == std::cmp::Ordering::Equal)
+                        .filter(|other| time_cmp(time, other.time) == std::cmp::Ordering::Equal)
                         .max_by(|left, right| {
                             left.step
                                 .cmp(&right.step)
@@ -684,7 +755,9 @@ impl UMesh {
             return Ok((dim, key));
         }
         let equal_time_prepend = placement == TimeSeriesPlacement::Prepend
-            && steps.first().is_some_and(|first| time == first.time);
+            && steps
+                .first()
+                .is_some_and(|first| time_cmp(time, first.time) == std::cmp::Ordering::Equal);
         if equal_time_prepend {
             let first_step = steps.first().expect("checked above").step;
             let Some(mut candidate) = first_step.checked_sub(1) else {
@@ -859,8 +932,7 @@ pub struct WeightedStep {
 fn ordered_steps(steps: &[TimeStep]) -> Vec<&TimeStep> {
     let mut ordered: Vec<&TimeStep> = steps.iter().collect();
     ordered.sort_by(|a, b| {
-        a.time
-            .total_cmp(&b.time)
+        time_cmp(a.time, b.time)
             .then_with(|| a.step.cmp(&b.step))
             .then_with(|| a.substep.cmp(&b.substep))
     });
@@ -1046,8 +1118,7 @@ pub fn integral_weights(
         })
         .collect();
     result.sort_by(|a, b| {
-        a.time
-            .total_cmp(&b.time)
+        time_cmp(a.time, b.time)
             .then_with(|| a.step.cmp(&b.step))
             .then_with(|| a.substep.cmp(&b.substep))
     });

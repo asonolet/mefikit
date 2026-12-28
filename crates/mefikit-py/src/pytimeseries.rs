@@ -271,8 +271,12 @@ impl PyTimeSeries {
             let mesh = self.mesh.bind(py);
             let inner = &mesh.borrow().inner;
             let steps = self.steps_of(inner);
-            let ts = nearest_step(&steps, time).ok_or_else(|| {
-                PyKeyError::new_err(format!("no step in time series '{}'", self.base))
+            let ts = nearest_step(&steps, time).map_err(|err| {
+                if err == "time series has no steps" {
+                    PyKeyError::new_err(format!("no step in time series '{}'", self.base))
+                } else {
+                    PyValueError::new_err(err)
+                }
             })?;
             Ok(self.make_ref(py, ts.name.clone()))
         })

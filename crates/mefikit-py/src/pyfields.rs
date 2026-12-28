@@ -285,17 +285,6 @@ fn etypes_at_dim(inner: &mf::UMesh, dim: Dimension) -> Vec<ElementType> {
         .collect()
 }
 
-fn validate_series_step_shape(
-    mesh: &mf::UMesh,
-    name: &str,
-    dim: Dimension,
-    field: &mf::FieldArcD,
-) -> PyResult<()> {
-    let trailing_shape = field_trailing_shape(field).map_err(PyValueError::new_err)?;
-    mesh.validate_time_series_step_shape(name, dim, &trailing_shape)
-        .map_err(PyValueError::new_err)
-}
-
 fn broadcast_fill(comp: &nd::ArcArrayD<f64>, n_elem: usize) -> PyResult<nd::ArcArrayD<f64>> {
     let mut shape = vec![n_elem];
     shape.extend(comp.shape().iter().copied());
@@ -666,8 +655,8 @@ fn assign_broadcast_at(
             split_element_array(m, dim, arr)?
         };
         let field = mf::FieldArcD::new(map);
-        validate_series_step_shape(m, name, dim, &field)?;
-        m.update_field(name, field);
+        m.try_update_field(name, field)
+            .map_err(PyValueError::new_err)?;
         return Ok(());
     }
     let dim = match forced_dim {
@@ -694,8 +683,8 @@ fn assign_broadcast_at(
         map
     };
     let field = mf::FieldArcD::new(map);
-    validate_series_step_shape(m, name, dim, &field)?;
-    m.update_field(name, field);
+    m.try_update_field(name, field)
+        .map_err(PyValueError::new_err)?;
     Ok(())
 }
 
@@ -705,59 +694,9 @@ fn assign_per_block_at(
     map: BTreeMap<ElementType, nd::ArcArrayD<f64>>,
     forced_dim: Option<Dimension>,
 ) -> PyResult<()> {
-    let mut dims: HashSet<u8> = HashSet::new();
-    for et in map.keys() {
-        dims.insert(u8::from(et.dimension()));
-    }
-    if dims.len() != 1 {
-        return Err(PyValueError::new_err(
-            "all element types in a per-block field must share the same dimension",
-        ));
-    }
-    let dim = map.keys().next().expect("non-empty").dimension();
-    if let Some(fd) = forced_dim
-        && fd != dim
-    {
-        return Err(PyValueError::new_err(format!(
-            "per-block field targets dimension {}, but dimension {} was requested",
-            u8::from(dim),
-            u8::from(fd)
-        )));
-    }
-    let expected_types = etypes_at_dim(m, dim);
-    for et in &expected_types {
-        if !map.contains_key(et) {
-            return Err(PyValueError::new_err(format!(
-                "per-block assignment must cover all '{}' blocks at this dimension",
-                etype_to_str(*et)
-            )));
-        }
-    }
-    let mut comp_tail: Option<Vec<usize>> = None;
-    for (et, arr) in map.iter() {
-        let n = m.block(*et).expect("block exists").len();
-        if arr.ndim() < 1 || arr.shape()[0] != n {
-            return Err(PyValueError::new_err(format!(
-                "block '{}' expects an array with {} elements along its first axis, got shape {:?}",
-                etype_to_str(*et),
-                n,
-                arr.shape()
-            )));
-        }
-        let tail = arr.shape()[1..].to_vec();
-        match &comp_tail {
-            None => comp_tail = Some(tail),
-            Some(prev) if prev != &tail => {
-                return Err(PyValueError::new_err(
-                    "all arrays in a per-block field must share the same trailing shape",
-                ));
-            }
-            _ => {}
-        }
-    }
-    let field = mf::FieldArcD::new(map);
-    validate_series_step_shape(m, name, dim, &field)?;
-    m.update_field(name, field);
+    let field = field_arc_from_per_block(m, map, forced_dim)?;
+    m.try_update_field(name, field)
+        .map_err(PyValueError::new_err)?;
     Ok(())
 }
 
@@ -781,13 +720,11 @@ pub(crate) fn assign_field_at_time(
         FieldValue::Expr(expr) => {
             validate_field_expr_inner(m, &expr, forced_dim, time.is_some())?;
             let field = m.eval_field_at(forced_dim, *expr, time);
-            let dim = field
+            field
                 .dimension()
                 .ok_or_else(|| PyValueError::new_err("cannot store an empty field expression"))?;
-            let trailing_shape = field_trailing_shape(&field).map_err(PyValueError::new_err)?;
-            m.validate_time_series_step_shape(name, dim, &trailing_shape)
+            m.try_update_field(name, field.into_shared())
                 .map_err(PyValueError::new_err)?;
-            m.update_field(name, field.into_shared());
             Ok(())
         }
         FieldValue::Broadcast(arr) => assign_broadcast_at(m, name, &arr, forced_dim),
@@ -1175,24 +1112,41 @@ impl PyFieldRef {
                 }
                 FieldValue::PerBlock(map) => {
                     for (et, arr) in map.iter() {
-                        let Some(idxs) = targets.get(et) else {
+                        if !targets.contains_key(et) {
                             return Err(PyValueError::new_err(format!(
                                 "block '{}' does not intersect the selection",
                                 etype_to_str(*et)
                             )));
-                        };
-                        if arr.shape()[0] != idxs.len() {
+                        }
+                        let idxs = targets.get(et).expect("targets checked above");
+                        if arr.ndim() < 1 || arr.shape()[0] != idxs.len() {
                             return Err(PyValueError::new_err(format!(
-                                "block '{}' expects {} selected values, got {}",
+                                "block '{}' expects {} selected values, got shape {:?}",
                                 etype_to_str(*et),
                                 idxs.len(),
-                                arr.shape()[0]
+                                arr.shape()
+                            )));
+                        }
+                        let trailing = arr.shape()[1..].to_vec();
+                        if trailing != comp_shape {
+                            return Err(PyValueError::new_err(format!(
+                                "block '{}' values have trailing shape {:?}, expected {:?}",
+                                etype_to_str(*et),
+                                trailing,
+                                comp_shape
+                            )));
+                        }
+                    }
+                    for et in targets.keys() {
+                        if !map.contains_key(et) {
+                            return Err(PyValueError::new_err(format!(
+                                "per-block assignment must cover selected block '{}'",
+                                etype_to_str(*et)
                             )));
                         }
                     }
                     let rows = map
                         .into_iter()
-                        .filter(|(et, _)| targets.contains_key(et))
                         .map(|(et, arr)| (et, arr.into_owned()))
                         .collect();
                     RowSource::Rows(rows)

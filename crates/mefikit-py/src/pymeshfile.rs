@@ -348,7 +348,7 @@ impl PyCgnsBoundaryCondition {
         Ok(Self {
             bc_type: bc_type.to_string(),
             location,
-            family,
+            family: family.filter(|family| !family.is_empty()),
         })
     }
 }
@@ -379,7 +379,9 @@ impl PyCgnsFamily {
     #[new]
     #[pyo3(signature = (bc_type=None))]
     fn new(bc_type: Option<String>) -> Self {
-        Self { bc_type }
+        Self {
+            bc_type: bc_type.filter(|bc_type| !bc_type.is_empty()),
+        }
     }
 }
 
@@ -396,7 +398,9 @@ impl PyCgnsFieldTarget {
     #[new]
     #[pyo3(signature = (name=None))]
     fn new(name: Option<String>) -> Self {
-        Self { name }
+        Self {
+            name: name.filter(|name| !name.is_empty()),
+        }
     }
 }
 
@@ -458,7 +462,9 @@ impl PyVtkhdfCellMask {
     #[new]
     #[pyo3(signature = (name=None))]
     fn new(name: Option<String>) -> Self {
-        Self { name }
+        Self {
+            name: name.filter(|name| !name.is_empty()),
+        }
     }
 }
 
@@ -594,7 +600,7 @@ impl PyVtkhdfReadOptions {
         Self {
             inner: VtkhdfReadOptions {
                 cell_mask_fields: cell_mask_fields.unwrap_or_default(),
-                cell_mask_prefix,
+                cell_mask_prefix: cell_mask_prefix.filter(|prefix| !prefix.is_empty()),
             },
         }
     }

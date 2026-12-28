@@ -468,7 +468,9 @@ impl PyUMesh {
     fn eval_update(&mut self, name: &str, expr: PyField, dim: Option<usize>) -> PyResult<()> {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
         validate_field_expr(&self.inner, &expr.inner, dim)?;
-        self.inner.eval_update_field(name, dim, expr.into());
+        self.inner
+            .eval_update_field(name, dim, expr.into())
+            .map_err(PyValueError::new_err)?;
         Ok(())
     }
 

@@ -98,7 +98,14 @@ pub fn write_named_meshes(
                     validate_update_field_names(meshes, &structure)?;
                     let mut merged_meshes = Vec::with_capacity(meshes.len());
                     for &(mesh_name, mesh) in meshes {
-                        if structure.meshes.contains_key(mesh_name) {
+                        if let Some(info) = structure.meshes.get(mesh_name) {
+                            if !info.unsupported_element_types.is_empty() {
+                                return Err(MefikitIOError::InvalidMesh(format!(
+                                    "cannot update mesh {mesh_name:?}: the existing file contains \
+                                     unsupported element type(s) {:?}; update mode would delete them",
+                                    info.unsupported_element_types
+                                )));
+                            }
                             let existing = med_io::read_mesh_base(&file, mesh_name)?;
                             validate_update_geometry(&existing, mesh, mesh_name)?;
                             let mut merged = mesh.clone();
@@ -244,7 +251,7 @@ fn inspect_file_handle(file: &File) -> Result<FileStructure, MefikitIOError> {
 
     for mesh_name in ensemble.member_names()? {
         let med_mesh = ensemble.group(&mesh_name)?;
-        let space_dimension = med_io::read_scalar_attr_i64(&med_mesh, "ESP")? as usize;
+        let space_dimension = med_io::read_space_dimension(&med_mesh, &mesh_name)?;
         let data_level = mesh_data_level(&med_mesh)?;
         let num_nodes = match data_level.group("NOE").and_then(|noe| noe.dataset("COO")) {
             Ok(ds) => ds.shape().iter().product::<usize>() / space_dimension.max(1),

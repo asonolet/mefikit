@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::MefikitIOError;
 use crate::mesh::{Dimension, UMeshView};
-use crate::tools::timeseries::FieldKey;
+use crate::tools::timeseries::{FieldKey, time_cmp};
 
 /// A time step identified by its mefikit step number and physical time.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -196,6 +196,15 @@ pub fn resolve_timeline(
             point.time
         )));
     }
+    if let TimelinePolicy::FromField(name) = policy
+        && !specs
+            .iter()
+            .any(|spec| spec.is_series && spec.name == *name)
+    {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "timeline reference field {name:?} is not a time series on this mesh"
+        )));
+    }
     let series: Vec<&FieldSpec> = specs.iter().filter(|s| s.is_series).collect();
     if series.is_empty() {
         return Ok(TimelineResolution {
@@ -292,8 +301,7 @@ fn missing_timeline_warnings<'a>(
 
 fn sort_by_time(points: &mut [TimePoint]) {
     points.sort_by(|a, b| {
-        a.time
-            .total_cmp(&b.time)
+        time_cmp(a.time, b.time)
             .then_with(|| a.step.cmp(&b.step))
             .then_with(|| a.substep.cmp(&b.substep))
     });

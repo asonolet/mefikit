@@ -466,7 +466,7 @@ impl WriteOptions {
             repr if repr == MissingStepKind::Nan.repr => MissingStepFill::NaN,
             repr if repr == MissingStepKind::Previous.repr => MissingStepFill::Previous,
             repr if repr == MissingStepKind::Constant.repr => {
-                if !value.is_finite() && !value.is_nan() {
+                if !value.is_finite() {
                     return Err(Error::InvalidArgument(format!(
                         "missing_steps constant {value} is not finite"
                     )));

@@ -92,9 +92,9 @@ impl VtkhdfWriteOptions {
 }
 
 fn validate_dataset_name(name: &str) -> Result<(), MefikitIOError> {
-    if name.is_empty() || name.contains('/') || name.contains('.') {
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
         return Err(MefikitIOError::Encode(format!(
-            "field/group name {name:?} is not a valid VTKHDF dataset name (no '/', no '.')"
+            "field/group name {name:?} is not a valid VTKHDF dataset name (must be non-empty, must not be '.'/'..', and must not contain '/')"
         )));
     }
     Ok(())
@@ -904,6 +904,7 @@ fn read_block_mesh(
     manifest: Option<&MeshManifest>,
     manifest_mesh_name: &str,
 ) -> Result<UMesh, MefikitIOError> {
+    let _timeline = validated_timeline(block, manifest)?;
     let points: Array2<f64> = block.dataset("Points")?.read()?;
     let raw_offsets: Vec<i64> = block
         .dataset("Offsets")?
@@ -1139,7 +1140,10 @@ fn read_block_mesh(
                 converted_cell_masks.insert(f.clone());
             }
         }
-        if let Some(prefix) = &opts.cell_mask_prefix
+        if let Some(prefix) = opts
+            .cell_mask_prefix
+            .as_deref()
+            .filter(|prefix| !prefix.is_empty())
             && let Ok(cd) = block.group("CellData")
         {
             for name in cd.member_names()? {
@@ -1247,7 +1251,8 @@ fn read_block_mesh(
             let selected = opts.cell_mask_fields.contains(&name)
                 || opts
                     .cell_mask_prefix
-                    .as_ref()
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
                     .is_some_and(|p| name.starts_with(p));
             if !selected {
                 continue;
@@ -1361,11 +1366,63 @@ fn read_timeline(block: &Group) -> Result<Vec<TimePoint>, MefikitIOError> {
             MefikitIOError::MalformedFile(format!("VTKHDF Steps/Values is unreadable: {err}"))
         })?
         .to_vec();
+    if let Some((index, time)) = values.iter().enumerate().find(|(_, t)| !t.is_finite()) {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "VTKHDF Steps/Values[{index}] = {time} is not finite"
+        )));
+    }
     Ok(values
         .into_iter()
         .enumerate()
         .map(|(i, t)| TimePoint::new(i as u64, t))
         .collect())
+}
+
+fn validated_timeline(
+    block: &Group,
+    manifest: Option<&MeshManifest>,
+) -> Result<Vec<TimePoint>, MefikitIOError> {
+    let file_timeline = read_timeline(block)?;
+    let Some(manifest) = manifest else {
+        return Ok(file_timeline);
+    };
+    if manifest.timeline.len() != file_timeline.len() {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "VTKHDF manifest timeline has {} step(s) but Steps/Values has {}",
+            manifest.timeline.len(),
+            file_timeline.len()
+        )));
+    }
+    for (index, (manifest_point, file_point)) in manifest
+        .timeline
+        .iter()
+        .zip(file_timeline.iter())
+        .enumerate()
+    {
+        if manifest_point.time != file_point.time {
+            return Err(MefikitIOError::MalformedFile(format!(
+                "VTKHDF manifest timeline[{index}] time {} disagrees with Steps/Values time {}",
+                manifest_point.time, file_point.time
+            )));
+        }
+    }
+    for (field_name, record) in &manifest.fields {
+        for step in &record.steps {
+            let Some(point) = manifest.timeline.get(step.timeline_index) else {
+                return Err(MefikitIOError::MalformedFile(format!(
+                    "VTKHDF manifest field {field_name:?} step {} references missing timeline index {}",
+                    step.step, step.timeline_index
+                )));
+            };
+            if point.step != step.step || point.time != step.time || point.substep != step.substep {
+                return Err(MefikitIOError::MalformedFile(format!(
+                    "VTKHDF manifest field {field_name:?} step {} disagrees with timeline index {}",
+                    step.step, step.timeline_index
+                )));
+            }
+        }
+    }
+    Ok(manifest.timeline.clone())
 }
 
 fn field_steps_for_dataset(
@@ -1866,7 +1923,11 @@ fn inspect_block(
                 groups.push(f.strip_prefix("group_").unwrap_or(f).to_string());
             }
         }
-        if let Some(prefix) = &opts.cell_mask_prefix {
+        if let Some(prefix) = opts
+            .cell_mask_prefix
+            .as_deref()
+            .filter(|prefix| !prefix.is_empty())
+        {
             for name in cd.member_names()? {
                 if name.starts_with(prefix)
                     && !manifest_cell_masks.contains(&name)
@@ -1892,10 +1953,7 @@ fn inspect_block(
         },
     );
 
-    let timeline = match manifest.map(|m| m.timeline.clone()) {
-        Some(timeline) if !timeline.is_empty() => timeline,
-        _ => read_timeline(block)?,
-    };
+    let timeline = validated_timeline(block, manifest)?;
 
     let mut converted_cell_masks: BTreeSet<String> = manifest_cell_masks.clone();
     if let Some(opts) = options {
@@ -1904,7 +1962,10 @@ fn inspect_block(
                 converted_cell_masks.insert(f.clone());
             }
         }
-        if let Some(prefix) = &opts.cell_mask_prefix
+        if let Some(prefix) = opts
+            .cell_mask_prefix
+            .as_deref()
+            .filter(|prefix| !prefix.is_empty())
             && let Ok(cd) = block.group("CellData")
         {
             for name in cd.member_names()? {
@@ -1937,21 +1998,34 @@ fn inspect_block(
                 },
                 &name,
             )?;
+            let offsets_kind = if kind == "cell" {
+                "CellDataOffsets"
+            } else {
+                "PointDataOffsets"
+            };
             if let Some(raw) = &offsets {
-                let (row_count, label) = if kind == "cell" {
-                    (n_cells, "CellDataOffsets")
-                } else {
-                    (num_nodes, "PointDataOffsets")
-                };
+                let row_count = if kind == "cell" { n_cells } else { num_nodes };
                 validate_temporal_offsets(
                     raw,
                     timeline.len(),
                     shape.first().copied().unwrap_or(0),
                     row_count,
-                    &format!("{label}/{name}"),
+                    &format!("{offsets_kind}/{name}"),
                 )?;
             }
             let is_temporal = offsets.is_some();
+            if let Some(record) = manifest.and_then(|m| m.fields.get(&name))
+                && record.is_series != is_temporal
+            {
+                return Err(MefikitIOError::MalformedFile(format!(
+                    "VTKHDF manifest and {offsets_kind}/{name} disagree on whether field {name:?} is temporal"
+                )));
+            }
+            if is_temporal && timeline.is_empty() {
+                return Err(MefikitIOError::MalformedFile(format!(
+                    "VTKHDF {offsets_kind}/{name} exists but Steps/Values is empty"
+                )));
+            }
             let support = if kind == "point" {
                 FieldSupport::Nodes
             } else {
@@ -2113,7 +2187,16 @@ fn write_vtkhdf_update(
         let opts = options.cloned().unwrap_or_default();
         return write_vtkhdf_fresh(path, meshes, &opts);
     }
-    let existing = read_file_internal(path, None, None)?;
+    let structure = inspect(path, None)?;
+    for (mesh_name, info) in &structure.meshes {
+        if !info.unsupported_element_types.is_empty() {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "cannot update mesh {mesh_name:?}: the existing VTKHDF file contains unsupported \
+                 element type(s) {:?}; update mode would delete them",
+                info.unsupported_element_types
+            )));
+        }
+    }
     let manifest = {
         let file = File::open(path)?;
         read_manifest(&file)?
@@ -2123,6 +2206,52 @@ fn write_vtkhdf_update(
         .map(options_from_manifest)
         .unwrap_or_default();
     let opts = merge_update_options(manifest_options, options);
+    let read_options = if manifest.is_none() {
+        let mut read_options = VtkhdfReadOptions::default();
+        for (group, target) in &opts.groups {
+            if let VtkhdfGroupTarget::CellMask { name } = target {
+                let default_name = format!("group_{group}");
+                if !read_options.cell_mask_fields.contains(&default_name) {
+                    read_options.cell_mask_fields.push(default_name);
+                }
+                if let Some(name) = name
+                    && !read_options.cell_mask_fields.contains(name)
+                {
+                    read_options.cell_mask_fields.push(name.clone());
+                }
+            }
+        }
+        if matches!(
+            &opts.default_group,
+            VtkhdfGroupTarget::CellMask { name: None }
+        ) {
+            read_options.cell_mask_prefix = Some("group_".to_string());
+        }
+        Some(read_options)
+    } else {
+        None
+    };
+    let mut existing = read_file_internal(path, None, read_options.as_ref())?;
+    if manifest.is_none() {
+        for (group_name, target) in &opts.groups {
+            if let VtkhdfGroupTarget::CellMask { name } = target {
+                let field_name = name
+                    .clone()
+                    .unwrap_or_else(|| format!("group_{group_name}"));
+                let converted_group = field_name
+                    .strip_prefix("group_")
+                    .unwrap_or(field_name.as_str());
+                if converted_group != group_name.as_str() {
+                    for mesh in existing.meshes.values_mut() {
+                        if mesh.has_group(converted_group) && !mesh.has_group(group_name) {
+                            let ids = mesh.group_elements(converted_group);
+                            mesh.add_to_group(group_name, &ids);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mut merged = existing;
     for &(name, mesh) in meshes {
         if let Some(previous) = merged.meshes.get(name) {

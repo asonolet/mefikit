@@ -383,7 +383,7 @@ pub(crate) fn write_mesh_named(
     let mai = timestep.create_group("MAI")?;
     write_scalar_attr(&mai, "CGT", 1i64)?;
 
-    let (family_numbers, num_to_names) = build_family_plan(mesh);
+    let (family_numbers, num_to_names) = build_family_plan(mesh)?;
 
     for (et, block) in mesh.blocks() {
         write_block(&mai, et, &block.view(), &family_numbers[et])?;
@@ -406,12 +406,12 @@ pub(crate) fn write_mesh_named(
 ///
 /// Returns the per-block family numbers (`0` for cells in no named group) and
 /// the global `family number -> group names` map.
-fn build_family_plan(
-    mesh: &UMeshView,
-) -> (
+type FamilyPlan = (
     BTreeMap<ElementType, Array1<i64>>,
     BTreeMap<i64, Vec<String>>,
-) {
+);
+
+fn build_family_plan(mesh: &UMeshView) -> Result<FamilyPlan, MefikitIOError> {
     let mut signature_to_num: BTreeMap<Vec<String>, i64> = BTreeMap::new();
     let mut num_to_names: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut per_block: BTreeMap<ElementType, Array1<i64>> = BTreeMap::new();
@@ -447,13 +447,32 @@ fn build_family_plan(
             })
             .collect();
 
-        let fam_numbers = block
-            .families()
-            .mapv(|fid| if fid == 0 { 0 } else { local_to_global[&fid] });
+        let mut fam_numbers = Array1::<i64>::zeros(block.len());
+        for (index, &fid) in block.families().iter().enumerate() {
+            if fid == 0 {
+                continue;
+            }
+            let Some(&num) = local_to_global.get(&fid) else {
+                return Err(MefikitIOError::InvalidMesh(format!(
+                    "element block {et:?} references family id {fid} with no matching FAS \
+                     family definition; cannot write MED groups"
+                )));
+            };
+            if let Some(slot) = fam_numbers.get_mut(index) {
+                *slot = num;
+            }
+        }
+        if block.families().len() != block.len() {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "element block {et:?} has {} family ids for {} elements",
+                block.families().len(),
+                block.len()
+            )));
+        }
         per_block.insert(et, fam_numbers);
     }
 
-    (per_block, num_to_names)
+    Ok((per_block, num_to_names))
 }
 
 fn write_nodes(timestep: &Group, coords: &ArrayView2<f64>) -> hdf5_metno::Result<()> {
@@ -663,11 +682,14 @@ fn encode_group_name(name: &str) -> [i8; MED_GROUPE_NAME_SIZE] {
 // Field I/O
 // ---------------------------------------------------------------------------
 
-/// MED fixed-width for component names (16 chars each).
+/// MED fixed width for component names (16 chars each).
 const MED_NOM_LEN: usize = 16;
 
 /// MED fixed width for a group (family) name in the GRO/NOM dataset.
 const MED_GROUPE_NAME_SIZE: usize = 80;
+
+/// MED fixed width for the mesh name stored in field `MAI` attributes.
+const MED_MESH_NAME_SIZE: usize = 64;
 
 /// Upper bound on `16 * n_components` for the in-memory `FixedAscii` buffer.
 /// MED caps the number of field components at `MED_NUM_CDT = 32`.
@@ -698,6 +720,7 @@ struct FieldWriteStep {
 
 struct FieldWriteGroup {
     name: String,
+    series: bool,
     steps: Vec<FieldWriteStep>,
 }
 
@@ -713,6 +736,7 @@ struct NodeFieldWriteStep {
 
 struct NodeFieldWriteGroup {
     name: String,
+    series: bool,
     steps: Vec<NodeFieldWriteStep>,
 }
 
@@ -752,6 +776,7 @@ pub(crate) fn write_fields_named(
             (name.clone(), dim),
             FieldWriteGroup {
                 name,
+                series: false,
                 steps: vec![step],
             },
         );
@@ -784,6 +809,7 @@ pub(crate) fn write_fields_named(
                 (base.clone(), dim),
                 FieldWriteGroup {
                     name: base,
+                    series: true,
                     steps: write_steps,
                 },
             );
@@ -869,11 +895,27 @@ pub(crate) fn validate_med_name(kind: &str, name: &str) -> Result<(), MefikitIOE
             "MED {kind} name {name:?} is not a valid HDF5 group name"
         )));
     }
+    let max_len = match kind {
+        "mesh" => Some(MED_MESH_NAME_SIZE),
+        "group" => Some(MED_GROUPE_NAME_SIZE),
+        _ => None,
+    };
+    if let Some(max_len) = max_len
+        && name.len() > max_len
+    {
+        return Err(MefikitIOError::Encode(format!(
+            "MED {kind} name {name:?} is {} bytes long; MED fixed-width names are at most {max_len} bytes",
+            name.len()
+        )));
+    }
     Ok(())
 }
 
 pub(crate) fn validate_med_names(mesh_name: &str, mesh: &UMeshView) -> Result<(), MefikitIOError> {
     validate_med_name("mesh", mesh_name)?;
+    for group_name in mesh.group_names() {
+        validate_med_name("group", &group_name)?;
+    }
     for (_, block) in mesh.blocks() {
         for name in block.fields.keys() {
             let base = FieldKey::parse(name).map_or_else(|| name.clone(), |key| key.base);
@@ -940,6 +982,7 @@ fn collect_node_fields(
             name.clone(),
             NodeFieldWriteGroup {
                 name,
+                series: false,
                 steps: vec![step],
             },
         );
@@ -987,6 +1030,7 @@ fn collect_node_fields(
                 base.clone(),
                 NodeFieldWriteGroup {
                     name: base,
+                    series: true,
                     steps: write_steps,
                 },
             );
@@ -1119,8 +1163,13 @@ fn write_node_field_group(
         write_field_nom_attr(&field_grp, "NOM", &nom_bytes, nom_len)?;
     }
 
+    let incoming_keys: BTreeSet<String> = group
+        .steps
+        .iter()
+        .map(|step| med_step_key(step.step, step.nor))
+        .collect();
     for child in field_grp.member_names().unwrap_or_default() {
-        if field_grp.group(&child).is_ok() {
+        if field_grp.group(&child).is_ok() && (!group.series || incoming_keys.contains(&child)) {
             let _ = field_grp.unlink(&child);
         }
     }
@@ -1277,8 +1326,13 @@ fn write_field_group(
         write_field_nom_attr(&field_grp, "NOM", &nom_bytes, nom_len)?;
     }
 
+    let incoming_keys: BTreeSet<String> = group
+        .steps
+        .iter()
+        .map(|step| med_step_key(step.step, step.nor))
+        .collect();
     for child in field_grp.member_names().unwrap_or_default() {
-        if field_grp.group(&child).is_ok() {
+        if field_grp.group(&child).is_ok() && (!group.series || incoming_keys.contains(&child)) {
             let _ = field_grp.unlink(&child);
         }
     }
@@ -1557,6 +1611,20 @@ pub(crate) fn read_scalar_attr_i64(
     Ok(val)
 }
 
+/// Reads and validates a MED mesh spatial dimension (`ESP`).
+pub(crate) fn read_space_dimension(
+    med_mesh: &Group,
+    mesh_name: &str,
+) -> Result<usize, MefikitIOError> {
+    let raw = read_scalar_attr_i64(med_mesh, "ESP")?;
+    if !(1..=3).contains(&raw) {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED mesh {mesh_name:?} has invalid ESP={raw}; expected a spatial dimension between 1 and 3"
+        )));
+    }
+    Ok(raw as usize)
+}
+
 pub(crate) fn read_optional_attr<T: hdf5_metno::H5Type>(
     loc: &hdf5_metno::Location,
     name: &str,
@@ -1685,9 +1753,56 @@ fn read_nodal_data(timestep: &Group, dim: usize) -> Result<(usize, Array2<f64>),
     let coo_dataset = noe.dataset("COO")?;
     let interlace = disk_interlace(&coo_dataset);
     let coo: Array1<f64> = coo_dataset.read()?;
+    if !coo.len().is_multiple_of(dim) {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED NOE/COO has {} values, which is not divisible by spatial dimension {dim}",
+            coo.len()
+        )));
+    }
     let n_points = coo.len() / dim;
     let coords = disk_matrix(coo.to_vec(), n_points, dim, interlace)?;
     Ok((n_points, coords))
+}
+
+fn med_node_id(value: i64, n_points: usize, context: &str) -> Result<usize, MefikitIOError> {
+    let node = value
+        .checked_sub(1)
+        .and_then(|zero_based| usize::try_from(zero_based).ok())
+        .ok_or_else(|| {
+            MefikitIOError::MalformedFile(format!("MED {context} node id {value} is invalid"))
+        })?;
+    if node >= n_points {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED {context} node id {value} is out of bounds for {n_points} nodes"
+        )));
+    }
+    Ok(node)
+}
+
+fn med_offset(value: i64, context: &str) -> Result<usize, MefikitIOError> {
+    value
+        .checked_sub(1)
+        .and_then(|zero_based| usize::try_from(zero_based).ok())
+        .ok_or_else(|| {
+            MefikitIOError::MalformedFile(format!("MED {context} offset {value} is invalid"))
+        })
+}
+
+fn validate_non_decreasing_offsets(
+    offsets: &[usize],
+    upper_bound: usize,
+    context: &str,
+) -> Result<(), MefikitIOError> {
+    let mut previous = 0usize;
+    for (index, &offset) in offsets.iter().enumerate() {
+        if offset < previous || offset > upper_bound {
+            return Err(MefikitIOError::MalformedFile(format!(
+                "MED {context} offset[{index}] = {offset} is out of bounds or decreasing"
+            )));
+        }
+        previous = offset;
+    }
+    Ok(())
 }
 
 type RegBlock = (Array2<usize>, Option<Array1<i64>>);
@@ -1696,6 +1811,7 @@ fn read_regular_block(
     mai: &Group,
     med_type_name: &str,
     et: ElementType,
+    n_points: usize,
 ) -> Result<RegBlock, MefikitIOError> {
     let grp = mai.group(med_type_name)?;
     let nod_dataset = grp.dataset("NOD")?;
@@ -1704,10 +1820,18 @@ fn read_regular_block(
     let n_nodes = et.num_nodes().ok_or_else(|| {
         MefikitIOError::MalformedFile("element type has variable node count".into())
     })?;
+    if !nod.len().is_multiple_of(n_nodes) {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED {med_type_name} NOD has {} values, not divisible by {n_nodes} nodes per cell",
+            nod.len()
+        )));
+    }
     let n_cells = nod.len() / n_nodes;
 
-    // 1-based → 0-based.
-    let flat: Vec<usize> = nod.iter().map(|&x| (x - 1) as usize).collect();
+    let flat: Vec<usize> = nod
+        .iter()
+        .map(|&x| med_node_id(x, n_points, med_type_name))
+        .collect::<Result<_, _>>()?;
     let conn = disk_matrix(flat, n_cells, n_nodes, interlace)?;
     // The VTK→MED permutation is self-inverse.
     let conn = reorder_connectivity(&conn.view(), et.med_permutation());
@@ -1723,34 +1847,65 @@ fn read_fam_array(grp: &Group) -> Result<Option<Array1<i64>>, MefikitIOError> {
 
 type PolyBlock = (Array1<usize>, Array1<usize>, Option<Array1<i64>>);
 
-fn read_polygon_block(mai: &Group, med_type_name: &str) -> Result<PolyBlock, MefikitIOError> {
+fn read_polygon_block(
+    mai: &Group,
+    med_type_name: &str,
+    n_points: usize,
+) -> Result<PolyBlock, MefikitIOError> {
     let grp = mai.group(med_type_name)?;
     let nod: Array1<i64> = grp.dataset("NOD")?.read()?;
     let inn: Array1<i64> = grp.dataset("INN")?.read()?;
+    if inn.is_empty() || inn[0] != 1 {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED {med_type_name} INN must start at the 1-based sentinel 1"
+        )));
+    }
 
-    // 1-based → 0-based.
-    let data: Vec<usize> = nod.iter().map(|&x| (x - 1) as usize).collect();
+    let data: Vec<usize> = nod
+        .iter()
+        .map(|&x| med_node_id(x, n_points, med_type_name))
+        .collect::<Result<_, _>>()?;
     // MED INN has n+1 entries for n polygons: [1, end1+1, ..., endN+1].
     // Subtract 1 then drop leading 0 to get mefikit's n-entry cumulative-end offsets.
-    let offsets: Vec<usize> = inn.iter().skip(1).map(|&x| (x - 1) as usize).collect();
+    let offsets: Vec<usize> = inn
+        .iter()
+        .skip(1)
+        .map(|&x| med_offset(x, med_type_name))
+        .collect::<Result<_, _>>()?;
+    validate_non_decreasing_offsets(&offsets, data.len(), med_type_name)?;
 
     let fam = read_fam_array(&grp)?;
 
     Ok((Array1::from_vec(data), Array1::from_vec(offsets), fam))
 }
 
-fn read_polyhedron_block(mai: &Group) -> Result<PolyBlock, MefikitIOError> {
+fn read_polyhedron_block(mai: &Group, n_points: usize) -> Result<PolyBlock, MefikitIOError> {
     let grp = mai.group("POE")?;
     let nod: Array1<i64> = grp.dataset("NOD")?.read()?;
     let inn: Array1<i64> = grp.dataset("INN")?.read()?;
     let ifn: Array1<i64> = grp.dataset("IFN")?.read()?;
+    if inn.is_empty() || inn[0] != 1 || ifn.is_empty() || ifn[0] != 1 {
+        return Err(MefikitIOError::MalformedFile(
+            "MED POE INN and IFN must start at the 1-based sentinel 1".to_string(),
+        ));
+    }
 
-    // 1-based → 0-based for all three arrays.
-    let nod: Vec<usize> = nod.iter().map(|&x| (x - 1) as usize).collect();
+    let nod: Vec<usize> = nod
+        .iter()
+        .map(|&x| med_node_id(x, n_points, "POE"))
+        .collect::<Result<_, _>>()?;
     // MED INN has n_faces+1 entries (leading 1-based sentinel). Convert to 0-based cumulative.
-    let inn: Vec<usize> = inn.iter().map(|&x| (x - 1) as usize).collect();
+    let inn: Vec<usize> = inn
+        .iter()
+        .map(|&x| med_offset(x, "POE INN"))
+        .collect::<Result<_, _>>()?;
     // MED IFN has n_poly+1 entries (leading 1-based sentinel). Convert to 0-based cumulative.
-    let ifn: Vec<usize> = ifn.iter().map(|&x| (x - 1) as usize).collect();
+    let ifn: Vec<usize> = ifn
+        .iter()
+        .map(|&x| med_offset(x, "POE IFN"))
+        .collect::<Result<_, _>>()?;
+    validate_non_decreasing_offsets(&inn, nod.len(), "POE INN")?;
+    validate_non_decreasing_offsets(&ifn, inn.len().saturating_sub(1), "POE IFN")?;
 
     let n_poly = ifn.len() - 1;
 
@@ -1851,7 +2006,7 @@ pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, Mefi
     let med_mesh = ensemble.group(mesh_name)?;
 
     // Spatial dimension.
-    let dim = read_scalar_attr_i64(&med_mesh, "ESP")? as usize;
+    let dim = read_space_dimension(&med_mesh, mesh_name)?;
 
     // Navigate to time-step level. If NOE is not directly under med_mesh,
     // descend into the sole time-step sub-group.
@@ -1873,7 +2028,7 @@ pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, Mefi
     };
 
     // Read coordinates.
-    let (_n_points, coords) = read_nodal_data(&data_level, dim)?;
+    let (n_points, coords) = read_nodal_data(&data_level, dim)?;
 
     let mut mesh = UMesh::new(coords.into_shared());
 
@@ -1903,7 +2058,7 @@ pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, Mefi
 
         let (block, fam) = match et {
             ElementType::PGON => {
-                let (data, offsets, fam) = read_polygon_block(&mai, &med_type_name)?;
+                let (data, offsets, fam) = read_polygon_block(&mai, &med_type_name, n_points)?;
                 let block = ElementBlock::new_poly(
                     et,
                     data.into_shared(),
@@ -1914,7 +2069,7 @@ pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, Mefi
                 (block, fam)
             }
             ElementType::PHED => {
-                let (data, offsets, fam) = read_polyhedron_block(&mai)?;
+                let (data, offsets, fam) = read_polyhedron_block(&mai, n_points)?;
                 let block = ElementBlock::new_poly(
                     et,
                     data.into_shared(),
@@ -1925,7 +2080,7 @@ pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, Mefi
                 (block, fam)
             }
             _ => {
-                let (conn, fam) = read_regular_block(&mai, &med_type_name, et)?;
+                let (conn, fam) = read_regular_block(&mai, &med_type_name, et, n_points)?;
                 let block = ElementBlock::new_regular(et, conn.into_shared(), None, None);
                 (block, fam)
             }
@@ -2008,10 +2163,13 @@ pub(crate) fn med_field_is_series(step_labels: &[(i64, i64)]) -> bool {
     match step_labels {
         [] => false,
         // Static fields written by mefikit or external MED tools conventionally
-        // use iteration 0 or 1 with a non-negative order. A single-step time
-        // series is only recognized unambiguously through the mefikit absent-
-        // substep encoding (NOR < 0), or a non-static iteration label.
-        [(iteration, order)] => !((*iteration == 0 || *iteration == 1) && *order >= 0),
+        // use iteration 0 or 1 with order 0 (or legacy order 1). Larger positive
+        // orders are explicit substeps and identify a one-step time series. The
+        // (0, 0)/(1, 0) labels remain an inherent MED ambiguity that is resolved
+        // as static to preserve external MED readers' convention.
+        [(iteration, order)] => {
+            !((*iteration == 0 || *iteration == 1) && (*order == 0 || *order == 1))
+        }
         _ => true,
     }
 }

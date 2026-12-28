@@ -387,10 +387,17 @@ fn add_element_with_id(
     elements.insert_1based(global_1based, element_type, local);
 }
 
+fn is_synthetic_ngon_section(section: &Group) -> bool {
+    let path = section.name();
+    let leaf = path.rsplit('/').next().unwrap_or(path.as_str());
+    leaf.starts_with("NGON_Faces")
+}
+
 fn read_elements(
     mesh: &mut UMesh,
     zone: &Group,
     omit_polyhedron_faces: bool,
+    detect_synthetic_faces: bool,
 ) -> Result<ElementMap, MefikitIOError> {
     let el_group = children_with_label(zone, "Elements_t")?;
     let n_nodes = mesh.coords().nrows();
@@ -419,7 +426,9 @@ fn read_elements(
                     MefikitIOError::MalformedFile("PGON missing ElementStartOffset".to_string())
                 })?;
                 validate_section_offsets(&offsets, n_cells, conn.len(), "PGON")?;
-                if !omit_polyhedron_faces {
+                let is_synthetic_ngon =
+                    detect_synthetic_faces && is_synthetic_ngon_section(element);
+                if !omit_polyhedron_faces && !is_synthetic_ngon {
                     for i in 0..n_cells {
                         let start = offsets[i] as usize;
                         let end = offsets[i + 1] as usize;
@@ -2172,7 +2181,7 @@ fn read_zone_mesh(
     let coords = read_coordinates(zone, base_dim.phys_dim)?;
     let mut mesh = UMesh::new(coords.into_shared());
     let omit_polyhedron_faces = manifest.is_some_and(|m| m.synthetic_polyhedron_faces);
-    let elements = read_elements(&mut mesh, zone, omit_polyhedron_faces)?;
+    let elements = read_elements(&mut mesh, zone, omit_polyhedron_faces, manifest.is_none())?;
     let cell_dim = Dimension::try_from(base_dim.cell_dim as u8).map_err(MefikitIOError::Parse)?;
 
     let field_meta = collect_cgns_field_steps(zone, time_meta, manifest)?;
@@ -2382,10 +2391,14 @@ fn inspect_internal(
             let omit_synthetic_faces = manifest_for_base
                 .as_ref()
                 .is_some_and(|m| m.synthetic_polyhedron_faces);
+            let detect_synthetic_faces = manifest_for_base.is_none();
             for section in children_with_label(&zone, "Elements_t")? {
                 let code = read_element_type(&section)?;
                 let mapped = CGNS_MAPPING.to_element(code as u32).ok();
-                if omit_synthetic_faces && mapped == Some(ElementType::PGON) {
+                let synthetic_ngon = detect_synthetic_faces
+                    && mapped == Some(ElementType::PGON)
+                    && is_synthetic_ngon_section(&section);
+                if (omit_synthetic_faces || synthetic_ngon) && mapped == Some(ElementType::PGON) {
                     continue;
                 }
                 let range = read_element_range(&section)?;
@@ -3465,6 +3478,16 @@ fn write_cgns_update(
     if !path.exists() {
         let opts = options.cloned().unwrap_or_default();
         return write_cgns_fresh(path, meshes, &opts);
+    }
+    let existing_structure = inspect_internal(path, None)?;
+    for (mesh_name, info) in &existing_structure.meshes {
+        if !info.unsupported_element_types.is_empty() {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "cannot update mesh {mesh_name:?}: the existing CGNS file contains unsupported \
+                 element type(s) {:?}; update mode would delete them",
+                info.unsupported_element_types
+            )));
+        }
     }
     let manifest = {
         let file = File::open(path)?;
