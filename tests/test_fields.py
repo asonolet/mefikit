@@ -281,6 +281,15 @@ def test_field_getitem_selects_component(quad2):
     assert np.allclose(quad2.fields["v0"].values()["QUAD4"].ravel(), [1.0, 3.0])
 
 
+def test_constant_vector_broadcast_is_right_aligned_with_matching_element_count():
+    mesh = mf.build_cmesh([0.0, 1.0, 2.0, 3.0], [0.0, 1.0])
+    values = np.arange(9.0).reshape(3, 3)
+    mesh.fields["V"] = {"QUAD4": values}
+    result = mesh.eval(mf.Field("V") + np.array([10.0, 20.0, 30.0]))["QUAD4"]
+    assert result.shape == (3, 3)
+    np.testing.assert_allclose(result, values + np.array([10.0, 20.0, 30.0]))
+
+
 # --- expressions: matmul / dot ---
 
 

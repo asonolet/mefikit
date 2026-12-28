@@ -738,6 +738,34 @@ def test_mf_t_broadcasts_over_multi_component_fields(quad2):
     np.testing.assert_allclose(s.at(1).values()["QUAD4"], values)
 
 
+def test_mf_t_is_scalar_with_vector_and_scalar_fields(quad2):
+    values = np.arange(4.0).reshape(2, 2)
+    scalar_values = np.array([2.0, 3.0])
+    quad2.fields["V"] = {"QUAD4": values}
+    quad2.fields["S"] = {"QUAD4": scalar_values}
+
+    vec = quad2.time_series["A"].add(mf.T * mf.Field("V"), time=2.0)
+    assert vec.values()["QUAD4"].shape == (2, 2)
+    np.testing.assert_allclose(vec.values()["QUAD4"], 2.0 * values)
+
+    vec_add = quad2.time_series["B"].add(mf.T + mf.Field("V"), time=3.0)
+    assert vec_add.values()["QUAD4"].shape == (2, 2)
+    np.testing.assert_allclose(vec_add.values()["QUAD4"], 3.0 + values)
+
+    scalar = quad2.time_series["C"].add(mf.T * mf.Field("S"), time=4.0)
+    assert scalar.values()["QUAD4"].shape == (2,)
+    np.testing.assert_allclose(scalar.values()["QUAD4"], 4.0 * scalar_values)
+
+    alone = quad2.time_series["D"].add(mf.T, time=5.0)
+    assert alone.values()["QUAD4"].shape == (2,)
+    np.testing.assert_allclose(alone.values()["QUAD4"], [5.0, 5.0])
+
+    quad2.time_series["E"].init([0.0, 1.0], mf.T * mf.Field("V"))
+    for ref, factor in zip(quad2.time_series["E"], [0.0, 1.0], strict=True):
+        assert ref.values()["QUAD4"].shape == (2, 2)
+        np.testing.assert_allclose(ref.values()["QUAD4"], factor * values)
+
+
 def test_mf_t_requires_time_context(quad2):
     quad2.fields["T"] = 1.0
     with pytest.raises(ValueError, match=r"mf\.T"):

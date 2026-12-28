@@ -519,6 +519,33 @@ impl FieldExpr {
         dim: Option<Dimension>,
         time: Option<f64>,
     ) -> FieldCowD<'a> {
+        let result = self.evaluate_inner(mesh, dim, time);
+        if result.0.values().all(|array| array.ndim() > 0) {
+            return result;
+        }
+        let map = result
+            .0
+            .into_iter()
+            .map(|(element_type, array)| {
+                let array = if array.ndim() == 0 {
+                    let len = mesh.block(element_type).map_or(0, |block| block.len());
+                    let value = array.iter().next().copied().unwrap_or(f64::NAN);
+                    nd::ArrayD::from_elem(nd::IxDyn(&[len]), value)
+                } else {
+                    array.into_owned()
+                };
+                (element_type, array)
+            })
+            .collect();
+        FieldOwnedD::new(map).into()
+    }
+
+    fn evaluate_inner<'a>(
+        &'a self,
+        mesh: &'a UMeshView<'a>,
+        dim: Option<Dimension>,
+        time: Option<f64>,
+    ) -> FieldCowD<'a> {
         let dim = match dim {
             Some(d) => d,
             None => infer_dim(mesh, &[self]),
@@ -536,8 +563,8 @@ impl FieldExpr {
                 left,
                 right,
             } => {
-                let left_eval = left.evaluate_with_time(mesh, Some(dim), time);
-                let right_eval = right.evaluate_with_time(mesh, Some(dim), time);
+                let left_eval = left.evaluate_inner(mesh, Some(dim), time);
+                let right_eval = right.evaluate_inner(mesh, Some(dim), time);
                 match operator {
                     BinaryOp::Add => (&left_eval + &right_eval).into(),
                     BinaryOp::Sub => (&left_eval - &right_eval).into(),
@@ -550,7 +577,7 @@ impl FieldExpr {
                 }
             }
             FieldExpr::UnaryExpr { operator, expr } => {
-                let expr_eval = expr.evaluate_with_time(mesh, Some(dim), time);
+                let expr_eval = expr.evaluate_inner(mesh, Some(dim), time);
                 match operator {
                     UnaryOp::Sin => expr_eval.mapv(|x| x.sin()).into(),
                     UnaryOp::Cos => expr_eval.mapv(|x| x.cos()).into(),
@@ -605,13 +632,7 @@ impl FieldExpr {
                 FieldOwnedD::new(
                     elems
                         .iter()
-                        .map(|et| {
-                            let len = mesh
-                                .block(*et)
-                                .expect("dimension filter only yields existing blocks")
-                                .len();
-                            (*et, nd::Array1::from_elem(len, t).into_dyn())
-                        })
+                        .map(|et| (*et, nd::arr0(t).into_dyn()))
                         .collect(),
                 )
                 .into()
@@ -621,14 +642,18 @@ impl FieldExpr {
             // FieldExpr::Theta => mesh.coords().slice(nd::s![.., 1]).to_owned(),
             // FieldExpr::Phi => mesh.coords().slice(nd::s![.., 2]).to_owned(),
             FieldExpr::Index(expr, index) => {
-                let eval = expr.evaluate_with_time(mesh, Some(dim), time);
+                let eval = expr.evaluate_inner(mesh, Some(dim), time);
                 let idx = index[0];
                 FieldOwnedD::new(
                     eval.0
                         .iter()
                         .map(|(k, v)| {
-                            let last = v.ndim() - 1;
-                            (*k, v.index_axis(nd::Axis(last), idx).to_owned())
+                            let indexed = if v.ndim() == 0 {
+                                v.to_owned()
+                            } else {
+                                v.index_axis(nd::Axis(v.ndim() - 1), idx).to_owned()
+                            };
+                            (*k, indexed)
                         })
                         .collect(),
                 )
