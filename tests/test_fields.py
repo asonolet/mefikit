@@ -676,3 +676,14 @@ def test_eval_update_validates_time_series_shape(quad2):
         quad2.eval_update("S_step_1_time_1", mf.Field("V"))
     assert quad2.time_series["S"].times() == [0.0]
     assert "S_step_1_time_1" not in quad2.fields
+
+
+def test_umesh_set_field_validates_time_series_shape(quad2):
+    quad2.time_series["S"].add(1.0, time=0.0)
+    with pytest.raises(ValueError, match="shape"):
+        quad2.set_field(
+            "S_step_1_time_1",
+            {"QUAD4": np.array([[1.0, 2.0], [3.0, 4.0]])},
+        )
+    assert quad2.time_series["S"].times() == [0.0]
+    assert "S_step_1_time_1" not in quad2.fields

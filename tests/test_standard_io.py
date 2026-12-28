@@ -2020,6 +2020,7 @@ def test_vtkhdf_inspect_validates_manifest_timeline_and_values(tmp_path):
 
 
 def test_cgns_manifestless_phed_hides_helper_faces(tmp_path):
+    h5py = pytest.importorskip("h5py")
     mesh = mf.build_cmesh(
         np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3), [0.0, 1.0]
     ).polyze()
@@ -2033,6 +2034,10 @@ def test_cgns_manifestless_phed_hides_helper_faces(tmp_path):
             mode="overwrite",
             options=mf.CgnsWriteOptions(write_manifest=False),
         )
+    with h5py.File(path, "r+") as handle:
+        zone = handle["mesh/mesh"]
+        zone.move("NGON_Faces", "Faces")
+        zone["Faces"].attrs["name"] = np.bytes_("Faces")
     structure = mf.MeshFile.inspect(path)
     assert structure.meshes["mesh"].element_types == {"PHED": mesh.num_elements()}
     loaded = mf.MeshFile.read(path)["mesh"]

@@ -958,3 +958,67 @@ def test_med_connectivity_node_ids_are_bounds_checked(tmp_path, bad_node):
         nod[...] = values
     with pytest.raises(ValueError, match=r"node|connectivity|bounds"):
         mf.MeshFile.read(str(path))
+
+
+@pytest.mark.parametrize(
+    ("field_name", "step", "time", "substep"),
+    [
+        ("T_step_0_time_0_substep_0", 0, 0.0, 0),
+        ("T_step_0_time_0_substep_1", 0, 0.0, 1),
+        ("T_step_1_time_0_substep_0", 1, 0.0, 0),
+        ("T_step_1_time_0_substep_1", 1, 0.0, 1),
+    ],
+)
+def test_med_single_step_series_ambiguous_labels_roundtrip(
+    tmp_path, field_name, step, time, substep
+):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields[field_name] = {"QUAD4": np.array([3.0])}
+    path = tmp_path / f"{field_name}.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    structure = mf.MeshFile.inspect(str(path))
+    field = structure.fields["T"]
+    assert field.is_series is True
+    assert len(field.steps) == 1
+    assert field.steps[0].time == pytest.approx(time)
+    assert field.steps[0].substep == substep
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    assert loaded.time_series["T"].steps() == [step]
+    assert loaded.time_series["T"].substeps() == [substep]
+    assert loaded.time_series["T"].times() == [time]
+    np.testing.assert_allclose(loaded.time_series["T"][0].values()["QUAD4"], [3.0])
+
+
+def test_med_rejects_non_ascii_names(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.groups["café"] = {"QUAD4": [0]}
+    path = tmp_path / "non-ascii-group.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    with pytest.raises(ValueError, match="ASCII"):
+        container.write(str(path))
+    assert not path.exists()
+
+    ascii_mesh = mf.UMesh(coords)
+    ascii_mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    ascii_mesh.fields["température"] = {"QUAD4": np.array([1.0])}
+    field_container = mf.MeshFile()
+    field_container["mesh"] = ascii_mesh
+    field_path = tmp_path / "non-ascii-field.med"
+    with pytest.raises(ValueError, match="ASCII"):
+        field_container.write(str(field_path))
+    assert not field_path.exists()
+
+    mesh_container = mf.MeshFile()
+    mesh_container["mësh"] = ascii_mesh
+    mesh_path = tmp_path / "non-ascii-mesh.med"
+    with pytest.raises(ValueError, match="ASCII"):
+        mesh_container.write(str(mesh_path))
+    assert not mesh_path.exists()
