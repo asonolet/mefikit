@@ -96,12 +96,32 @@ pub fn write_named_meshes(
                 if file.group("ENS_MAA").is_ok() {
                     let structure = inspect_file_handle(&file)?;
                     validate_update_field_names(meshes, &structure)?;
+                    let mut merged_meshes = Vec::with_capacity(meshes.len());
                     for &(mesh_name, mesh) in meshes {
                         if structure.meshes.contains_key(mesh_name) {
                             let existing = med_io::read_mesh_base(&file, mesh_name)?;
                             validate_update_geometry(&existing, mesh, mesh_name)?;
+                            let mut merged = mesh.clone();
+                            let incoming_groups: BTreeSet<String> =
+                                merged.group_names().into_iter().collect();
+                            for group_name in existing.group_names() {
+                                if !incoming_groups.contains(&group_name) {
+                                    merged.add_to_group(
+                                        &group_name,
+                                        &existing.group_elements(&group_name),
+                                    );
+                                }
+                            }
+                            merged_meshes.push((mesh_name.to_string(), merged));
+                        } else {
+                            merged_meshes.push((mesh_name.to_string(), mesh.clone()));
                         }
                     }
+                    let merged_refs: Vec<(&str, &UMesh)> = merged_meshes
+                        .iter()
+                        .map(|(name, mesh)| (name.as_str(), mesh))
+                        .collect();
+                    return write_meshes(&file, &merged_refs);
                 }
                 write_meshes(&file, meshes)
             })

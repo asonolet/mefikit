@@ -683,6 +683,32 @@ def test_med_rejects_invalid_names_before_touching_file(tmp_path):
     assert mf.MeshFile.read(str(path)).keys() == ["mesh"]
 
 
+def test_med_update_preserves_groups_when_incoming_omits_them(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["pressure"] = {"QUAD4": np.array([1.0])}
+    mesh.groups["wall"] = {"QUAD4": [0]}
+    path = tmp_path / "update-groups.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    replacement_mesh = mf.UMesh(coords)
+    replacement_mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp)
+    )
+    replacement_mesh.fields["pressure"] = {"QUAD4": np.array([5.0])}
+    replacement = mf.MeshFile()
+    replacement["mesh"] = replacement_mesh
+    replacement.write(str(path), mode="update")
+
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    assert set(loaded.groups) == {"wall"}
+    assert list(loaded.groups["wall"].ids()["QUAD4"]) == [0]
+    np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [5.0])
+
+
 def test_med_update_rejects_node_to_cell_field_change(tmp_path):
     coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
     mesh = mf.UMesh(coords)
