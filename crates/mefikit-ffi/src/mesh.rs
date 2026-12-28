@@ -737,6 +737,8 @@ impl UMesh {
                     .map(|step| TimeStepInfo {
                         step: step.step,
                         time: step.time,
+                        substep: step.substep.unwrap_or(0),
+                        has_substep: step.substep.is_some(),
                         name: step.name,
                     })
                     .collect()

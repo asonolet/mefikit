@@ -928,10 +928,22 @@ impl PyFieldsMapping {
             if dims.is_empty() {
                 return Err(PyKeyError::new_err(old_name.to_string()));
             }
+            if new_name.is_empty() {
+                return Err(PyValueError::new_err("field name must not be empty"));
+            }
             if !find_instances(inner, new_name).is_empty() {
                 return Err(PyValueError::new_err(format!(
                     "field '{new_name}' already exists"
                 )));
+            }
+            for &dim in &dims {
+                let field = inner
+                    .field(old_name, Some(dim))
+                    .ok_or_else(|| PyKeyError::new_err(old_name.to_string()))?;
+                let trailing_shape = field_trailing_shape(&field).map_err(PyValueError::new_err)?;
+                inner
+                    .validate_time_series_step_shape(new_name, dim, &trailing_shape)
+                    .map_err(PyValueError::new_err)?;
             }
             for dim in dims {
                 let field = inner

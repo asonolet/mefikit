@@ -4,13 +4,17 @@ use std::collections::BTreeMap;
 
 use cxx::CxxVector;
 
+use mefikit::io::{MissingStepFill, TimePoint};
 use mefikit::prelude as mf;
 
 use crate::error::boundary;
 use crate::ffi::bridge::{
-    ElementTypeCount, FileFieldInfo, MeshInfo, OptionalDimension, StepInfo, WriteMode,
+    CgnsBcLocation, CgnsGroupTargetKind, ElementTypeCount, FileFieldInfo, MeshInfo,
+    MissingStepKind, OptionalDimension, StepInfo, SupportKind, VtkhdfGroupTargetKind, WriteMode,
 };
-use crate::ffi::{Error, FileSelection, FileStructure, MeshFile, MeshSelection, UMesh};
+use crate::ffi::{
+    Error, FileSelection, FileStructure, MeshFile, MeshSelection, ReadOptions, UMesh, WriteOptions,
+};
 
 impl FileSelection {
     /// Selects every mesh, field and step.
@@ -169,11 +173,347 @@ impl MeshSelection {
     }
 }
 
+impl ReadOptions {
+    /// Creates CGNS read options.
+    #[must_use]
+    pub fn cgns_read(
+        bc_to_groups: bool,
+        subregions_to_groups: bool,
+        families_to_groups: bool,
+    ) -> Box<Self> {
+        Box::new(Self {
+            inner: mf::ReadOptions::Cgns(mf::CgnsReadOptions {
+                bc_to_groups,
+                subregions_to_groups,
+                families_to_groups,
+            }),
+        })
+    }
+
+    /// Creates VTKHDF read options.
+    #[must_use]
+    pub fn vtkhdf_read() -> Box<Self> {
+        Box::new(Self {
+            inner: mf::ReadOptions::Vtkhdf(mf::VtkhdfReadOptions::default()),
+        })
+    }
+
+    /// Adds one CellData mask field to convert for VTKHDF reads.
+    pub fn add_cell_mask_field(&mut self, field: &str) -> Result<(), Error> {
+        match &mut self.inner {
+            mf::ReadOptions::Vtkhdf(options) => {
+                options.cell_mask_fields.push(field.to_owned());
+                Ok(())
+            }
+            _ => Err(Error::InvalidArgument(
+                "cell mask fields require VTKHDF read options".to_string(),
+            )),
+        }
+    }
+
+    /// Sets the CellData mask prefix to convert for VTKHDF reads.
+    pub fn set_cell_mask_prefix(&mut self, prefix: &str) -> Result<(), Error> {
+        match &mut self.inner {
+            mf::ReadOptions::Vtkhdf(options) => {
+                options.cell_mask_prefix = (!prefix.is_empty()).then(|| prefix.to_owned());
+                Ok(())
+            }
+            _ => Err(Error::InvalidArgument(
+                "cell mask prefix requires VTKHDF read options".to_string(),
+            )),
+        }
+    }
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn cgns_location(location: CgnsBcLocation) -> Result<mf::CgnsBcLocation, Error> {
+    match location.repr {
+        repr if repr == CgnsBcLocation::FaceCenter.repr => Ok(mf::CgnsBcLocation::FaceCenter),
+        repr if repr == CgnsBcLocation::Vertex.repr => Ok(mf::CgnsBcLocation::Vertex),
+        repr => Err(Error::InvalidArgument(format!(
+            "unknown CgnsBcLocation discriminant {repr}"
+        ))),
+    }
+}
+
+fn cgns_target(
+    kind: CgnsGroupTargetKind,
+    bc_type: &str,
+    location: CgnsBcLocation,
+    family: &str,
+    field_name: &str,
+) -> Result<mf::CgnsGroupTarget, Error> {
+    match kind.repr {
+        repr if repr == CgnsGroupTargetKind::Skip.repr => Ok(mf::CgnsGroupTarget::Skip),
+        repr if repr == CgnsGroupTargetKind::BoundaryCondition.repr => {
+            Ok(mf::CgnsGroupTarget::BoundaryCondition {
+                bc_type: bc_type.to_owned(),
+                location: cgns_location(location)?,
+                family: non_empty(family),
+            })
+        }
+        repr if repr == CgnsGroupTargetKind::SubRegion.repr => Ok(mf::CgnsGroupTarget::SubRegion),
+        repr if repr == CgnsGroupTargetKind::Field.repr => Ok(mf::CgnsGroupTarget::Field {
+            name: non_empty(field_name),
+        }),
+        repr if repr == CgnsGroupTargetKind::Family.repr => Ok(mf::CgnsGroupTarget::Family {
+            bc_type: non_empty(bc_type),
+        }),
+        repr => Err(Error::InvalidArgument(format!(
+            "unknown CgnsGroupTargetKind discriminant {repr}"
+        ))),
+    }
+}
+
+fn vtkhdf_target(
+    kind: VtkhdfGroupTargetKind,
+    field_name: &str,
+) -> Result<mf::VtkhdfGroupTarget, Error> {
+    match kind.repr {
+        repr if repr == VtkhdfGroupTargetKind::Skip.repr => Ok(mf::VtkhdfGroupTarget::Skip),
+        repr if repr == VtkhdfGroupTargetKind::CellMask.repr => {
+            Ok(mf::VtkhdfGroupTarget::CellMask {
+                name: non_empty(field_name),
+            })
+        }
+        repr => Err(Error::InvalidArgument(format!(
+            "unknown VtkhdfGroupTargetKind discriminant {repr}"
+        ))),
+    }
+}
+
+impl WriteOptions {
+    /// Creates CGNS write options.
+    #[must_use]
+    pub fn cgns_write(write_manifest: bool) -> Box<Self> {
+        Box::new(Self {
+            inner: mf::WriteOptions::Cgns(mf::CgnsWriteOptions {
+                write_manifest,
+                ..Default::default()
+            }),
+        })
+    }
+
+    /// Creates VTKHDF write options.
+    #[must_use]
+    pub fn vtkhdf_write(write_manifest: bool) -> Box<Self> {
+        Box::new(Self {
+            inner: mf::WriteOptions::Vtkhdf(mf::VtkhdfWriteOptions {
+                write_manifest,
+                ..Default::default()
+            }),
+        })
+    }
+
+    fn set_timeline_policy(&mut self, policy: mf::TimelinePolicy) -> Result<(), Error> {
+        match &mut self.inner {
+            mf::WriteOptions::Cgns(options) => options.timeline = policy,
+            mf::WriteOptions::Vtkhdf(options) => options.timeline = policy,
+            _ => {
+                return Err(Error::InvalidArgument(
+                    "timeline options require CGNS or VTKHDF write options".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Uses the automatic union timeline policy.
+    pub fn set_timeline_auto(&mut self) -> Result<(), Error> {
+        self.set_timeline_policy(mf::TimelinePolicy::AutoUnion)
+    }
+
+    /// Requires all time-series fields to share one step list.
+    pub fn set_timeline_common(&mut self) -> Result<(), Error> {
+        self.set_timeline_policy(mf::TimelinePolicy::RequireCommon)
+    }
+
+    /// Uses the steps of one field as the file timeline.
+    pub fn set_timeline_from_field(&mut self, field: &str) -> Result<(), Error> {
+        self.set_timeline_policy(mf::TimelinePolicy::FromField(field.to_owned()))
+    }
+
+    /// Uses an explicit timeline; substeps use `-1` for absent.
+    pub fn set_timeline_explicit(
+        &mut self,
+        steps: &CxxVector<u64>,
+        times: &CxxVector<f64>,
+        substeps: &CxxVector<i64>,
+    ) -> Result<(), Error> {
+        let steps = steps.as_slice();
+        let times = times.as_slice();
+        let substeps = substeps.as_slice();
+        if steps.len() != times.len() {
+            return Err(Error::InvalidArgument(
+                "explicit timeline steps and times must have the same length".to_string(),
+            ));
+        }
+        if !substeps.is_empty() && substeps.len() != steps.len() {
+            return Err(Error::InvalidArgument(
+                "explicit timeline substeps must be empty or match the step count".to_string(),
+            ));
+        }
+        let mut points = Vec::with_capacity(steps.len());
+        for (index, (&step, &time)) in steps.iter().zip(times).enumerate() {
+            let substep = if substeps.is_empty() {
+                None
+            } else {
+                let raw = substeps[index];
+                if raw < 0 {
+                    None
+                } else {
+                    Some(u64::try_from(raw).map_err(|_| {
+                        Error::InvalidArgument(format!("invalid explicit substep {raw}"))
+                    })?)
+                }
+            };
+            points.push(TimePoint::new(step, time).with_substep(substep));
+        }
+        self.set_timeline_policy(mf::TimelinePolicy::Explicit(points))
+    }
+
+    /// Sets the default CGNS group conversion.
+    pub fn set_default_cgns_group(
+        &mut self,
+        kind: CgnsGroupTargetKind,
+        bc_type: &str,
+        location: CgnsBcLocation,
+        family: &str,
+        field_name: &str,
+    ) -> Result<(), Error> {
+        let target = cgns_target(kind, bc_type, location, family, field_name)?;
+        match &mut self.inner {
+            mf::WriteOptions::Cgns(options) => options.default_group = target,
+            _ => {
+                return Err(Error::InvalidArgument(
+                    "CGNS group targets require CGNS write options".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets one named CGNS group conversion.
+    pub fn set_cgns_group(
+        &mut self,
+        name: &str,
+        kind: CgnsGroupTargetKind,
+        bc_type: &str,
+        location: CgnsBcLocation,
+        family: &str,
+        field_name: &str,
+    ) -> Result<(), Error> {
+        let target = cgns_target(kind, bc_type, location, family, field_name)?;
+        match &mut self.inner {
+            mf::WriteOptions::Cgns(options) => {
+                options.groups.insert(name.to_owned(), target);
+            }
+            _ => {
+                return Err(Error::InvalidArgument(
+                    "CGNS group targets require CGNS write options".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the default VTKHDF group conversion.
+    pub fn set_default_vtkhdf_group(
+        &mut self,
+        kind: VtkhdfGroupTargetKind,
+        field_name: &str,
+    ) -> Result<(), Error> {
+        let target = vtkhdf_target(kind, field_name)?;
+        match &mut self.inner {
+            mf::WriteOptions::Vtkhdf(options) => options.default_group = target,
+            _ => {
+                return Err(Error::InvalidArgument(
+                    "VTKHDF group targets require VTKHDF write options".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets one named VTKHDF group conversion.
+    pub fn set_vtkhdf_group(
+        &mut self,
+        name: &str,
+        kind: VtkhdfGroupTargetKind,
+        field_name: &str,
+    ) -> Result<(), Error> {
+        let target = vtkhdf_target(kind, field_name)?;
+        match &mut self.inner {
+            mf::WriteOptions::Vtkhdf(options) => {
+                options.groups.insert(name.to_owned(), target);
+            }
+            _ => {
+                return Err(Error::InvalidArgument(
+                    "VTKHDF group targets require VTKHDF write options".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the VTKHDF missing-step fill policy.
+    pub fn set_missing_steps(&mut self, kind: MissingStepKind, value: f64) -> Result<(), Error> {
+        let fill = match kind.repr {
+            repr if repr == MissingStepKind::Auto.repr => MissingStepFill::Auto,
+            repr if repr == MissingStepKind::Nan.repr => MissingStepFill::NaN,
+            repr if repr == MissingStepKind::Previous.repr => MissingStepFill::Previous,
+            repr if repr == MissingStepKind::Constant.repr => {
+                if !value.is_finite() && !value.is_nan() {
+                    return Err(Error::InvalidArgument(format!(
+                        "missing_steps constant {value} is not finite"
+                    )));
+                }
+                MissingStepFill::Constant(value)
+            }
+            repr if repr == MissingStepKind::DropField.repr => MissingStepFill::DropField,
+            repr => {
+                return Err(Error::InvalidArgument(format!(
+                    "unknown MissingStepKind discriminant {repr}"
+                )));
+            }
+        };
+        match &mut self.inner {
+            mf::WriteOptions::Vtkhdf(options) => options.missing_steps = fill,
+            _ => {
+                return Err(Error::InvalidArgument(
+                    "missing steps require VTKHDF write options".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl MeshFile {
     /// Reads every selected mesh from a mesh file.
     pub fn read(path: &str, selection: &FileSelection) -> Result<Box<Self>, Error> {
+        Self::read_with_optional_options(path, selection, None)
+    }
+
+    /// Reads every selected mesh with format-specific options.
+    pub fn read_with_options(
+        path: &str,
+        selection: &FileSelection,
+        options: &ReadOptions,
+    ) -> Result<Box<Self>, Error> {
+        Self::read_with_optional_options(path, selection, Some(&options.inner))
+    }
+
+    fn read_with_optional_options(
+        path: &str,
+        selection: &FileSelection,
+        options: Option<&mf::ReadOptions>,
+    ) -> Result<Box<Self>, Error> {
         boundary(|| {
-            let file = mf::MeshFile::read(path, selection.to_core(), None)?;
+            let file = mf::MeshFile::read(path, selection.to_core(), options)?;
             let meshes = file
                 .meshes
                 .into_iter()
@@ -189,8 +529,27 @@ impl MeshFile {
         mesh_name: &str,
         selection: &MeshSelection,
     ) -> Result<Box<UMesh>, Error> {
+        Self::read_mesh_with_optional_options(path, mesh_name, selection, None)
+    }
+
+    /// Reads one named mesh with format-specific options.
+    pub fn read_mesh_with_options(
+        path: &str,
+        mesh_name: &str,
+        selection: &MeshSelection,
+        options: &ReadOptions,
+    ) -> Result<Box<UMesh>, Error> {
+        Self::read_mesh_with_optional_options(path, mesh_name, selection, Some(&options.inner))
+    }
+
+    fn read_mesh_with_optional_options(
+        path: &str,
+        mesh_name: &str,
+        selection: &MeshSelection,
+        options: Option<&mf::ReadOptions>,
+    ) -> Result<Box<UMesh>, Error> {
         boundary(|| {
-            let mesh = mf::MeshFile::read_mesh(path, mesh_name, selection.to_core(), None)?;
+            let mesh = mf::MeshFile::read_mesh(path, mesh_name, selection.to_core(), options)?;
             Ok(Box::new(UMesh::from_core(mesh)))
         })
     }
@@ -208,10 +567,40 @@ impl MeshFile {
         })
     }
 
+    /// Writes one named mesh with format options, returning write warnings.
+    pub fn write_mesh_with_options(
+        path: &str,
+        mesh_name: &str,
+        mode: WriteMode,
+        mesh: &UMesh,
+        options: &WriteOptions,
+    ) -> Result<Vec<String>, Error> {
+        boundary(|| {
+            let report = mefikit::io::write_named_meshes_with_options(
+                path,
+                mode.to_core()?,
+                &[(mesh_name, &mesh.mesh)],
+                Some(&options.inner),
+            )?;
+            Ok(report.warnings)
+        })
+    }
+
     /// Reads file metadata without loading mesh or field arrays.
     pub fn inspect(path: &str) -> Result<Box<FileStructure>, Error> {
         boundary(|| {
             let structure = mf::MeshFile::inspect(path, None)?;
+            Ok(Box::new(FileStructure { structure }))
+        })
+    }
+
+    /// Reads file metadata with format-specific options.
+    pub fn inspect_with_options(
+        path: &str,
+        options: &ReadOptions,
+    ) -> Result<Box<FileStructure>, Error> {
+        boundary(|| {
+            let structure = mf::MeshFile::inspect(path, Some(&options.inner))?;
             Ok(Box::new(FileStructure { structure }))
         })
     }
@@ -234,6 +623,29 @@ impl MeshFile {
                 .collect();
             mefikit::io::write_named_meshes(path, mode.to_core()?, &meshes)?;
             Ok(())
+        })
+    }
+
+    /// Writes this container with format options, returning write warnings.
+    pub fn write_with_options(
+        &self,
+        path: &str,
+        mode: WriteMode,
+        options: &WriteOptions,
+    ) -> Result<Vec<String>, Error> {
+        boundary(|| {
+            let meshes: Vec<(&str, &mf::UMesh)> = self
+                .meshes
+                .iter()
+                .map(|(name, mesh)| (name.as_str(), &mesh.mesh))
+                .collect();
+            let report = mefikit::io::write_named_meshes_with_options(
+                path,
+                mode.to_core()?,
+                &meshes,
+                Some(&options.inner),
+            )?;
+            Ok(report.warnings)
         })
     }
 
@@ -392,16 +804,25 @@ impl From<mf::StepInfo> for StepInfo {
         Self {
             index: info.index,
             time: info.time,
+            substep: info.substep.unwrap_or(0),
+            has_substep: info.substep.is_some(),
         }
     }
 }
 
 impl From<mf::FieldInfo> for FileFieldInfo {
     fn from(info: mf::FieldInfo) -> Self {
+        let (support, dimension) = match info.support {
+            mf::FieldSupport::Cells(dim) => {
+                (SupportKind::Cell, OptionalDimension::from_core(Some(dim)))
+            }
+            mf::FieldSupport::Nodes => (SupportKind::Node, OptionalDimension::Unknown),
+        };
         Self {
             name: info.name,
             mesh_name: info.mesh_name,
-            dimension: OptionalDimension::from_core(info.support.dimension()),
+            support,
+            dimension,
             components: info.components,
             is_series: info.is_series,
             steps: info.steps.into_iter().map(Into::into).collect(),

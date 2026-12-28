@@ -82,11 +82,15 @@ std::vector<std::size_t> ids_of(const rust::Vec<std::size_t> &values) {
   return std::vector<std::size_t>(values.begin(), values.end());
 }
 
-std::string temp_med_path(const char *suffix) {
+std::string temp_path(const char *suffix, const char *extension) {
   const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
   return (std::filesystem::temp_directory_path() /
-          ("mefikit_ffi_" + std::to_string(stamp) + suffix + ".med"))
+          ("mefikit_ffi_" + std::to_string(stamp) + suffix + extension))
       .string();
+}
+
+std::string temp_med_path(const char *suffix) {
+  return temp_path(suffix, ".med");
 }
 
 struct TempFile {
@@ -400,6 +404,67 @@ void test_reorient() {
         "reorient is idempotent");
 }
 
+void test_file_options_and_metadata() {
+  auto mesh = make_grid(1, 0.0, 1.0);
+  mesh->set_field_uniform("pressure", mefikit::ElementType::QUAD4, 1, {2.0});
+  mesh->add_group("wall", mefikit::ElementType::QUAD4, {0});
+
+  auto vtkhdf_write = mefikit::WriteOptions::vtkhdf_write(true);
+  vtkhdf_write->set_vtkhdf_group("wall",
+                                 mefikit::VtkhdfGroupTargetKind::CellMask, "");
+  TempFile vtkhdf{temp_path("_options", ".vtkhdf")};
+  const auto warnings = mefikit::MeshFile::write_mesh_with_options(
+      vtkhdf.path, "mesh", mefikit::WriteMode::Overwrite, *mesh,
+      *vtkhdf_write);
+  check(warnings.empty(), "VTKHDF group write has no warnings");
+  auto structure = mefikit::MeshFile::inspect(vtkhdf.path);
+  check(contains(structure->mesh("mesh").groups, "wall"),
+        "VTKHDF manifest group written");
+  const mefikit::FileFieldInfo pressure = structure->field("pressure");
+  check(pressure.support == mefikit::SupportKind::Cell,
+        "cell field support metadata");
+  check(pressure.dimension == mefikit::OptionalDimension::D2,
+        "cell field dimension metadata");
+  check(!pressure.is_series && pressure.steps.empty(),
+        "static field step metadata");
+
+  auto all = mefikit::FileSelection::all();
+  auto loaded = mefikit::MeshFile::read(vtkhdf.path, *all);
+  check(contains(loaded->mesh("mesh").group_names(), "wall"),
+        "VTKHDF group restored");
+
+  auto cgns_write = mefikit::WriteOptions::cgns_write(true);
+  cgns_write->set_cgns_group(
+      "wall", mefikit::CgnsGroupTargetKind::BoundaryCondition, "BCWall",
+      mefikit::CgnsBcLocation::FaceCenter, "", "");
+  TempFile cgns{temp_path("_options", ".cgns")};
+  mefikit::MeshFile::write_mesh_with_options(
+      cgns.path, "mesh", mefikit::WriteMode::Overwrite, *mesh, *cgns_write);
+  auto cgns_structure = mefikit::MeshFile::inspect(cgns.path);
+  check(contains(cgns_structure->mesh("mesh").groups, "wall"),
+        "CGNS manifest group written");
+
+  auto cgns_read = mefikit::ReadOptions::cgns_read(true, false, false);
+  auto cgns_loaded =
+      mefikit::MeshFile::inspect_with_options(cgns.path, *cgns_read);
+  check(contains(cgns_loaded->mesh("mesh").groups, "wall"),
+        "CGNS read options accepted");
+
+  auto sub_mesh = make_grid(1, 0.0, 1.0);
+  sub_mesh->set_field_uniform("T_step_0_time_0_substep_2",
+                              mefikit::ElementType::QUAD4, 1, {3.0});
+  TempFile substep_file{temp_med_path("_substep")};
+  mefikit::MeshFile::write_mesh(substep_file.path, "mesh",
+                                mefikit::WriteMode::Overwrite, *sub_mesh);
+  auto substep_structure = mefikit::MeshFile::inspect(substep_file.path);
+  const auto substep_field = substep_structure->field("T");
+  check(substep_field.is_series && substep_field.steps.size() == 1,
+        "single-step series metadata");
+  check(substep_field.steps[0].has_substep &&
+            substep_field.steps[0].substep == 2,
+        "MED substep metadata exposed");
+}
+
 void test_node_fields() {
   auto mesh = make_grid(1, 0.0, 1.0);
   check(mesh->node_block_ids().empty(), "fresh mesh has no node fields");
@@ -443,6 +508,7 @@ int main() {
     test_mesh_accessors_and_med();
     test_transfer_matrix();
     test_reorient();
+    test_file_options_and_metadata();
     test_node_fields();
     std::cout << "C++ API: OK\n";
     return 0;

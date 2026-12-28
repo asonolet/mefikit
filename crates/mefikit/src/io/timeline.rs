@@ -188,6 +188,14 @@ pub fn resolve_timeline(
     specs: &[FieldSpec],
     policy: &TimelinePolicy,
 ) -> Result<TimelineResolution, MefikitIOError> {
+    if let TimelinePolicy::Explicit(points) = policy
+        && let Some(point) = points.iter().find(|point| !point.time.is_finite())
+    {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "explicit timeline timestamp {} is not finite",
+            point.time
+        )));
+    }
     let series: Vec<&FieldSpec> = specs.iter().filter(|s| s.is_series).collect();
     if series.is_empty() {
         return Ok(TimelineResolution {

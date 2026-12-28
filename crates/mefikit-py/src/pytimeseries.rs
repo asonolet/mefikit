@@ -394,6 +394,11 @@ impl PyTimeSeries {
     }
 
     pub fn rename(mut slf: PyRefMut<'_, Self>, new_base: &str) -> PyResult<()> {
+        if new_base.is_empty() {
+            return Err(PyValueError::new_err(
+                "time series base name must not be empty",
+            ));
+        }
         Python::attach(|py| {
             let mesh = slf.mesh.bind(py);
             let mut guard = mesh.borrow_mut();

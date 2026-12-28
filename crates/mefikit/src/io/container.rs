@@ -64,7 +64,7 @@ pub struct StepInfo {
 }
 
 /// Where the values of a field live.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FieldSupport {
     /// Element/cell-centered field at a topological dimension.
     Cells(Dimension),
@@ -427,19 +427,22 @@ pub(crate) fn resolve_field_step_selection(
 }
 
 /// Names and supports of fields present on a mesh, used for file-global validation.
-pub(crate) fn mesh_field_names(mesh: &UMesh) -> BTreeSet<(String, Dimension)> {
+pub(crate) fn mesh_field_names(mesh: &UMesh) -> BTreeSet<(String, FieldSupport)> {
     let mut names = BTreeSet::new();
     let base_name = |name: &String| {
         crate::tools::timeseries::FieldKey::parse(name).map_or_else(|| name.clone(), |key| key.base)
     };
     for (element_type, block) in mesh.blocks() {
         for name in block.fields.keys() {
-            names.insert((base_name(name), element_type.dimension()));
+            names.insert((
+                base_name(name),
+                FieldSupport::Cells(element_type.dimension()),
+            ));
         }
     }
     if let Some(block) = mesh.node_block() {
         for name in block.fields.keys() {
-            names.insert((base_name(name), Dimension::D0));
+            names.insert((base_name(name), FieldSupport::Nodes));
         }
     }
     names
@@ -447,16 +450,17 @@ pub(crate) fn mesh_field_names(mesh: &UMesh) -> BTreeSet<(String, Dimension)> {
 
 /// Validates field-name ownership and support/component compatibility for an update.
 pub(crate) fn validate_field_names(meshes: &[(&str, &UMesh)]) -> Result<(), MefikitIOError> {
-    let mut seen: BTreeMap<String, (String, Dimension)> = BTreeMap::new();
+    let mut seen: BTreeMap<String, (String, FieldSupport)> = BTreeMap::new();
     for &(mesh_name, mesh) in meshes {
-        for (field_name, dimension) in mesh_field_names(mesh) {
-            if let Some((previous_mesh, previous_dim)) =
-                seen.insert(field_name.clone(), (mesh_name.to_string(), dimension))
+        for (field_name, support) in mesh_field_names(mesh) {
+            if let Some((previous_mesh, previous_support)) =
+                seen.insert(field_name.clone(), (mesh_name.to_string(), support))
             {
                 if previous_mesh == mesh_name {
                     return Err(MefikitIOError::InvalidMesh(format!(
-                        "field name {field_name:?} is used at dimensions {previous_dim:?} and \
-                         {dimension:?} of mesh {mesh_name:?}; one support per field is supported"
+                        "field name {field_name:?} is used with incompatible dimensions/supports \
+                         {previous_support:?} and {support:?} of mesh {mesh_name:?}; one support \
+                         per field is supported"
                     )));
                 }
                 return Err(MefikitIOError::InvalidMesh(format!(

@@ -459,6 +459,18 @@ where
     }
 }
 
+fn expand_per_element_scalar<'a, T: Clone>(
+    view: nd::ArrayViewD<'a, T>,
+    target_ndim: usize,
+) -> nd::ArrayViewD<'a, T> {
+    let mut expanded = view;
+    while expanded.ndim() < target_ndim {
+        let axis = nd::Axis(expanded.ndim());
+        expanded = expanded.insert_axis(axis);
+    }
+    expanded
+}
+
 fn broadcast_binary_op<S1, S2, T, F, O>(
     lhs: &nd::ArrayBase<S1, nd::IxDyn>,
     rhs: &nd::ArrayBase<S2, nd::IxDyn>,
@@ -470,21 +482,40 @@ where
     T: Clone,
     F: Fn(T, T) -> O + Copy,
 {
-    if lhs.shape() == rhs.shape() {
-        return nd::Zip::from(lhs)
+    let lhs_view = lhs.view().into_dyn();
+    let rhs_view = rhs.view().into_dyn();
+    if lhs_view.shape() == rhs_view.shape() {
+        return nd::Zip::from(&lhs_view)
+            .and(&rhs_view)
+            .map_collect(|a, b| op(a.clone(), b.clone()));
+    }
+
+    let lhs_view = if lhs_view.ndim() == 1
+        && rhs_view.ndim() > 1
+        && lhs_view.shape()[0] == rhs_view.shape()[0]
+    {
+        expand_per_element_scalar(lhs_view, rhs_view.ndim())
+    } else {
+        lhs_view
+    };
+    let rhs_view = if rhs_view.ndim() == 1
+        && lhs_view.ndim() > 1
+        && rhs_view.shape()[0] == lhs_view.shape()[0]
+    {
+        expand_per_element_scalar(rhs_view, lhs_view.ndim())
+    } else {
+        rhs_view
+    };
+
+    if let Some(rhs) = rhs_view.broadcast(lhs_view.raw_dim()) {
+        return nd::Zip::from(&lhs_view)
             .and(rhs)
             .map_collect(|a, b| op(a.clone(), b.clone()));
     }
 
-    if let Some(rhs) = rhs.broadcast(lhs.raw_dim()) {
+    if let Some(lhs) = lhs_view.broadcast(rhs_view.raw_dim()) {
         return nd::Zip::from(lhs)
-            .and(rhs)
-            .map_collect(|a, b| op(a.clone(), b.clone()));
-    }
-
-    if let Some(lhs) = lhs.broadcast(rhs.raw_dim()) {
-        return nd::Zip::from(lhs)
-            .and(rhs)
+            .and(&rhs_view)
             .map_collect(|a, b| op(a.clone(), b.clone()));
     }
 

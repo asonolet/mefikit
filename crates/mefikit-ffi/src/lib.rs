@@ -21,4 +21,7 @@ mod transfer;
 mod types;
 
 pub use error::Error;
-pub use ffi::{FileSelection, FileStructure, MeshFile, MeshSelection, TransferOperator, UMesh};
+pub use ffi::{
+    FileSelection, FileStructure, MeshFile, MeshSelection, ReadOptions, TransferOperator, UMesh,
+    WriteOptions,
+};

@@ -541,3 +541,166 @@ def test_med_preserves_uniform_explicit_substeps(tmp_path):
     assert loaded.substeps() == [0, 0]
     assert loaded.steps() == [0, 1]
     np.testing.assert_allclose([ref.values()["HEX8"][0] for ref in loaded], [1.0, 2.0])
+
+
+def test_med_update_rejects_geometry_change(tmp_path):
+    coords = np.array(
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [2.0, 0.0], [2.0, 1.0]]
+    )
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.uintp)
+    )
+    mesh.fields["pressure"] = {"QUAD4": np.array([1.0, 2.0])}
+    path = tmp_path / "update-geometry.med"
+    original = mf.MeshFile()
+    original["mesh"] = mesh
+    original.write(str(path))
+
+    small = mf.UMesh(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]))
+    small.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    replacement = mf.MeshFile()
+    replacement["mesh"] = small
+    with pytest.raises(ValueError, match="geometry"):
+        replacement.write(str(path), mode="update")
+
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    assert loaded.num_elements() == 2
+    np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [1.0, 2.0])
+
+
+def test_med_failed_update_and_overwrite_preserve_target(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["pressure"] = {"QUAD4": np.array([1.0])}
+    path = tmp_path / "atomic.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    bad_update_mesh = mf.UMesh(coords)
+    bad_update_mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    bad_update_mesh.fields["pressure"] = {"QUAD4": np.array([[2.0, 3.0]])}
+    bad_update = mf.MeshFile()
+    bad_update["mesh"] = bad_update_mesh
+    with pytest.raises(ValueError, match="components"):
+        bad_update.write(str(path), mode="update")
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [1.0])
+
+    bad_overwrite_mesh = mf.UMesh(coords)
+    bad_overwrite_mesh.add_regular_block(
+        "QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp)
+    )
+    bad_overwrite_mesh.fields["T_step_1_time_0"] = {"QUAD4": np.array([1.0])}
+    bad_overwrite_mesh.fields["T_step_1_time_1"] = {"QUAD4": np.array([2.0])}
+    bad_overwrite = mf.MeshFile()
+    bad_overwrite["mesh"] = bad_overwrite_mesh
+    with pytest.raises(ValueError, match="multiple steps"):
+        bad_overwrite.write(str(path), mode="overwrite")
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [1.0])
+
+
+def test_med_update_replaces_stale_step_groups(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["pressure"] = {"QUAD4": np.array([1.0])}
+    path = tmp_path / "stale-steps.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    stale_key = f"{1:020}{1:020}"
+    with h5py.File(path, "r+") as handle:
+        field = handle["CHA/pressure"]
+        old_key = next(iter(field))
+        field.move(old_key, stale_key)
+        field[stale_key].attrs["NOR"] = np.int64(1)
+    structure = mf.MeshFile.inspect(str(path))
+    assert structure.fields["pressure"].is_series is False
+
+    partial = mf.MeshFile.read(str(path), {"mesh": {"pressure": None}})
+    partial["mesh"].fields["pressure"] = {"QUAD4": np.array([5.0])}
+    partial.write(str(path), mode="update")
+
+    with h5py.File(path, "r") as handle:
+        steps = list(handle["CHA/pressure"])
+        assert len(steps) == 1
+        assert int(handle["CHA/pressure"][steps[0]].attrs["NOR"]) == 0
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    assert set(loaded.fields) == {"pressure"}
+    np.testing.assert_allclose(loaded.fields["pressure"].values()["QUAD4"], [5.0])
+
+
+def test_med_single_step_time_series_roundtrip(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.time_series["T"].add({"QUAD4": np.array([3.0])}, time=0.0)
+    path = tmp_path / "single-step.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    structure = mf.MeshFile.inspect(str(path))
+    assert structure.fields["T"].is_series is True
+    assert len(structure.fields["T"].steps) == 1
+    assert structure.fields["T"].steps[0].time == pytest.approx(0.0)
+
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    assert loaded.time_series["T"].times() == [0.0]
+    np.testing.assert_allclose(loaded.time_series["T"][0].values()["QUAD4"], [3.0])
+    selected = mf.MeshFile.read(str(path), {"mesh": {"T": 0}})["mesh"]
+    assert selected.time_series["T"].times() == [0.0]
+
+
+def test_med_rejects_invalid_names_before_touching_file(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    path = tmp_path / "names.med"
+
+    bad_mesh = mf.MeshFile()
+    bad_mesh["a/b"] = mesh
+    with pytest.raises(ValueError, match="HDF5 group name"):
+        bad_mesh.write(str(path))
+    assert not path.exists()
+
+    valid = mf.MeshFile()
+    valid["mesh"] = mesh
+    valid.write(str(path))
+    bad_field_mesh = mf.UMesh(coords)
+    bad_field_mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    bad_field_mesh.fields["a/b"] = {"QUAD4": np.array([1.0])}
+    bad_field = mf.MeshFile()
+    bad_field["mesh"] = bad_field_mesh
+    with pytest.raises(ValueError, match="HDF5 group name"):
+        bad_field.write(str(path), mode="overwrite")
+    assert mf.MeshFile.read(str(path)).keys() == ["mesh"]
+
+
+def test_med_update_rejects_node_to_cell_field_change(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.node_fields["p"] = np.array([1.0, 2.0, 3.0, 4.0])
+    path = tmp_path / "node-to-cell.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    cell_mesh = mf.UMesh(coords)
+    cell_mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    cell_mesh.fields["p"] = {"QUAD4": np.array([5.0])}
+    replacement = mf.MeshFile()
+    replacement["mesh"] = cell_mesh
+    with pytest.raises(ValueError, match="support"):
+        replacement.write(str(path), mode="update")
+    loaded = mf.MeshFile.read(str(path))["mesh"]
+    np.testing.assert_allclose(
+        np.asarray(loaded.node_fields["p"].numpy()).ravel(), [1.0, 2.0, 3.0, 4.0]
+    )

@@ -249,6 +249,11 @@ impl PyTimelinePolicy {
             }
             let step: u64 = tuple.get_item(0)?.extract()?;
             let time: f64 = tuple.get_item(1)?.extract()?;
+            if !time.is_finite() {
+                return Err(PyValueError::new_err(
+                    "explicit timeline timestamps must be finite",
+                ));
+            }
             let substep: Option<u64> = if tuple.len() == 3 {
                 tuple.get_item(2)?.extract()?
             } else {
@@ -305,6 +310,11 @@ fn parse_missing_steps(value: Option<&Bound<'_, PyAny>>) -> PyResult<MissingStep
         };
     }
     if let Ok(v) = value.extract::<f64>() {
+        if !v.is_finite() {
+            return Err(PyValueError::new_err(
+                "missing_steps constant must be finite; use 'nan' for NaN",
+            ));
+        }
         return Ok(MissingStepFill::Constant(v));
     }
     Err(PyTypeError::new_err(

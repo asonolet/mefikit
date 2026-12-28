@@ -478,6 +478,42 @@ def test_append_accepts_explicit_step(quad2):
         s.append(2.0, time=1.0, step=7)
 
 
+def test_explicit_steps_must_match_placement_order(quad2):
+    s = quad2.time_series["T"]
+    s.insert(0.0, 1.0, step=10)
+    with pytest.raises(ValueError, match="sort before"):
+        s.append(2.0, time=0.0, step=5)
+    with pytest.raises(ValueError, match="sort after"):
+        s.prepend(2.0, time=0.0, step=20)
+    with pytest.raises(ValueError, match="sort after"):
+        s.insert(0.0, 2.0, step=5)
+    assert s.steps() == [10]
+
+
+def test_empty_time_series_names_are_rejected(quad2):
+    s = quad2.time_series["T"]
+    s.add(1.0, time=0.0)
+    with pytest.raises(ValueError, match="empty"):
+        quad2.time_series[""].add(2.0, time=0.0)
+    with pytest.raises(ValueError, match="empty"):
+        quad2.time_series[""].init([0.0], 1.0)
+    with pytest.raises(ValueError, match="empty"):
+        s.slice("")
+    with pytest.raises(ValueError, match="empty"):
+        s.rename("")
+    assert set(quad2.fields.keys()) == {"T_step_0_time_0"}
+    assert s.base == "T"
+
+
+def test_field_rename_preserves_series_shape(quad2):
+    quad2.time_series["U"].add({"QUAD4": np.array([[1.0, 2.0], [3.0, 4.0]])}, time=0.0)
+    quad2.fields["T_step_0_time_0"] = 1.0
+    with pytest.raises(ValueError, match="shape"):
+        quad2.fields.rename("T_step_0_time_0", "U_step_1_time_1")
+    assert "T_step_0_time_0" in quad2.fields
+    assert "U_step_1_time_1" not in quad2.fields
+
+
 # --- mutation ---
 
 
@@ -691,6 +727,15 @@ def test_add_binds_time_symbol(quad2):
     assert np.allclose(ref.numpy(), 30.0 + x)
     ref = s.insert(4.0, mf.T * 2.0 + mf.X)
     assert np.allclose(ref.numpy(), 8.0 + x)
+
+
+def test_mf_t_broadcasts_over_multi_component_fields(quad2):
+    values = np.arange(6.0).reshape(2, 3)
+    quad2.fields["V"] = {"QUAD4": values}
+    s = quad2.time_series["S"]
+    s.init([0.0, 1.0], mf.T * mf.Field("V"))
+    np.testing.assert_allclose(s.at(0).values()["QUAD4"], np.zeros((2, 3)))
+    np.testing.assert_allclose(s.at(1).values()["QUAD4"], values)
 
 
 def test_mf_t_requires_time_context(quad2):

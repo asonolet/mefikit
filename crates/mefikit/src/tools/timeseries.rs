@@ -228,7 +228,7 @@ where
         .find(|(_, array)| array.ndim() == 0 || array.shape()[1..] != trailing[..])
     {
         return Err(format!(
-            "field blocks {first_type:?} and {element_type:?} have incompatible trailing shapes              {:?} and {:?}",
+            "field blocks {first_type:?} and {element_type:?} have incompatible trailing shapes {:?} and {:?}",
             trailing,
             array.shape().get(1..).unwrap_or(&[])
         ));
@@ -337,7 +337,7 @@ where
             let sibling_shape = field_trailing_shape(&field)?;
             if sibling_shape != trailing_shape {
                 return Err(format!(
-                    "step {name:?} has trailing shape {trailing_shape:?}, but step {:?} of time                      series {:?} has {sibling_shape:?}; all steps must share the same shape",
+                    "step {name:?} has trailing shape {trailing_shape:?}, but step {:?} of time series {:?} has {sibling_shape:?}; all steps must share the same shape",
                     step.name, key.base
                 ));
             }
@@ -362,7 +362,7 @@ where
                     None => expected = Some((shape, step.name)),
                     Some((expected_shape, reference)) if expected_shape != &shape => {
                         return Err(format!(
-                            "step {:?} of time series {:?} has trailing shape {shape:?}, but                              step {reference:?} has {expected_shape:?}; all steps must share the                              same shape",
+                            "step {:?} of time series {:?} has trailing shape {shape:?}, but step {reference:?} has {expected_shape:?}; all steps must share the same shape",
                             step.name, base
                         ));
                     }
@@ -473,6 +473,9 @@ impl UMesh {
     /// Resolves the dimension of an existing time series, or validates/returns
     /// the requested/default dimension for a new one.
     pub fn time_series_dim(&self, base: &str, dim: Option<Dimension>) -> Result<Dimension, String> {
+        if base.is_empty() {
+            return Err("time series base name must not be empty".to_string());
+        }
         if let Some((existing, _)) = self.resolve_time_series(base, None) {
             if let Some(requested) = dim
                 && requested != existing
@@ -529,7 +532,7 @@ impl UMesh {
             if let Some(expected) = &expected_shape {
                 if expected != &shape {
                     return Err(format!(
-                        "init values at time {time} have trailing shape {shape:?}, but earlier                          values have {expected:?}; all steps must share the same shape"
+                        "init values at time {time} have trailing shape {shape:?}, but earlier values have {expected:?}; all steps must share the same shape"
                     ));
                 }
             } else {
@@ -627,6 +630,50 @@ impl UMesh {
                     "a step with step={step} and substep={substep:?} already exists in time series '{base}'"
                 ));
             }
+            let compare_to = |other: &TimeStep| {
+                time.total_cmp(&other.time)
+                    .then_with(|| step.cmp(&other.step))
+                    .then_with(|| substep.cmp(&other.substep))
+            };
+            match placement {
+                TimeSeriesPlacement::Append => {
+                    if let Some(last) = steps.last()
+                        && compare_to(last) != std::cmp::Ordering::Greater
+                    {
+                        return Err(format!(
+                            "append with step={step} and substep={substep:?} at time {time} would sort before existing step {}",
+                            last.step
+                        ));
+                    }
+                }
+                TimeSeriesPlacement::Prepend => {
+                    if let Some(first) = steps.first()
+                        && compare_to(first) != std::cmp::Ordering::Less
+                    {
+                        return Err(format!(
+                            "prepend with step={step} and substep={substep:?} at time {time} would sort after existing step {}",
+                            first.step
+                        ));
+                    }
+                }
+                TimeSeriesPlacement::Insert => {
+                    if let Some(last_equal_time) = steps
+                        .iter()
+                        .filter(|other| time.total_cmp(&other.time) == std::cmp::Ordering::Equal)
+                        .max_by(|left, right| {
+                            left.step
+                                .cmp(&right.step)
+                                .then_with(|| left.substep.cmp(&right.substep))
+                        })
+                        && compare_to(last_equal_time) != std::cmp::Ordering::Greater
+                    {
+                        return Err(format!(
+                            "insert with step={step} and substep={substep:?} at time {time} must sort after existing equal-time step {}",
+                            last_equal_time.step
+                        ));
+                    }
+                }
+            }
             let key = FieldKey::new(base, step, time).with_substep(substep);
             let name = key.name();
             if self.blocks().any(|(et, block)| {
@@ -700,6 +747,9 @@ impl UMesh {
             && s > e
         {
             return Err(format!("slice start {s} is greater than end {e}"));
+        }
+        if target.is_empty() {
+            return Err("slice target name must not be empty".to_string());
         }
         if base == target {
             return Err("slice target must differ from the source series".to_string());

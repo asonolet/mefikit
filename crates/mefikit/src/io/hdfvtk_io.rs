@@ -634,6 +634,11 @@ fn write_block(
                     MissingStepFill::Constant(v) if v.is_finite() || v.is_nan() => {
                         Some(ArrayD::from_elem(first_block.raw_dim(), v))
                     }
+                    MissingStepFill::Constant(v) => {
+                        return Err(MefikitIOError::InvalidMesh(format!(
+                            "missing_steps constant {v} is not finite"
+                        )));
+                    }
                     _ => Some(ArrayD::from_elem(first_block.raw_dim(), f64::NAN)),
                 }
             };
@@ -836,11 +841,11 @@ fn write_vtkhdf_fresh(
 // ── read ─────────────────────────────────────────────────────────────────────
 
 fn validate_vtkhdf_offsets(
-    offsets: &[usize],
+    offsets: &[i64],
     n_cells: usize,
     connectivity_len: usize,
     label: &str,
-) -> Result<(), MefikitIOError> {
+) -> Result<Vec<usize>, MefikitIOError> {
     if offsets.len() < n_cells + 1 {
         return Err(MefikitIOError::MalformedFile(format!(
             "VTKHDF {label} has {} entries for {n_cells} cells, expected at least {}",
@@ -848,16 +853,21 @@ fn validate_vtkhdf_offsets(
             n_cells + 1
         )));
     }
+    let mut parsed = Vec::with_capacity(n_cells + 1);
     let mut previous = 0usize;
-    for (index, &offset) in offsets.iter().take(n_cells + 1).enumerate() {
+    for (index, &raw) in offsets.iter().take(n_cells + 1).enumerate() {
+        let offset = usize::try_from(raw).map_err(|_| {
+            MefikitIOError::MalformedFile(format!("VTKHDF {label}[{index}] = {raw} is negative"))
+        })?;
         if offset < previous || offset > connectivity_len {
             return Err(MefikitIOError::MalformedFile(format!(
-                "VTKHDF {label}[{index}] = {offset} is out of bounds or decreasing"
+                "VTKHDF {label}[{index}] = {raw} is out of bounds or decreasing"
             )));
         }
         previous = offset;
+        parsed.push(offset);
     }
-    Ok(())
+    Ok(parsed)
 }
 
 fn validate_vtkhdf_face_offsets(
@@ -895,7 +905,11 @@ fn read_block_mesh(
     manifest_mesh_name: &str,
 ) -> Result<UMesh, MefikitIOError> {
     let points: Array2<f64> = block.dataset("Points")?.read()?;
-    let offsets: Array1<usize> = block.dataset("Offsets")?.read()?;
+    let raw_offsets: Vec<i64> = block
+        .dataset("Offsets")?
+        .as_reader()
+        .read_1d::<i64>()?
+        .to_vec();
     let conn: Array1<i64> = block.dataset("Connectivity")?.read()?;
     let types: Array1<usize> = block.dataset("Types")?.read()?;
     let face_connectivity: Option<Vec<i64>> = block
@@ -932,7 +946,7 @@ fn read_block_mesh(
         && face_offsets.is_some()
         && polyhedron_to_faces.is_some()
         && polyhedron_offsets.is_some();
-    validate_vtkhdf_offsets(&offsets.to_vec(), types.len(), conn.len(), "Offsets")?;
+    let offsets = validate_vtkhdf_offsets(&raw_offsets, types.len(), conn.len(), "Offsets")?;
     let face_count = if has_polyhedron {
         let face_offsets = face_offsets.as_ref().unwrap();
         let face_connectivity = face_connectivity.as_ref().unwrap();
@@ -1337,11 +1351,16 @@ fn read_timeline(block: &Group) -> Result<Vec<TimePoint>, MefikitIOError> {
     let Ok(steps) = block.group("Steps") else {
         return Ok(Vec::new());
     };
-    let values: Vec<f64> = steps
-        .dataset("Values")
-        .ok()
-        .and_then(|d| d.as_reader().read_1d::<f64>().ok().map(|v| v.to_vec()))
-        .unwrap_or_default();
+    let dataset = steps.dataset("Values").map_err(|_| {
+        MefikitIOError::MalformedFile("VTKHDF Steps/Values dataset is missing".to_string())
+    })?;
+    let values = dataset
+        .as_reader()
+        .read_1d::<f64>()
+        .map_err(|err| {
+            MefikitIOError::MalformedFile(format!("VTKHDF Steps/Values is unreadable: {err}"))
+        })?
+        .to_vec();
     Ok(values
         .into_iter()
         .enumerate()
@@ -1421,6 +1440,18 @@ fn read_cell_field(ctx: CellFieldReadContext<'_>, mesh: &mut UMesh) -> Result<()
     let offsets = read_offsets(block, "CellDataOffsets", name)?;
     let is_temporal = offsets.is_some();
     let timeline = read_timeline(block)?;
+    if let Some(rec) = manifest
+        && rec.is_series != is_temporal
+    {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "VTKHDF manifest and CellDataOffsets disagree on whether field {name:?} is temporal"
+        )));
+    }
+    if is_temporal && timeline.is_empty() {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "VTKHDF CellDataOffsets/{name} exists but Steps/Values is empty"
+        )));
+    }
     let offsets = match &offsets {
         Some(raw) => Some(validate_temporal_offsets(
             raw,
@@ -1464,7 +1495,11 @@ fn read_cell_field(ctx: CellFieldReadContext<'_>, mesh: &mut UMesh) -> Result<()
         return Ok(());
     };
     for sel_idx in selected {
-        let (pi, point) = &steps[sel_idx];
+        let (pi, point) = steps.get(sel_idx).ok_or_else(|| {
+            MefikitIOError::MalformedFile(format!(
+                "VTKHDF CellData field {name:?} has no step metadata for index {sel_idx}"
+            ))
+        })?;
         let full_block = if let Some(offs) = &offsets {
             let off = *offs.get(*pi).ok_or_else(|| {
                 MefikitIOError::MalformedFile(format!(
@@ -1533,6 +1568,18 @@ fn read_point_field(
     let offsets = read_offsets(block, "PointDataOffsets", name)?;
     let is_temporal = offsets.is_some();
     let timeline = read_timeline(block)?;
+    if let Some(rec) = manifest
+        && rec.is_series != is_temporal
+    {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "VTKHDF manifest and PointDataOffsets disagree on whether field {name:?} is temporal"
+        )));
+    }
+    if is_temporal && timeline.is_empty() {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "VTKHDF PointDataOffsets/{name} exists but Steps/Values is empty"
+        )));
+    }
     let offsets = match &offsets {
         Some(raw) => Some(validate_temporal_offsets(
             raw,
@@ -1554,7 +1601,11 @@ fn read_point_field(
         return Ok(());
     }
     for sel_idx in selected {
-        let (pi, point) = &steps[sel_idx];
+        let (pi, point) = steps.get(sel_idx).ok_or_else(|| {
+            MefikitIOError::MalformedFile(format!(
+                "VTKHDF PointData field {name:?} has no step metadata for index {sel_idx}"
+            ))
+        })?;
         let view = if let Some(offs) = &offsets {
             let off = *offs.get(*pi).ok_or_else(|| {
                 MefikitIOError::MalformedFile(format!(
@@ -1749,11 +1800,15 @@ fn inspect_block(
     manifest: Option<&MeshManifest>,
     structure: &mut FileStructure,
 ) -> Result<(), MefikitIOError> {
-    let num_nodes = block
-        .dataset("Points")
-        .ok()
-        .and_then(|d| d.shape().first().copied())
+    let points_shape = block.dataset("Points").ok().map(|dataset| dataset.shape());
+    let num_nodes = points_shape
+        .as_ref()
+        .and_then(|shape| shape.first().copied())
         .unwrap_or(0);
+    let points_columns = points_shape
+        .as_ref()
+        .and_then(|shape| shape.get(1).copied())
+        .unwrap_or(3);
     let types: Vec<usize> = block
         .dataset("Types")
         .ok()
@@ -1789,7 +1844,9 @@ fn inspect_block(
     } else {
         None
     };
-    let space_dim = manifest.and_then(|m| m.space_dimension).unwrap_or(3);
+    let space_dim = manifest
+        .and_then(|m| m.space_dimension)
+        .unwrap_or(points_columns);
     let mut manifest_cell_masks: BTreeSet<String> = BTreeSet::new();
     if let Some(m) = manifest {
         for record in m.groups.values() {
@@ -1835,10 +1892,10 @@ fn inspect_block(
         },
     );
 
-    let timeline = manifest
-        .map(|m| m.timeline.clone())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| read_timeline(block).unwrap_or_default());
+    let timeline = match manifest.map(|m| m.timeline.clone()) {
+        Some(timeline) if !timeline.is_empty() => timeline,
+        _ => read_timeline(block)?,
+    };
 
     let mut converted_cell_masks: BTreeSet<String> = manifest_cell_masks.clone();
     if let Some(opts) = options {
@@ -2035,6 +2092,13 @@ fn merge_mesh_fields(existing: &UMesh, incoming: &UMesh) -> UMesh {
             {
                 let _ = merged.set_node_field(name, view.values.to_owned().into_shared());
             }
+        }
+    }
+    let incoming_groups: BTreeSet<String> = merged.group_names().into_iter().collect();
+    for group_name in existing.group_names() {
+        if !incoming_groups.contains(&group_name) {
+            let ids = existing.group_elements(&group_name);
+            merged.add_to_group(&group_name, &ids);
         }
     }
     merged

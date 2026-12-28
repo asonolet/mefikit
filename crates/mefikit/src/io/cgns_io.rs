@@ -135,12 +135,13 @@ impl TryFrom<&Group> for CgnsBaseDim {
             cell_dim: data[0] as usize,
             phys_dim: data[1] as usize,
         };
-        match (dim.cell_dim, dim.phys_dim) {
-            (3, 3) | (2, 3) | (2, 2) | (1, 1) => Ok(dim),
-            other => Err(MefikitIOError::Parse(format!(
-                "Unsupported CGNS dimension combo {other:?}"
-            ))),
+        if dim.phys_dim == 0 || dim.phys_dim > 3 || dim.cell_dim > dim.phys_dim {
+            return Err(MefikitIOError::Parse(format!(
+                "Unsupported CGNS dimension combo {:?}",
+                (dim.cell_dim, dim.phys_dim)
+            )));
         }
+        Ok(dim)
     }
 }
 
@@ -292,11 +293,17 @@ fn element_count_from_range(range: [i64; 2]) -> Result<usize, MefikitIOError> {
     })
 }
 
-fn cgns_node_id(value: i64) -> Result<usize, MefikitIOError> {
-    value
+fn cgns_node_id(value: i64, n_nodes: usize) -> Result<usize, MefikitIOError> {
+    let node = value
         .checked_sub(1)
         .and_then(|zero_based| usize::try_from(zero_based).ok())
-        .ok_or_else(|| MefikitIOError::MalformedFile(format!("CGNS node id {value} is invalid")))
+        .ok_or_else(|| MefikitIOError::MalformedFile(format!("CGNS node id {value} is invalid")))?;
+    if node >= n_nodes {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "CGNS node id {value} is out of bounds for {n_nodes} vertices"
+        )));
+    }
+    Ok(node)
 }
 
 fn validate_section_offsets(
@@ -386,6 +393,7 @@ fn read_elements(
     omit_polyhedron_faces: bool,
 ) -> Result<ElementMap, MefikitIOError> {
     let el_group = children_with_label(zone, "Elements_t")?;
+    let n_nodes = mesh.coords().nrows();
     let mut elements = ElementMap::default();
 
     struct OffsetSection {
@@ -417,7 +425,7 @@ fn read_elements(
                         let end = offsets[i + 1] as usize;
                         let nodes: Vec<usize> = conn[start..end]
                             .iter()
-                            .map(|&v| cgns_node_id(v))
+                            .map(|&v| cgns_node_id(v, n_nodes))
                             .collect::<Result<_, _>>()?;
                         add_element_with_id(
                             mesh,
@@ -469,7 +477,7 @@ fn read_elements(
                     let end = start + nodes_per_cell;
                     let cell: Vec<usize> = conn[start..end]
                         .iter()
-                        .map(|&v| cgns_node_id(v))
+                        .map(|&v| cgns_node_id(v, n_nodes))
                         .collect::<Result<_, _>>()?;
                     add_element_with_id(mesh, &mut elements, other, &cell, range[0] + i as i64);
                 }
@@ -513,7 +521,7 @@ fn read_elements(
                 let node_end = face_section.offsets[face_index + 1] as usize;
                 let face: Vec<usize> = face_section.conn[node_start..node_end]
                     .iter()
-                    .map(|&node_id| cgns_node_id(node_id))
+                    .map(|&node_id| cgns_node_id(node_id, n_nodes))
                     .collect::<Result<_, _>>()?;
                 if reversed {
                     cell_nodes.extend(face.iter().rev());
@@ -1174,10 +1182,14 @@ fn options_from_standard_file(path: &Path) -> Result<CgnsWriteOptions, MefikitIO
                     .group("FamilyName")
                     .ok()
                     .and_then(|group| read_c1_data(&group).ok());
-                options
-                    .groups
-                    .entry(name)
-                    .or_insert(CgnsGroupTarget::SubRegion);
+                let field_target = children_with_label(&subregion, "DataArray_t")?
+                    .into_iter()
+                    .find_map(|node| cgns_name(&node).ok())
+                    .map(|field_name| CgnsGroupTarget::Field {
+                        name: Some(field_name),
+                    })
+                    .unwrap_or(CgnsGroupTarget::SubRegion);
+                options.groups.entry(name).or_insert(field_target);
                 if let Some(family_name) = family_name {
                     options
                         .groups
@@ -1997,15 +2009,16 @@ fn rows_from_vertex_set(
     name: String,
 ) {
     let set: BTreeSet<usize> = vertices.iter().copied().collect();
-    let mut rows = Vec::new();
+    let mut by_dim: BTreeMap<Dimension, Vec<(ElementType, usize)>> = BTreeMap::new();
     for (et, block) in mesh.blocks() {
         for i in 0..block.len() {
             let conn = mesh.block(*et).unwrap().element_connectivity(i);
-            if conn.iter().all(|&n| set.contains(&n)) {
-                rows.push((*et, i));
+            if conn.iter().all(|&n| n == usize::MAX || set.contains(&n)) {
+                by_dim.entry(et.dimension()).or_default().push((*et, i));
             }
         }
     }
+    let rows = by_dim.into_values().next_back().unwrap_or_default();
     add_rows(name, rows);
 }
 
@@ -2250,6 +2263,11 @@ fn read_file_internal(
             {
                 continue;
             }
+            if meshes.contains_key(&mesh_name) {
+                return Err(MefikitIOError::MalformedFile(format!(
+                    "CGNS file contains multiple zones named {mesh_name:?}"
+                )));
+            }
             let mesh_sel = selection.and_then(|s| s.meshes.get(&mesh_name));
             let time_meta = read_time_metadata(&base, &zone)?;
             let mesh = read_zone_mesh(
@@ -2458,6 +2476,11 @@ fn inspect_internal(
             }
             groups.sort();
             groups.dedup();
+            if structure.meshes.contains_key(&mesh_name) {
+                return Err(MefikitIOError::MalformedFile(format!(
+                    "CGNS file contains multiple zones named {mesh_name:?}"
+                )));
+            }
 
             structure.meshes.insert(
                 mesh_name.clone(),
@@ -3333,6 +3356,12 @@ fn write_cgns_fresh(
         let top_dim = view.topological_dimension().unwrap_or(Dimension::D3);
         let cell_dim = u8::from(top_dim) as i32;
         let phys_dim = view.space_dimension() as i32;
+        if phys_dim == 0 || phys_dim > 3 || cell_dim > phys_dim {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "CGNS cannot store a {}D mesh in {}D coordinates",
+                cell_dim, phys_dim
+            )));
+        }
         let base = write_base(&file, mesh_name, cell_dim, phys_dim)?;
         let n_cells = view.num_elements_of_dim(top_dim);
         let n_vertices = view.coords().nrows();
@@ -3409,6 +3438,25 @@ fn merge_mesh(existing: &UMesh, incoming: &UMesh) -> UMesh {
     merged
 }
 
+fn merge_update_options(
+    manifest_options: CgnsWriteOptions,
+    explicit: Option<&CgnsWriteOptions>,
+) -> CgnsWriteOptions {
+    match explicit {
+        None => manifest_options,
+        Some(explicit) => {
+            let mut groups = manifest_options.groups;
+            groups.extend(explicit.groups.clone());
+            CgnsWriteOptions {
+                timeline: explicit.timeline.clone(),
+                default_group: explicit.default_group.clone(),
+                groups,
+                write_manifest: explicit.write_manifest,
+            }
+        }
+    }
+}
+
 fn write_cgns_update(
     path: &Path,
     meshes: &[(&str, &UMesh)],
@@ -3440,7 +3488,7 @@ fn write_cgns_update(
         (file, default_options)
     };
     let mut merged = existing;
-    let opts = options.cloned().unwrap_or(default_options);
+    let opts = merge_update_options(default_options, options);
     for &(name, mesh) in meshes {
         if let Some(previous) = merged.meshes.get(name) {
             validate_update_geometry(previous, mesh, name)?;

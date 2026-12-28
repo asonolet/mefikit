@@ -80,6 +80,16 @@ pub struct MeshFile {
     pub(crate) meshes: BTreeMap<String, UMesh>,
 }
 
+/// Format-specific read options, opaque to C++.
+pub struct ReadOptions {
+    pub(crate) inner: mf::ReadOptions,
+}
+
+/// Format-specific write options, opaque to C++.
+pub struct WriteOptions {
+    pub(crate) inner: mf::WriteOptions,
+}
+
 /// Metadata-only view of a mesh file, opaque to C++.
 pub struct FileStructure {
     pub(crate) structure: mf::FileStructure,
@@ -176,6 +186,36 @@ pub mod bridge {
         Update,
     }
 
+    /// CGNS grid location used for a boundary condition conversion.
+    enum CgnsBcLocation {
+        FaceCenter,
+        Vertex,
+    }
+
+    /// Kind of a CGNS group conversion.
+    enum CgnsGroupTargetKind {
+        Skip,
+        BoundaryCondition,
+        SubRegion,
+        Field,
+        Family,
+    }
+
+    /// Kind of a VTKHDF group conversion.
+    enum VtkhdfGroupTargetKind {
+        Skip,
+        CellMask,
+    }
+
+    /// Policy for missing steps in a VTKHDF time series.
+    enum MissingStepKind {
+        Auto,
+        Nan,
+        Previous,
+        Constant,
+        DropField,
+    }
+
     /// How a field behaves under the transfer.
     enum FieldNature {
         Intensive,
@@ -263,6 +303,8 @@ pub mod bridge {
     struct TimeStepInfo {
         step: u64,
         time: f64,
+        substep: u64,
+        has_substep: bool,
         name: String,
     }
 
@@ -297,6 +339,8 @@ pub mod bridge {
     struct StepInfo {
         index: usize,
         time: f64,
+        substep: u64,
+        has_substep: bool,
     }
 
     /// Metadata for one field in a mesh file.
@@ -304,6 +348,7 @@ pub mod bridge {
     struct FileFieldInfo {
         name: String,
         mesh_name: String,
+        support: SupportKind,
         dimension: OptionalDimension,
         components: usize,
         is_series: bool,
@@ -327,6 +372,12 @@ pub mod bridge {
 
         /// A multi-mesh file container.
         type MeshFile;
+
+        /// Format-specific read options.
+        type ReadOptions;
+
+        /// Format-specific write options.
+        type WriteOptions;
 
         /// Metadata-only view of a mesh file.
         type FileStructure;
@@ -396,12 +447,114 @@ pub mod bridge {
         #[Self = "MeshFile"]
         fn read(path: &str, selection: &FileSelection) -> Result<Box<MeshFile>>;
 
+        /// Reads every selected mesh with format-specific options.
+        #[Self = "MeshFile"]
+        fn read_with_options(
+            path: &str,
+            selection: &FileSelection,
+            options: &ReadOptions,
+        ) -> Result<Box<MeshFile>>;
+
+        /// Creates CGNS read options.
+        #[Self = "ReadOptions"]
+        fn cgns_read(
+            bc_to_groups: bool,
+            subregions_to_groups: bool,
+            families_to_groups: bool,
+        ) -> Box<ReadOptions>;
+
+        /// Creates VTKHDF read options.
+        #[Self = "ReadOptions"]
+        fn vtkhdf_read() -> Box<ReadOptions>;
+
+        /// Adds one CellData mask field to convert for VTKHDF reads.
+        fn add_cell_mask_field(self: &mut ReadOptions, field: &str) -> Result<()>;
+
+        /// Sets the CellData mask prefix to convert for VTKHDF reads.
+        fn set_cell_mask_prefix(self: &mut ReadOptions, prefix: &str) -> Result<()>;
+
+        /// Creates CGNS write options.
+        #[Self = "WriteOptions"]
+        fn cgns_write(write_manifest: bool) -> Box<WriteOptions>;
+
+        /// Creates VTKHDF write options.
+        #[Self = "WriteOptions"]
+        fn vtkhdf_write(write_manifest: bool) -> Box<WriteOptions>;
+
+        /// Uses the automatic union timeline policy.
+        fn set_timeline_auto(self: &mut WriteOptions) -> Result<()>;
+
+        /// Requires all time-series fields to share one step list.
+        fn set_timeline_common(self: &mut WriteOptions) -> Result<()>;
+
+        /// Uses the steps of one field as the file timeline.
+        fn set_timeline_from_field(self: &mut WriteOptions, field: &str) -> Result<()>;
+
+        /// Uses an explicit timeline; substeps use `-1` for absent.
+        fn set_timeline_explicit(
+            self: &mut WriteOptions,
+            steps: &CxxVector<u64>,
+            times: &CxxVector<f64>,
+            substeps: &CxxVector<i64>,
+        ) -> Result<()>;
+
+        /// Sets the default CGNS group conversion.
+        fn set_default_cgns_group(
+            self: &mut WriteOptions,
+            kind: CgnsGroupTargetKind,
+            bc_type: &str,
+            location: CgnsBcLocation,
+            family: &str,
+            field_name: &str,
+        ) -> Result<()>;
+
+        /// Sets one named CGNS group conversion.
+        fn set_cgns_group(
+            self: &mut WriteOptions,
+            name: &str,
+            kind: CgnsGroupTargetKind,
+            bc_type: &str,
+            location: CgnsBcLocation,
+            family: &str,
+            field_name: &str,
+        ) -> Result<()>;
+
+        /// Sets the default VTKHDF group conversion.
+        fn set_default_vtkhdf_group(
+            self: &mut WriteOptions,
+            kind: VtkhdfGroupTargetKind,
+            field_name: &str,
+        ) -> Result<()>;
+
+        /// Sets one named VTKHDF group conversion.
+        fn set_vtkhdf_group(
+            self: &mut WriteOptions,
+            name: &str,
+            kind: VtkhdfGroupTargetKind,
+            field_name: &str,
+        ) -> Result<()>;
+
+        /// Sets the VTKHDF missing-step fill policy.
+        fn set_missing_steps(
+            self: &mut WriteOptions,
+            kind: MissingStepKind,
+            value: f64,
+        ) -> Result<()>;
+
         /// Creates an empty file container.
         #[Self = "MeshFile"]
         fn empty() -> Box<MeshFile>;
 
         /// Writes this container.
         fn write(self: &MeshFile, path: &str, mode: WriteMode) -> Result<()>;
+
+        /// Writes this container with format options, returning write warnings.
+        fn write_with_options(
+            self: &MeshFile,
+            path: &str,
+            mode: WriteMode,
+            options: &WriteOptions,
+        ) -> Result<Vec<String>>;
 
         /// Mesh names, sorted.
         fn keys(self: &MeshFile) -> Vec<String>;
@@ -457,13 +610,36 @@ pub mod bridge {
         #[Self = "MeshFile"]
         fn read_mesh(path: &str, mesh_name: &str, selection: &MeshSelection) -> Result<Box<UMesh>>;
 
+        /// Reads one named mesh with format-specific options.
+        #[Self = "MeshFile"]
+        fn read_mesh_with_options(
+            path: &str,
+            mesh_name: &str,
+            selection: &MeshSelection,
+            options: &ReadOptions,
+        ) -> Result<Box<UMesh>>;
+
         /// Writes one named mesh to a mesh file.
         #[Self = "MeshFile"]
         fn write_mesh(path: &str, mesh_name: &str, mode: WriteMode, mesh: &UMesh) -> Result<()>;
 
+        /// Writes one named mesh with format options, returning write warnings.
+        #[Self = "MeshFile"]
+        fn write_mesh_with_options(
+            path: &str,
+            mesh_name: &str,
+            mode: WriteMode,
+            mesh: &UMesh,
+            options: &WriteOptions,
+        ) -> Result<Vec<String>>;
+
         /// Reads file metadata without loading mesh or field arrays.
         #[Self = "MeshFile"]
         fn inspect(path: &str) -> Result<Box<FileStructure>>;
+
+        /// Reads file metadata with format-specific options.
+        #[Self = "MeshFile"]
+        fn inspect_with_options(path: &str, options: &ReadOptions) -> Result<Box<FileStructure>>;
 
         /// Creates an empty mesh from a row-major `(n_nodes, space_dim)` array.
         #[Self = "UMesh"]

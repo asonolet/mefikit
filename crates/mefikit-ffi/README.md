@@ -86,14 +86,39 @@ output->write("output.med", mefikit::WriteMode::Overwrite);
 append API does not exist, so incremental output either rewrites the mesh or
 buffers fields in the `UMesh`.
 
+CGNS and VTKHDF conversions use `WriteOptions`/`ReadOptions` builders together
+with `MeshFile::write_with_options`, `write_mesh_with_options`,
+`read_with_options`, `read_mesh_with_options` and `inspect_with_options`:
+
+```cpp
+auto options = mefikit::WriteOptions::vtkhdf_write(true);
+options->set_vtkhdf_group("wall",
+                          mefikit::VtkhdfGroupTargetKind::CellMask, "");
+const auto warnings = mefikit::MeshFile::write_mesh_with_options(
+    "case.vtkhdf", "fluid", mefikit::WriteMode::Overwrite, *mesh, *options);
+
+auto read_options = mefikit::ReadOptions::vtkhdf_read();
+read_options->add_cell_mask_field("group_inlet");
+auto loaded = mefikit::MeshFile::read_mesh_with_options(
+    "third_party.vtkhdf", "fluid", *mefikit::MeshSelection::all(),
+    *read_options);
+```
+
+The same builders expose CGNS BC/subregion/family targets, timeline policies
+and VTKHDF missing-step fills; `set_timeline_explicit` takes parallel step,
+time and substep vectors (`-1` means no substep). The `write*_with_options`
+methods return the write warnings as a `Vec<String>`.
+
 `MeshFile::inspect` returns a `FileStructure` with mesh and field metadata,
 including canonical mefikit element type names, opaque unsupported format
 element labels and field steps. Static fields have `is_series == false` and an
 empty `steps` list; time-series fields list their samples in field step order
-as `StepInfo { index, time }`. There is no field-only read API; use
-`FileSelection`/`MeshSelection` to load only the fields and steps you need. The
-metadata values match the Python/Rust structures; cxx represents maps and
-optional dimensions as `Vec<ElementTypeCount>` and `OptionalDimension`.
+as `StepInfo { index, time, substep, has_substep }`. `FileFieldInfo::support`
+distinguishes cell and node fields (`SupportKind::Cell`/`Node`). There is no
+field-only read API; use `FileSelection`/`MeshSelection` to load only the
+fields and steps you need. The metadata values match the Python/Rust
+structures; cxx represents maps and optional dimensions as
+`Vec<ElementTypeCount>` and `OptionalDimension`.
 
 ## Mesh accessors and editing
 

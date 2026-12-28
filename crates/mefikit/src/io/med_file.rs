@@ -11,7 +11,7 @@ use hdf5_metno::{File, Group};
 use super::container::{
     FieldInfo, FieldStepSelection, FieldSupport, FileSelection, FileStructure, MeshFile, MeshInfo,
     MeshSelection, StepInfo, WriteMode, mesh_field_names, resolve_field_step_selection,
-    validate_field_names,
+    validate_field_names, validate_update_geometry, write_atomic,
 };
 use super::error::MefikitIOError;
 use super::hdf_utils::read_group_attr;
@@ -67,7 +67,8 @@ pub fn write_named_meshes(
     meshes: &[(&str, &UMesh)],
 ) -> Result<(), MefikitIOError> {
     validate_field_names(meshes)?;
-    for &(_, mesh) in meshes {
+    for &(mesh_name, mesh) in meshes {
+        med_io::validate_med_names(mesh_name, &mesh.view())?;
         super::validate_field_coverage(&mesh.view())?;
     }
     let path = path.as_ref();
@@ -79,32 +80,41 @@ pub fn write_named_meshes(
                     format!("{path:?} already exists"),
                 )));
             }
-            let file = File::create(path)?;
-            med_io::write_general_info(&file)?;
-            write_meshes(&file, meshes)
+            write_med_fresh(path, meshes)
         }
-        WriteMode::Overwrite => {
-            let file = File::create(path)?;
-            med_io::write_general_info(&file)?;
-            write_meshes(&file, meshes)
-        }
+        WriteMode::Overwrite => write_med_fresh(path, meshes),
         WriteMode::Update => {
-            let existed = path.exists();
-            let file = if existed {
-                File::open_rw(path)?
-            } else {
-                File::create(path)?
-            };
-            if file.group("INFOS_GENERALES").is_err() {
-                med_io::write_general_info(&file)?;
+            if !path.exists() {
+                return write_med_fresh(path, meshes);
             }
-            if existed && file.group("ENS_MAA").is_ok() {
-                let structure = inspect_file_handle(&file)?;
-                validate_update_field_names(meshes, &structure)?;
-            }
-            write_meshes(&file, meshes)
+            write_atomic(path, |tmp| {
+                std::fs::copy(path, tmp)?;
+                let file = File::open_rw(tmp)?;
+                if file.group("INFOS_GENERALES").is_err() {
+                    med_io::write_general_info(&file)?;
+                }
+                if file.group("ENS_MAA").is_ok() {
+                    let structure = inspect_file_handle(&file)?;
+                    validate_update_field_names(meshes, &structure)?;
+                    for &(mesh_name, mesh) in meshes {
+                        if structure.meshes.contains_key(mesh_name) {
+                            let existing = med_io::read_mesh_base(&file, mesh_name)?;
+                            validate_update_geometry(&existing, mesh, mesh_name)?;
+                        }
+                    }
+                }
+                write_meshes(&file, meshes)
+            })
         }
     }
+}
+
+fn write_med_fresh(path: &Path, meshes: &[(&str, &UMesh)]) -> Result<(), MefikitIOError> {
+    write_atomic(path, |tmp| {
+        let file = File::create(tmp)?;
+        med_io::write_general_info(&file)?;
+        write_meshes(&file, meshes)
+    })
 }
 
 fn read_mesh_from_file(
@@ -176,7 +186,7 @@ fn validate_update_field_names(
     structure: &FileStructure,
 ) -> Result<(), MefikitIOError> {
     for &(mesh_name, mesh) in meshes {
-        for (field_name, dimension) in mesh_field_names(mesh) {
+        for (field_name, support) in mesh_field_names(mesh) {
             let Some(info) = structure.fields.get(&field_name) else {
                 continue;
             };
@@ -187,12 +197,19 @@ fn validate_update_field_names(
                     info.mesh_name
                 )));
             }
-            if let Some(file_dimension) = info.support.dimension()
-                && file_dimension != dimension
-            {
+            if info.support != support {
+                let file_kind = match info.support {
+                    FieldSupport::Nodes => "node field",
+                    FieldSupport::Cells(_) => "cell field",
+                };
+                let mesh_kind = match support {
+                    FieldSupport::Nodes => "node field",
+                    FieldSupport::Cells(_) => "cell field",
+                };
                 return Err(MefikitIOError::InvalidMesh(format!(
-                    "field name {field_name:?} has dimension {file_dimension:?} in the target \
-                     file but {dimension:?} on mesh {mesh_name:?}"
+                    "field name {field_name:?} is a {file_kind} in the target file (support \
+                     {:?}) but a {mesh_kind} on mesh {mesh_name:?} (support {support:?})",
+                    info.support
                 )));
             }
         }
@@ -279,7 +296,11 @@ fn inspect_file_handle(file: &File) -> Result<FileStructure, MefikitIOError> {
             steps.push((iteration, order, file_index, time));
         }
         steps.sort_by_key(|(iteration, order, file_index, _)| (*iteration, *order, *file_index));
-        let is_series = steps.len() > 1;
+        let labels: Vec<(i64, i64)> = steps
+            .iter()
+            .map(|(iteration, order, _, _)| (*iteration, *order))
+            .collect();
+        let is_series = med_io::med_field_is_series(&labels);
         let steps: Vec<StepInfo> = if is_series {
             steps
                 .into_iter()
