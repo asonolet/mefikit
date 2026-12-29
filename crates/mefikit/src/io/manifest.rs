@@ -8,22 +8,22 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::error::MefikitIOError;
 
 /// Current manifest schema version.
-pub(crate) const MANIFEST_VERSION: u32 = 2;
+pub(super) const MANIFEST_VERSION: u32 = 2;
 
 /// Serializes a manifest to JSON.
-pub(crate) fn to_json<T: Serialize>(manifest: &T) -> Result<String, MefikitIOError> {
+pub(super) fn to_json<T: Serialize>(manifest: &T) -> Result<String, MefikitIOError> {
     serde_json::to_string(manifest)
         .map_err(|e| MefikitIOError::Encode(format!("manifest serialization failed: {e}")))
 }
 
 /// Parses a manifest JSON document.
-pub(crate) fn parse_json<T: DeserializeOwned>(text: &str) -> Result<T, MefikitIOError> {
+pub(super) fn parse_json<T: DeserializeOwned>(text: &str) -> Result<T, MefikitIOError> {
     serde_json::from_str(text)
         .map_err(|e| MefikitIOError::MalformedFile(format!("invalid manifest: {e}")))
 }
 
 /// Validates the common manifest writer/version header.
-pub(crate) fn validate_header(writer: &str, version: u32) -> Result<(), MefikitIOError> {
+pub(super) fn validate_header(writer: &str, version: u32) -> Result<(), MefikitIOError> {
     if writer != "mefikit" {
         return Err(MefikitIOError::MalformedFile(format!(
             "manifest writer {writer:?} is not supported"
@@ -40,7 +40,7 @@ pub(crate) fn validate_header(writer: &str, version: u32) -> Result<(), MefikitI
 /// Field support in a manifest.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum SupportRecord {
+pub(super) enum SupportRecord {
     /// Cell support at a topological dimension.
     Cells {
         /// Topological dimension.
@@ -52,7 +52,7 @@ pub(crate) enum SupportRecord {
 
 /// One original field step and its position in the standard timeline.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct StepRecord {
+pub(super) struct StepRecord {
     /// Original step number.
     pub step: u64,
     /// Original time.

@@ -532,13 +532,11 @@ impl PyCgnsReadOptions {
     #[new]
     #[pyo3(signature = (bc_to_groups=false, subregions_to_groups=false, families_to_groups=false))]
     fn new(bc_to_groups: bool, subregions_to_groups: bool, families_to_groups: bool) -> Self {
-        Self {
-            inner: CgnsReadOptions {
-                bc_to_groups,
-                subregions_to_groups,
-                families_to_groups,
-            },
-        }
+        let mut inner = CgnsReadOptions::default();
+        inner.bc_to_groups = bc_to_groups;
+        inner.subregions_to_groups = subregions_to_groups;
+        inner.families_to_groups = families_to_groups;
+        Self { inner }
     }
 }
 
@@ -569,14 +567,12 @@ impl PyCgnsWriteOptions {
             Some(v) => parse_cgns_group_target(v)?,
             None => CgnsGroupTarget::Skip,
         };
-        Ok(Self {
-            inner: CgnsWriteOptions {
-                timeline: parse_timeline(timeline)?,
-                default_group,
-                groups,
-                write_manifest,
-            },
-        })
+        let mut inner = CgnsWriteOptions::default();
+        inner.timeline = parse_timeline(timeline)?;
+        inner.default_group = default_group;
+        inner.groups = groups;
+        inner.write_manifest = write_manifest;
+        Ok(Self { inner })
     }
 
     #[getter]
@@ -597,12 +593,10 @@ impl PyVtkhdfReadOptions {
     #[new]
     #[pyo3(signature = (cell_mask_fields=None, cell_mask_prefix=None))]
     fn new(cell_mask_fields: Option<Vec<String>>, cell_mask_prefix: Option<String>) -> Self {
-        Self {
-            inner: VtkhdfReadOptions {
-                cell_mask_fields: cell_mask_fields.unwrap_or_default(),
-                cell_mask_prefix: cell_mask_prefix.filter(|prefix| !prefix.is_empty()),
-            },
-        }
+        let mut inner = VtkhdfReadOptions::default();
+        inner.cell_mask_fields = cell_mask_fields.unwrap_or_default();
+        inner.cell_mask_prefix = cell_mask_prefix.filter(|prefix| !prefix.is_empty());
+        Self { inner }
     }
 }
 
@@ -635,15 +629,13 @@ impl PyVtkhdfWriteOptions {
             Some(v) => parse_vtkhdf_group_target(v)?,
             None => VtkhdfGroupTarget::Skip,
         };
-        Ok(Self {
-            inner: VtkhdfWriteOptions {
-                timeline: parse_timeline(timeline)?,
-                missing_steps: parse_missing_steps(missing_steps)?,
-                default_group,
-                groups,
-                write_manifest,
-            },
-        })
+        let mut inner = VtkhdfWriteOptions::default();
+        inner.timeline = parse_timeline(timeline)?;
+        inner.missing_steps = parse_missing_steps(missing_steps)?;
+        inner.default_group = default_group;
+        inner.groups = groups;
+        inner.write_manifest = write_manifest;
+        Ok(Self { inner })
     }
 
     #[getter]
@@ -912,7 +904,9 @@ fn parse_file_selection(
         };
         meshes.insert(mesh_name, mesh_selection);
     }
-    Ok(Some(mefikit::io::FileSelection { meshes }))
+    let mut selection = mefikit::io::FileSelection::default();
+    selection.meshes = meshes;
+    Ok(Some(selection))
 }
 
 fn parse_mesh_selection(

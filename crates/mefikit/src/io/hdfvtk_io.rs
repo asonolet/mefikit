@@ -29,6 +29,7 @@ use crate::mesh::{Dimension, ElementIds, ElementLike, ElementType, UMesh, UMeshV
 
 /// Explicit conversion of one mefikit group to a standard VTKHDF array.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum VtkhdfGroupTarget {
     /// Skip the group.
     Skip,
@@ -41,6 +42,7 @@ pub enum VtkhdfGroupTarget {
 
 /// Options for reading VTKHDF files.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct VtkhdfReadOptions {
     /// Convert these `CellData` mask arrays into element groups.
     pub cell_mask_fields: Vec<String>,
@@ -50,6 +52,7 @@ pub struct VtkhdfReadOptions {
 
 /// Options for writing VTKHDF files.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct VtkhdfWriteOptions {
     /// Timeline resolution policy.
     pub timeline: TimelinePolicy,
@@ -81,7 +84,7 @@ impl VtkhdfWriteOptions {
     }
 }
 
-pub(crate) fn validate_dataset_name(name: &str) -> Result<(), MefikitIOError> {
+pub(super) fn validate_dataset_name(name: &str) -> Result<(), MefikitIOError> {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
         return Err(MefikitIOError::Encode(format!(
             "field/group name {name:?} is not a valid VTKHDF dataset name (must be non-empty, must not be '.'/'..', and must not contain '/')"
@@ -90,7 +93,7 @@ pub(crate) fn validate_dataset_name(name: &str) -> Result<(), MefikitIOError> {
     Ok(())
 }
 
-pub(crate) fn write_str_attr(group: &Group, name: &str, value: &str) -> Result<(), MefikitIOError> {
+pub(super) fn write_str_attr(group: &Group, name: &str, value: &str) -> Result<(), MefikitIOError> {
     let ascii =
         FixedAscii::<32>::from_ascii(value).map_err(|e| MefikitIOError::Encode(e.to_string()))?;
     group
@@ -101,7 +104,7 @@ pub(crate) fn write_str_attr(group: &Group, name: &str, value: &str) -> Result<(
     Ok(())
 }
 
-pub(crate) fn write_version(group: &Group) -> Result<(), MefikitIOError> {
+pub(super) fn write_version(group: &Group) -> Result<(), MefikitIOError> {
     group
         .new_attr::<i64>()
         .shape([2])
@@ -258,7 +261,7 @@ fn write_steps_group(
     Ok(())
 }
 
-pub(crate) fn write_block(
+pub(super) fn write_block(
     block: &Group,
     mesh: &UMeshView,
     options: &VtkhdfWriteOptions,
@@ -733,7 +736,7 @@ fn validate_vtkhdf_face_offsets(
     Ok(face_offsets.len() - 1)
 }
 
-pub(crate) fn read_block_mesh(
+pub(super) fn read_block_mesh(
     block: &Group,
     selection: Option<&MeshSelection>,
     options: Option<&VtkhdfReadOptions>,
@@ -794,6 +797,8 @@ pub(crate) fn read_block_mesh(
         let code = types[i];
         let Ok(el_type) = VTK_MAPPING.to_element(code as u32) else {
             if unsupported_seen.insert(code) {
+                // Legitimate exception to the no-logging library rule: the read API has no
+                // warning channel, and silently skipping unsupported cells would hide data loss.
                 eprintln!("warning: skipping unsupported VTKHDF element code {code}");
             }
             cells.push(None);
@@ -1127,7 +1132,7 @@ fn data_slice_rows(data: &ArrayD<f64>, start: usize, len: usize) -> ArrayD<f64> 
     data.slice_axis(Axis(0), Slice::from(start..end)).to_owned()
 }
 
-pub(crate) fn validate_temporal_offsets(
+pub(super) fn validate_temporal_offsets(
     offsets: &[i64],
     timeline_len: usize,
     data_rows: usize,
@@ -1167,7 +1172,7 @@ pub(crate) fn validate_temporal_offsets(
     Ok(parsed)
 }
 
-pub(crate) fn read_offsets(
+pub(super) fn read_offsets(
     block: &Group,
     group_name: &str,
     field_name: &str,
@@ -1210,7 +1215,7 @@ fn read_timeline(block: &Group) -> Result<Vec<TimePoint>, MefikitIOError> {
         .collect())
 }
 
-pub(crate) fn validated_timeline(
+pub(super) fn validated_timeline(
     block: &Group,
     manifest: Option<&VtkhdfMeshManifest>,
 ) -> Result<Vec<TimePoint>, MefikitIOError> {

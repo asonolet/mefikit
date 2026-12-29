@@ -41,6 +41,7 @@ pub enum CgnsBcLocation {
 
 /// Explicit conversion of one mefikit group to a standard CGNS construct.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum CgnsGroupTarget {
     /// Skip the group.
     Skip,
@@ -63,6 +64,7 @@ pub enum CgnsGroupTarget {
 
 /// Options for reading standard or third-party CGNS files.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct CgnsReadOptions {
     /// Convert `ZoneBC_t/BC_t` patches to element groups.
     pub bc_to_groups: bool,
@@ -75,6 +77,7 @@ pub struct CgnsReadOptions {
 
 /// Options for writing CGNS files.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct CgnsWriteOptions {
     /// Timeline resolution policy.
     pub timeline: TimelinePolicy,
@@ -106,9 +109,9 @@ impl CgnsWriteOptions {
 // ── CGNS dimensions and element map ──────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CgnsBaseDim {
-    pub(crate) cell_dim: usize,
-    pub(crate) phys_dim: usize,
+pub(super) struct CgnsBaseDim {
+    pub(super) cell_dim: usize,
+    pub(super) phys_dim: usize,
 }
 
 impl TryFrom<&Group> for CgnsBaseDim {
@@ -140,7 +143,7 @@ impl TryFrom<&Group> for CgnsBaseDim {
     }
 }
 
-pub(crate) const CGNS_MAPPING: super::elements_mapping::ElementsMapping =
+pub(super) const CGNS_MAPPING: super::elements_mapping::ElementsMapping =
     super::elements_mapping::ElementsMapping::new(
         "CGNS",
         &[
@@ -155,7 +158,7 @@ pub(crate) const CGNS_MAPPING: super::elements_mapping::ElementsMapping =
         ],
     );
 
-pub(crate) fn cgns_label(group: &Group) -> Result<String, MefikitIOError> {
+pub(super) fn cgns_label(group: &Group) -> Result<String, MefikitIOError> {
     let attr = group.attr(" label").or_else(|_| group.attr("label"))?;
     let label: String = attr
         .as_reader()
@@ -164,11 +167,11 @@ pub(crate) fn cgns_label(group: &Group) -> Result<String, MefikitIOError> {
     Ok(label.trim().trim_matches('\0').to_string())
 }
 
-pub(crate) fn cgns_name(group: &Group) -> Result<String, MefikitIOError> {
+pub(super) fn cgns_name(group: &Group) -> Result<String, MefikitIOError> {
     read_group_attr(group, "name")
 }
 
-pub(crate) fn find_child_with_label(
+pub(super) fn find_child_with_label(
     group: &Group,
     label: &str,
 ) -> Result<Option<Group>, MefikitIOError> {
@@ -183,7 +186,7 @@ pub(crate) fn find_child_with_label(
     Ok(None)
 }
 
-pub(crate) fn find_first_child_with_label(
+pub(super) fn find_first_child_with_label(
     group: &Group,
     label: &str,
 ) -> Result<Group, MefikitIOError> {
@@ -195,7 +198,7 @@ pub(crate) fn find_first_child_with_label(
     })
 }
 
-pub(crate) fn children_with_label(
+pub(super) fn children_with_label(
     group: &Group,
     label: &str,
 ) -> Result<Vec<Group>, MefikitIOError> {
@@ -250,7 +253,7 @@ fn read_coordinates(zone: &Group, phys_dim: usize) -> Result<Array2<f64>, Mefiki
     Ok(coords)
 }
 
-pub(crate) fn read_element_type(element: &Group) -> Result<i32, MefikitIOError> {
+pub(super) fn read_element_type(element: &Group) -> Result<i32, MefikitIOError> {
     let data: Vec<i32> = element
         .dataset(" data")?
         .as_reader()
@@ -262,7 +265,7 @@ pub(crate) fn read_element_type(element: &Group) -> Result<i32, MefikitIOError> 
     })
 }
 
-pub(crate) fn read_element_range(element: &Group) -> Result<[i64; 2], MefikitIOError> {
+pub(super) fn read_element_range(element: &Group) -> Result<[i64; 2], MefikitIOError> {
     let range_group = element.group("ElementRange")?;
     let values = read_index_array(&range_group)?;
     if values.len() < 2 {
@@ -391,7 +394,7 @@ fn add_element_with_id(
     elements.insert_1based(global_1based, element_type, local);
 }
 
-pub(crate) fn phed_face_reference_ids(zone: &Group) -> Result<BTreeSet<i64>, MefikitIOError> {
+pub(super) fn phed_face_reference_ids(zone: &Group) -> Result<BTreeSet<i64>, MefikitIOError> {
     let mut refs = BTreeSet::new();
     for section in children_with_label(zone, "Elements_t")? {
         let code = read_element_type(&section)?;
@@ -410,7 +413,7 @@ pub(crate) fn phed_face_reference_ids(zone: &Group) -> Result<BTreeSet<i64>, Mef
     Ok(refs)
 }
 
-pub(crate) fn pgon_section_all_referenced(range: [i64; 2], phed_face_refs: &BTreeSet<i64>) -> bool {
+pub(super) fn pgon_section_all_referenced(range: [i64; 2], phed_face_refs: &BTreeSet<i64>) -> bool {
     range[1] >= range[0]
         && (range[0]..=range[1]).all(|global_id| phed_face_refs.contains(&global_id))
 }
@@ -592,7 +595,7 @@ fn cgns_grid_location(dim: Dimension, cell_dim: Dimension) -> Option<&'static st
     }
 }
 
-pub(crate) fn grid_location_dim(location: &str, cell_dim: Dimension) -> Option<Dimension> {
+pub(super) fn grid_location_dim(location: &str, cell_dim: Dimension) -> Option<Dimension> {
     match location {
         "CellCenter" => Some(cell_dim),
         "EdgeCenter" => Some(Dimension::D1),
@@ -644,7 +647,7 @@ fn cgns_solution_location(spec: &FieldSpec) -> Option<CgnsSolutionLocation> {
 
 // ── CGNS write helpers ───────────────────────────────────────────────────────
 
-pub(crate) fn write_str_attr<const N: usize>(
+pub(super) fn write_str_attr<const N: usize>(
     group: &Group,
     name: &str,
     value: &str,
@@ -677,7 +680,7 @@ fn write_node_attrs(
     Ok(())
 }
 
-pub(crate) fn write_root_attrs(file: &File) -> Result<(), MefikitIOError> {
+pub(super) fn write_root_attrs(file: &File) -> Result<(), MefikitIOError> {
     let root = file.as_group()?;
     write_str_attr::<33>(&root, "label", "Root Node of HDF5 File")?;
     write_str_attr::<33>(&root, "name", "HDF5 MotherNode")?;
@@ -695,7 +698,7 @@ fn write_c1_data(group: &Group, value: &str) -> Result<(), MefikitIOError> {
     Ok(())
 }
 
-pub(crate) fn read_c1_data(group: &Group) -> Result<String, MefikitIOError> {
+pub(super) fn read_c1_data(group: &Group) -> Result<String, MefikitIOError> {
     let data = group.dataset(" data")?;
     let bytes: Vec<i8> = data.as_reader().read_1d::<i8>()?.to_vec();
     Ok(bytes
@@ -707,7 +710,7 @@ pub(crate) fn read_c1_data(group: &Group) -> Result<String, MefikitIOError> {
         .to_string())
 }
 
-pub(crate) fn validate_cgns_name(name: &str) -> Result<(), MefikitIOError> {
+pub(super) fn validate_cgns_name(name: &str) -> Result<(), MefikitIOError> {
     if name.is_empty()
         || !name.is_ascii()
         || name.len() > 32
@@ -764,7 +767,7 @@ fn write_data_array(parent: &Group, name: &str, flat: &ArrayD<f64>) -> Result<()
     Ok(())
 }
 
-pub(crate) fn write_version(file: &File) -> Result<(), MefikitIOError> {
+pub(super) fn write_version(file: &File) -> Result<(), MefikitIOError> {
     let node = file.create_group("CGNSLibraryVersion")?;
     write_node_attrs(&node, "CGNSLibraryVersion", "CGNSLibraryVersion_t", "R4", 0)?;
     node.new_dataset::<f32>()
@@ -774,7 +777,7 @@ pub(crate) fn write_version(file: &File) -> Result<(), MefikitIOError> {
     Ok(())
 }
 
-pub(crate) fn write_base(
+pub(super) fn write_base(
     file: &File,
     name: &str,
     cell_d: i32,
@@ -790,7 +793,7 @@ pub(crate) fn write_base(
     Ok(base)
 }
 
-pub(crate) fn write_zone(
+pub(super) fn write_zone(
     base: &Group,
     name: &str,
     n_vertices: usize,
@@ -809,7 +812,7 @@ pub(crate) fn write_zone(
     Ok(zone)
 }
 
-pub(crate) fn write_coords(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> {
+pub(super) fn write_coords(zone: &Group, mesh: &UMeshView) -> Result<(), MefikitIOError> {
     let gc = zone.create_group("GridCoordinates")?;
     write_node_attrs(&gc, "GridCoordinates", "GridCoordinates_t", "MT", 1)?;
     let coords = mesh.coords();
@@ -865,7 +868,7 @@ fn face_orientation(canon: &[usize], face: &[usize]) -> i64 {
     }
 }
 
-pub(crate) fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<bool, MefikitIOError> {
+pub(super) fn write_elements(zone: &Group, mesh: &UMeshView) -> Result<bool, MefikitIOError> {
     let mut ranges: Vec<(ElementType, i64, i64)> = Vec::new();
     let mut start = 1_i64;
     for (et, block) in mesh.blocks() {
@@ -1098,7 +1101,7 @@ fn read_data_array_f64(node: &Group) -> Result<ArrayD<f64>, MefikitIOError> {
         .map_err(|e| MefikitIOError::MalformedFile(format!("invalid data array shape: {e}")))
 }
 
-pub(crate) fn write_descriptor(
+pub(super) fn write_descriptor(
     parent: &Group,
     name: &str,
     text: &str,
@@ -1110,7 +1113,7 @@ pub(crate) fn write_descriptor(
     Ok(())
 }
 
-pub(crate) fn read_descriptor(
+pub(super) fn read_descriptor(
     parent: &Group,
     name: &str,
 ) -> Result<Option<String>, MefikitIOError> {
@@ -1127,12 +1130,12 @@ pub(crate) fn read_descriptor(
 // ── CGNS reader ──────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
-pub(crate) struct SolutionTime {
+pub(super) struct SolutionTime {
     /// Map from solution node name to (step index, TimePoint).
-    pub(crate) by_name: BTreeMap<String, (usize, TimePoint)>,
+    pub(super) by_name: BTreeMap<String, (usize, TimePoint)>,
 }
 
-pub(crate) fn read_time_metadata(
+pub(super) fn read_time_metadata(
     base: &Group,
     zone: &Group,
 ) -> Result<Option<SolutionTime>, MefikitIOError> {
@@ -1210,19 +1213,19 @@ pub(crate) fn read_time_metadata(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CgnsFieldStep {
-    pub(crate) timeline_index: Option<usize>,
-    pub(crate) time: f64,
-    pub(crate) point: TimePoint,
+pub(super) struct CgnsFieldStep {
+    pub(super) timeline_index: Option<usize>,
+    pub(super) time: f64,
+    pub(super) point: TimePoint,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CgnsFieldSteps {
-    pub(crate) is_series: bool,
-    pub(crate) steps: Vec<CgnsFieldStep>,
+pub(super) struct CgnsFieldSteps {
+    pub(super) is_series: bool,
+    pub(super) steps: Vec<CgnsFieldStep>,
 }
 
-pub(crate) fn cgns_array_to_base_map(
+pub(super) fn cgns_array_to_base_map(
     manifest: Option<&CgnsMeshManifest>,
 ) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
@@ -1240,7 +1243,7 @@ pub(crate) fn cgns_array_to_base_map(
     map
 }
 
-pub(crate) fn cgns_record_component_names(base: &str, rec: &CgnsFieldRecord) -> Vec<String> {
+pub(super) fn cgns_record_component_names(base: &str, rec: &CgnsFieldRecord) -> Vec<String> {
     if rec.component_names.is_empty() {
         vec![base.to_string()]
     } else {
@@ -1248,7 +1251,7 @@ pub(crate) fn cgns_record_component_names(base: &str, rec: &CgnsFieldRecord) -> 
     }
 }
 
-pub(crate) fn cgns_support_from_record(
+pub(super) fn cgns_support_from_record(
     support: SupportRecord,
 ) -> Result<FieldSupport, MefikitIOError> {
     match support {
@@ -1260,14 +1263,14 @@ pub(crate) fn cgns_support_from_record(
     }
 }
 
-pub(crate) fn cgns_series_support(support: FieldSupport) -> SeriesSupport {
+pub(super) fn cgns_series_support(support: FieldSupport) -> SeriesSupport {
     match support {
         FieldSupport::Nodes => SeriesSupport::Node,
         FieldSupport::Cells(dim) => SeriesSupport::Cells(dim),
     }
 }
 
-pub(crate) fn cgns_record_components(rec: &CgnsFieldRecord) -> usize {
+pub(super) fn cgns_record_components(rec: &CgnsFieldRecord) -> usize {
     if rec.trailing_shape.is_empty() {
         rec.component_names.len().max(1)
     } else {
@@ -1313,7 +1316,7 @@ fn combine_cgns_components(comps: &[ArrayD<f64>], trailing_shape: &[usize]) -> O
 }
 
 /// Builds the canonical per-field step list used by both inspect and partial reads.
-pub(crate) fn collect_cgns_field_steps(
+pub(super) fn collect_cgns_field_steps(
     zone: &Group,
     time_meta: Option<&SolutionTime>,
     manifest: Option<&CgnsMeshManifest>,
@@ -1664,7 +1667,7 @@ fn geometry_n_nodes(mesh: &UMesh) -> usize {
     mesh.coords().nrows()
 }
 
-pub(crate) fn read_field_name(
+pub(super) fn read_field_name(
     base_name: &str,
     time_point: Option<&(usize, TimePoint)>,
     manifest: Option<&CgnsMeshManifest>,
@@ -1744,7 +1747,7 @@ fn merge_group_ids(groups: &mut BTreeMap<String, ElementIds>, name: String, ids:
 
 /// Standard CGNS node names whose membership is already restored from the
 /// manifest, split into BC nodes and zone subregion nodes.
-pub(crate) fn manifest_grouped_node_names(
+pub(super) fn manifest_grouped_node_names(
     manifest: &CgnsMeshManifest,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut boundary_nodes = BTreeSet::new();
@@ -2053,7 +2056,7 @@ fn read_groups_from_manifest(
     Ok(groups)
 }
 
-pub(crate) fn read_zone_mesh(
+pub(super) fn read_zone_mesh(
     zone: &Group,
     base_dim: CgnsBaseDim,
     selection: Option<&MeshSelection>,
@@ -2296,7 +2299,7 @@ fn split_cgns_components(
     Ok(out)
 }
 
-pub(crate) fn write_fields_and_time(
+pub(super) fn write_fields_and_time(
     base: &Group,
     zone: &Group,
     mesh: &UMeshView,
@@ -2500,7 +2503,7 @@ pub(crate) fn write_fields_and_time(
     Ok(())
 }
 
-pub(crate) fn write_groups(
+pub(super) fn write_groups(
     base: &Group,
     zone: &Group,
     mesh: &UMeshView,

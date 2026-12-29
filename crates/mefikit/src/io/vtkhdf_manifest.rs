@@ -21,7 +21,7 @@ const MANIFEST_DATASET: &str = "manifest";
 
 /// Top-level VTKHDF manifest stored in the optional `/Mefikit` group.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct VtkhdfManifest {
+pub(super) struct VtkhdfManifest {
     /// Schema version.
     pub version: u32,
     /// Writer identifier.
@@ -60,7 +60,7 @@ impl VtkhdfManifest {
 
 /// VTKHDF manifest entry for one mesh.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct VtkhdfMeshManifest {
+pub(super) struct VtkhdfMeshManifest {
     /// Original coordinate space dimension (important for padded VTKHDF points).
     #[serde(default)]
     pub space_dimension: Option<usize>,
@@ -77,7 +77,7 @@ pub(crate) struct VtkhdfMeshManifest {
 
 /// Field metadata recorded for automatic read-time inversion.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct VtkhdfFieldRecord {
+pub(super) struct VtkhdfFieldRecord {
     /// Field support.
     pub support: SupportRecord,
     /// Whether the stored field is a time series.
@@ -92,7 +92,7 @@ pub(crate) struct VtkhdfFieldRecord {
 /// Write-time conversion record for one VTKHDF group.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum VtkhdfGroupRecord {
+pub(super) enum VtkhdfGroupRecord {
     /// Cell mask field.
     CellMask {
         /// Standard CellData field name.
@@ -101,7 +101,7 @@ pub(crate) enum VtkhdfGroupRecord {
 }
 
 /// Writes the manifest into the optional `/Mefikit` group.
-pub(crate) fn write_manifest(file: &File, manifest: &VtkhdfManifest) -> Result<(), MefikitIOError> {
+pub(super) fn write_manifest(file: &File, manifest: &VtkhdfManifest) -> Result<(), MefikitIOError> {
     let text = manifest.to_json()?;
     let group = file.create_group(VTKHDF_MANIFEST_GROUP)?;
     let bytes: Vec<u8> = text.bytes().collect();
@@ -114,7 +114,7 @@ pub(crate) fn write_manifest(file: &File, manifest: &VtkhdfManifest) -> Result<(
 }
 
 /// Reads the optional `/Mefikit` manifest.
-pub(crate) fn read_manifest(file: &File) -> Result<Option<VtkhdfManifest>, MefikitIOError> {
+pub(super) fn read_manifest(file: &File) -> Result<Option<VtkhdfManifest>, MefikitIOError> {
     let Ok(group): Result<Group, _> = file.group(VTKHDF_MANIFEST_GROUP) else {
         return Ok(None);
     };

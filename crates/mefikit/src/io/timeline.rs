@@ -10,6 +10,7 @@ use crate::tools::timeseries::{FieldKey, time_cmp};
 
 /// A time step identified by its mefikit step number and physical time.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TimePoint {
     /// Step number encoded in the field key.
     pub step: u64,
@@ -73,6 +74,7 @@ pub struct FieldSpec {
 
 /// User-selectable timeline resolution strategy.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub enum TimelinePolicy {
     /// Union of all field steps; warn when fields have different steps.
     #[default]
@@ -87,6 +89,7 @@ pub enum TimelinePolicy {
 
 /// Fallback for a field that has no value at a timeline step.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum MissingStepFill {
     /// CGNS omits the field; VTKHDF fills NaN.
     Auto,

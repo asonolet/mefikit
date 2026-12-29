@@ -719,7 +719,9 @@ pub(crate) fn assign_field_at_time(
     match value {
         FieldValue::Expr(expr) => {
             validate_field_expr_inner(m, &expr, forced_dim, time.is_some())?;
-            let field = m.eval_field_at(forced_dim, *expr, time);
+            let field = m
+                .eval_field_at(forced_dim, *expr, time)
+                .map_err(PyValueError::new_err)?;
             field
                 .dimension()
                 .ok_or_else(|| PyValueError::new_err("cannot store an empty field expression"))?;
@@ -1028,6 +1030,7 @@ impl PyFieldRef {
                 Selector::Expr(expr) => {
                     validate_selection_fields_at(m, &expr, dim)?;
                     m.select_ids(expr, Some(dim))
+                        .map_err(PyValueError::new_err)?
                 }
                 Selector::Ids(ids) => ids,
             };
@@ -1075,7 +1078,9 @@ impl PyFieldRef {
             let eids = match selector {
                 Selector::Expr(expr) => {
                     validate_selection_fields_at(inner, &expr, dim)?;
-                    inner.select_ids(expr, Some(dim))
+                    inner
+                        .select_ids(expr, Some(dim))
+                        .map_err(PyValueError::new_err)?
                 }
                 Selector::Ids(ids) => ids,
             };
@@ -1097,7 +1102,9 @@ impl PyFieldRef {
             let source = match value {
                 FieldValue::Expr(expr) => {
                     validate_field_expr_at(inner, &expr, dim)?;
-                    let evaluated = inner.eval_field(Some(dim), *expr);
+                    let evaluated = inner
+                        .eval_field(Some(dim), *expr)
+                        .map_err(PyValueError::new_err)?;
                     let mut rows = BTreeMap::new();
                     for (et, idxs) in targets.iter() {
                         let ev = evaluated.0.get(et).ok_or_else(|| {

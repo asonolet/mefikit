@@ -263,24 +263,84 @@ where
         self_has_element_axis: bool,
         other_has_element_axis: bool,
         f: F,
-    ) -> FieldOwned<nd::IxDyn>
+    ) -> Result<FieldOwned<nd::IxDyn>, String>
     where
         F: Fn(f64, f64) -> f64 + Copy,
     {
+        if !self.may_be_compatible_with(other) {
+            return Err(format!(
+                "incompatible field blocks: {:?} and {:?}",
+                self.0.keys().collect::<Vec<_>>(),
+                other.0.keys().collect::<Vec<_>>()
+            ));
+        }
         let mut result = BTreeMap::new();
         for (elem_type, left_array) in &self.0 {
-            if let Some(right_array) = other.0.get(elem_type) {
-                let res = broadcast_binary_op_axes(
-                    &left_array.view().into_dyn(),
-                    &right_array.view().into_dyn(),
-                    self_has_element_axis,
-                    other_has_element_axis,
-                    f,
-                );
-                result.insert(*elem_type, res.into_owned());
-            }
+            let Some(right_array) = other.0.get(elem_type) else {
+                return Err(format!(
+                    "incompatible field blocks: {:?} and {:?}",
+                    self.0.keys().collect::<Vec<_>>(),
+                    other.0.keys().collect::<Vec<_>>()
+                ));
+            };
+            let res = broadcast_binary_op_axes(
+                &left_array.view().into_dyn(),
+                &right_array.view().into_dyn(),
+                self_has_element_axis,
+                other_has_element_axis,
+                f,
+            )?;
+            result.insert(*elem_type, res.into_owned());
         }
-        FieldOwned::new(result)
+        Ok(FieldOwned::new(result))
+    }
+
+    /// Fallible counterpart of [`Self::map_zip_where`] used by field-expression
+    /// selection, returning shape errors instead of panicking.
+    pub(crate) fn try_map_zip_where<F>(&self, other: &Self, f: F) -> Result<ElementIds, String>
+    where
+        F: Fn(f64, f64) -> bool + Copy,
+    {
+        if !self.may_be_compatible_with(other) {
+            return Err(format!(
+                "incompatible field blocks: {:?} and {:?}",
+                self.0.keys().collect::<Vec<_>>(),
+                other.0.keys().collect::<Vec<_>>()
+            ));
+        }
+        let mut result = BTreeMap::new();
+        for (elem_type, left_array) in &self.0 {
+            let Some(right_array) = other.0.get(elem_type) else {
+                return Err(format!(
+                    "incompatible field blocks: {:?} and {:?}",
+                    self.0.keys().collect::<Vec<_>>(),
+                    other.0.keys().collect::<Vec<_>>()
+                ));
+            };
+            let mut res = try_broadcast_binary_op(
+                &left_array.view().into_dyn(),
+                &right_array.view().into_dyn(),
+                f,
+            )?;
+            if res.ndim() == 1 {
+                res.insert_axis_inplace(Axis(1));
+            }
+            result.insert(
+                *elem_type,
+                res.rows()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, b)| {
+                        if b.into_iter().all(|&x| x) {
+                            Some(i)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        Ok(ElementIds(result))
     }
 
     /// Applies a per-element matrix product (shorthand `@`) between this field
@@ -490,6 +550,42 @@ where
     }
 }
 
+fn try_broadcast_binary_op<S1, S2, T, F, O>(
+    lhs: &nd::ArrayBase<S1, nd::IxDyn>,
+    rhs: &nd::ArrayBase<S2, nd::IxDyn>,
+    op: F,
+) -> Result<nd::ArrayD<O>, String>
+where
+    S1: nd::Data<Elem = T>,
+    S2: nd::Data<Elem = T>,
+    T: Clone,
+    F: Fn(T, T) -> O + Copy,
+{
+    if lhs.shape() == rhs.shape() {
+        return Ok(nd::Zip::from(lhs)
+            .and(rhs)
+            .map_collect(|a, b| op(a.clone(), b.clone())));
+    }
+
+    if let Some(rhs) = rhs.broadcast(lhs.raw_dim()) {
+        return Ok(nd::Zip::from(lhs)
+            .and(rhs)
+            .map_collect(|a, b| op(a.clone(), b.clone())));
+    }
+
+    if let Some(lhs) = lhs.broadcast(rhs.raw_dim()) {
+        return Ok(nd::Zip::from(lhs)
+            .and(rhs)
+            .map_collect(|a, b| op(a.clone(), b.clone())));
+    }
+
+    Err(format!(
+        "incompatible shapes: {:?} and {:?}",
+        lhs.shape(),
+        rhs.shape()
+    ))
+}
+
 fn broadcast_binary_op<S1, S2, T, F, O>(
     lhs: &nd::ArrayBase<S1, nd::IxDyn>,
     rhs: &nd::ArrayBase<S2, nd::IxDyn>,
@@ -531,7 +627,7 @@ fn broadcast_trailing_shapes(
     rhs_tail: &[usize],
     lhs_full: &[usize],
     rhs_full: &[usize],
-) -> Vec<usize> {
+) -> Result<Vec<usize>, String> {
     let ndim = lhs_tail.len().max(rhs_tail.len());
     let mut out = vec![1usize; ndim];
     for index in 0..ndim {
@@ -546,11 +642,14 @@ fn broadcast_trailing_shapes(
             rhs_tail[index - (ndim - rhs_tail.len())]
         };
         if lhs_dim != rhs_dim && lhs_dim != 1 && rhs_dim != 1 {
-            panic!("incompatible shapes: {:?} and {:?}", lhs_full, rhs_full);
+            return Err(format!(
+                "incompatible shapes: {:?} and {:?}",
+                lhs_full, rhs_full
+            ));
         }
         out[index] = if lhs_dim == 1 { rhs_dim } else { lhs_dim };
     }
-    out
+    Ok(out)
 }
 
 fn expand_trailing_axes<'a>(
@@ -563,98 +662,86 @@ fn expand_trailing_axes<'a>(
     view
 }
 
+fn broadcast_incompatible(lhs: &[usize], rhs: &[usize]) -> String {
+    format!("incompatible shapes: {lhs:?} and {rhs:?}")
+}
+
 fn broadcast_binary_op_axes<F>(
     lhs: &nd::ArrayViewD<'_, f64>,
     rhs: &nd::ArrayViewD<'_, f64>,
     lhs_has_element_axis: bool,
     rhs_has_element_axis: bool,
     op: F,
-) -> nd::ArrayD<f64>
+) -> Result<nd::ArrayD<f64>, String>
 where
     F: Fn(f64, f64) -> f64 + Copy,
 {
     match (lhs_has_element_axis, rhs_has_element_axis) {
-        (false, false) => broadcast_binary_op(lhs, rhs, op),
+        (false, false) => try_broadcast_binary_op(lhs, rhs, op),
         (true, false) => {
             if lhs.ndim() == 0 {
-                panic!(
+                return Err(format!(
                     "field expression with an element axis has shape {:?}",
                     lhs.shape()
-                );
+                ));
             }
             let n = lhs.shape()[0];
-            let out_tail =
-                broadcast_trailing_shapes(&lhs.shape()[1..], rhs.shape(), lhs.shape(), rhs.shape());
+            let out_tail = broadcast_trailing_shapes(
+                &lhs.shape()[1..],
+                rhs.shape(),
+                lhs.shape(),
+                rhs.shape(),
+            )?;
             let mut full = Vec::with_capacity(1 + out_tail.len());
             full.push(n);
             full.extend_from_slice(&out_tail);
             let full_dim = nd::IxDyn(&full);
             let lhs_expanded = expand_trailing_axes((*lhs).clone(), full.len());
-            let lhs_broadcast = lhs_expanded.broadcast(full_dim.clone()).unwrap_or_else(|| {
-                panic!(
-                    "incompatible shapes: {:?} and {:?}",
-                    lhs.shape(),
-                    rhs.shape()
-                )
-            });
-            let rhs_broadcast = rhs.broadcast(full_dim).unwrap_or_else(|| {
-                panic!(
-                    "incompatible shapes: {:?} and {:?}",
-                    lhs.shape(),
-                    rhs.shape()
-                )
-            });
-            nd::Zip::from(&lhs_broadcast)
+            let lhs_broadcast = lhs_expanded
+                .broadcast(full_dim.clone())
+                .ok_or_else(|| broadcast_incompatible(lhs.shape(), rhs.shape()))?;
+            let rhs_broadcast = rhs
+                .broadcast(full_dim)
+                .ok_or_else(|| broadcast_incompatible(lhs.shape(), rhs.shape()))?;
+            Ok(nd::Zip::from(&lhs_broadcast)
                 .and(&rhs_broadcast)
-                .map_collect(|&a, &b| op(a, b))
+                .map_collect(|&a, &b| op(a, b)))
         }
         (false, true) => {
             if rhs.ndim() == 0 {
-                panic!(
+                return Err(format!(
                     "field expression with an element axis has shape {:?}",
                     rhs.shape()
-                );
+                ));
             }
             let n = rhs.shape()[0];
-            let out_tail =
-                broadcast_trailing_shapes(lhs.shape(), &rhs.shape()[1..], lhs.shape(), rhs.shape());
+            let out_tail = broadcast_trailing_shapes(
+                lhs.shape(),
+                &rhs.shape()[1..],
+                lhs.shape(),
+                rhs.shape(),
+            )?;
             let mut full = Vec::with_capacity(1 + out_tail.len());
             full.push(n);
             full.extend_from_slice(&out_tail);
             let full_dim = nd::IxDyn(&full);
-            let lhs_broadcast = lhs.broadcast(full_dim.clone()).unwrap_or_else(|| {
-                panic!(
-                    "incompatible shapes: {:?} and {:?}",
-                    lhs.shape(),
-                    rhs.shape()
-                )
-            });
+            let lhs_broadcast = lhs
+                .broadcast(full_dim.clone())
+                .ok_or_else(|| broadcast_incompatible(lhs.shape(), rhs.shape()))?;
             let rhs_expanded = expand_trailing_axes((*rhs).clone(), full.len());
-            let rhs_broadcast = rhs_expanded.broadcast(full_dim).unwrap_or_else(|| {
-                panic!(
-                    "incompatible shapes: {:?} and {:?}",
-                    lhs.shape(),
-                    rhs.shape()
-                )
-            });
-            nd::Zip::from(&lhs_broadcast)
+            let rhs_broadcast = rhs_expanded
+                .broadcast(full_dim)
+                .ok_or_else(|| broadcast_incompatible(lhs.shape(), rhs.shape()))?;
+            Ok(nd::Zip::from(&lhs_broadcast)
                 .and(&rhs_broadcast)
-                .map_collect(|&a, &b| op(a, b))
+                .map_collect(|&a, &b| op(a, b)))
         }
         (true, true) => {
             if lhs.ndim() == 0 || rhs.ndim() == 0 {
-                panic!(
-                    "incompatible shapes: {:?} and {:?}",
-                    lhs.shape(),
-                    rhs.shape()
-                );
+                return Err(broadcast_incompatible(lhs.shape(), rhs.shape()));
             }
             if lhs.shape()[0] != rhs.shape()[0] {
-                panic!(
-                    "incompatible shapes: {:?} and {:?}",
-                    lhs.shape(),
-                    rhs.shape()
-                );
+                return Err(broadcast_incompatible(lhs.shape(), rhs.shape()));
             }
             let n = lhs.shape()[0];
             let out_tail = broadcast_trailing_shapes(
@@ -662,30 +749,22 @@ where
                 &rhs.shape()[1..],
                 lhs.shape(),
                 rhs.shape(),
-            );
+            )?;
             let mut full = Vec::with_capacity(1 + out_tail.len());
             full.push(n);
             full.extend_from_slice(&out_tail);
             let full_dim = nd::IxDyn(&full);
             let lhs_expanded = expand_trailing_axes((*lhs).clone(), full.len());
             let rhs_expanded = expand_trailing_axes((*rhs).clone(), full.len());
-            let lhs_broadcast = lhs_expanded.broadcast(full_dim.clone()).unwrap_or_else(|| {
-                panic!(
-                    "incompatible shapes: {:?} and {:?}",
-                    lhs.shape(),
-                    rhs.shape()
-                )
-            });
-            let rhs_broadcast = rhs_expanded.broadcast(full_dim).unwrap_or_else(|| {
-                panic!(
-                    "incompatible shapes: {:?} and {:?}",
-                    lhs.shape(),
-                    rhs.shape()
-                )
-            });
-            nd::Zip::from(&lhs_broadcast)
+            let lhs_broadcast = lhs_expanded
+                .broadcast(full_dim.clone())
+                .ok_or_else(|| broadcast_incompatible(lhs.shape(), rhs.shape()))?;
+            let rhs_broadcast = rhs_expanded
+                .broadcast(full_dim)
+                .ok_or_else(|| broadcast_incompatible(lhs.shape(), rhs.shape()))?;
+            Ok(nd::Zip::from(&lhs_broadcast)
                 .and(&rhs_broadcast)
-                .map_collect(|&a, &b| op(a, b))
+                .map_collect(|&a, &b| op(a, b)))
         }
     }
 }

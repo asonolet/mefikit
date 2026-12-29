@@ -547,6 +547,7 @@ impl PyTimeSeries {
                         values.push(
                             inner
                                 .eval_field_at(Some(resolved_dim), (*expr).clone(), Some(time))
+                                .map_err(PyValueError::new_err)?
                                 .into_shared(),
                         );
                     }

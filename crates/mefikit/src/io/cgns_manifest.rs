@@ -22,7 +22,7 @@ const CGNS_MANIFEST_DESCRIPTOR: &str = "MefikitManifest";
 
 /// Top-level CGNS manifest stored on each `CGNSBase_t`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct CgnsManifest {
+pub(super) struct CgnsManifest {
     /// Schema version.
     pub version: u32,
     /// Writer identifier.
@@ -61,7 +61,7 @@ impl CgnsManifest {
 
 /// CGNS manifest entry for one mesh.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct CgnsMeshManifest {
+pub(super) struct CgnsMeshManifest {
     /// Resolved file timeline.
     #[serde(default)]
     pub timeline: Vec<TimePoint>,
@@ -78,7 +78,7 @@ pub(crate) struct CgnsMeshManifest {
 
 /// Field metadata recorded for automatic read-time inversion.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct CgnsFieldRecord {
+pub(super) struct CgnsFieldRecord {
     /// Field support.
     pub support: SupportRecord,
     /// Whether the stored field is a time series.
@@ -96,7 +96,7 @@ pub(crate) struct CgnsFieldRecord {
 /// Write-time conversion record for one CGNS group.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum CgnsGroupRecord {
+pub(super) enum CgnsGroupRecord {
     /// CGNS boundary condition node(s).
     Boundary {
         /// Standard BC type string.
@@ -138,7 +138,7 @@ pub(crate) enum CgnsGroupRecord {
 
 /// A single CGNS subregion split record.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct SubRegionRecord {
+pub(super) struct SubRegionRecord {
     /// Standard zone subregion node name.
     pub node_name: String,
     /// Region cell dimension.
@@ -146,7 +146,7 @@ pub(crate) struct SubRegionRecord {
 }
 
 /// Writes the manifest descriptor on a CGNS base.
-pub(crate) fn write_cgns_manifest(
+pub(super) fn write_cgns_manifest(
     base: &Group,
     manifest: &CgnsManifest,
 ) -> Result<(), MefikitIOError> {
@@ -155,7 +155,7 @@ pub(crate) fn write_cgns_manifest(
 }
 
 /// Reads the manifest from the first CGNS base that carries one.
-pub(crate) fn read_manifest_from_file(file: &File) -> Result<Option<CgnsManifest>, MefikitIOError> {
+pub(super) fn read_manifest_from_file(file: &File) -> Result<Option<CgnsManifest>, MefikitIOError> {
     let root = file.as_group()?;
     for name in root.member_names()? {
         let Ok(child) = root.group(&name) else {
@@ -172,7 +172,7 @@ pub(crate) fn read_manifest_from_file(file: &File) -> Result<Option<CgnsManifest
 }
 
 /// Reads the manifest entry for one CGNS base.
-pub(crate) fn read_manifest_for_base(
+pub(super) fn read_manifest_for_base(
     base: &Group,
     global: Option<&CgnsManifest>,
 ) -> Result<Option<CgnsMeshManifest>, MefikitIOError> {

@@ -20,8 +20,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("End:   building descending_mesh");
 
     println!("Start: building partdescending_mesh");
-    let (_, partdescending_mesh) =
-        descending_mesh.select(mf::sel::nsphere([0.5, 0.5, 0.5], 0.5, false), false, None);
+    let (_, partdescending_mesh) = descending_mesh
+        .select(mf::sel::nsphere([0.5, 0.5, 0.5], 0.5, false), false, None)
+        .unwrap();
     // mf::write(Path::new("partdescending_mesh.vtk"), partdescending_mesh.view())?;
     println!("End:   building partdescending_mesh");
 

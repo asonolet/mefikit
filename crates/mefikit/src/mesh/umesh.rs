@@ -2293,7 +2293,7 @@ mod par_tests {
         // exact same connectivity and field blocks as the serial `arr.select(Axis(0), ...)` path.
         let mut mesh = me::make_imesh_2d(6);
         mesh.measure_update("M", None);
-        let eids: ElementIds = mesh.select_ids(circle([0.5, 0.5], 0.3), None);
+        let eids: ElementIds = mesh.select_ids(circle([0.5, 0.5], 0.3), None).unwrap();
         let extracted = mesh.extract(&eids, true);
 
         for (et, indices) in &eids.0 {

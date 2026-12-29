@@ -37,6 +37,7 @@ pub enum MeshSelection {
 
 /// Selection for a whole mesh file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FileSelection {
     /// Mesh name → selection. An empty map loads no meshes.
     pub meshes: BTreeMap<String, MeshSelection>,
@@ -55,6 +56,7 @@ pub enum WriteMode {
 
 /// One time sample in a field's time series.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct StepInfo {
     /// Zero-based index in the field's step order. CGNS and VTKHDF list
     /// samples chronologically; MED lists them in MED iteration/order order.
@@ -86,6 +88,7 @@ impl FieldSupport {
 
 /// Metadata for one mesh in a file.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MeshInfo {
     /// Mesh name.
     pub name: String,
@@ -105,6 +108,7 @@ pub struct MeshInfo {
 
 /// Metadata for one field in a file.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct FieldInfo {
     /// Field name (unique in the file).
     pub name: String,
@@ -123,6 +127,7 @@ pub struct FieldInfo {
 
 /// Metadata-only view of a mesh file.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct FileStructure {
     /// Named meshes.
     pub meshes: BTreeMap<String, MeshInfo>,
@@ -132,6 +137,7 @@ pub struct FileStructure {
 
 /// Warnings produced while writing a tolerant conversion.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WriteReport {
     /// Non-fatal conversion fallbacks that were applied.
     pub warnings: Vec<String>,
@@ -139,6 +145,7 @@ pub struct WriteReport {
 
 /// Options for reading a mesh file.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub enum ReadOptions {
     /// Default handling for the detected format.
     #[default]
@@ -153,6 +160,7 @@ pub enum ReadOptions {
 
 /// Options for writing a mesh file.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub enum WriteOptions {
     /// Default handling for the detected format.
     #[default]
@@ -167,6 +175,7 @@ pub enum WriteOptions {
 
 /// A multi-mesh MED/CGNS/VTKHDF file in memory.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct MeshFile {
     /// Meshes by name. Fields belong to their owning `UMesh`.
     pub meshes: BTreeMap<String, UMesh>,
@@ -396,7 +405,7 @@ pub fn resolve_steps(
 
 /// Resolved selection for one field.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FieldStepSelection {
+pub(super) enum FieldStepSelection {
     /// Static field: `true` loads it, `false` skips it.
     Static(bool),
     /// Time-series steps selected by index.
@@ -404,7 +413,7 @@ pub(crate) enum FieldStepSelection {
 }
 
 /// Resolves a per-field selection consistently across formats.
-pub(crate) fn resolve_field_step_selection(
+pub(super) fn resolve_field_step_selection(
     field_name: &str,
     is_series: bool,
     total_steps: usize,
@@ -431,7 +440,7 @@ pub(crate) fn resolve_field_step_selection(
 }
 
 /// Names and supports of fields present on a mesh, used for file-global validation.
-pub(crate) fn mesh_field_names(mesh: &UMesh) -> BTreeSet<(String, FieldSupport)> {
+pub(super) fn mesh_field_names(mesh: &UMesh) -> BTreeSet<(String, FieldSupport)> {
     let mut names = BTreeSet::new();
     let base_name = |name: &String| {
         crate::tools::timeseries::FieldKey::parse(name).map_or_else(|| name.clone(), |key| key.base)
@@ -453,7 +462,7 @@ pub(crate) fn mesh_field_names(mesh: &UMesh) -> BTreeSet<(String, FieldSupport)>
 }
 
 /// Validates field-name ownership and support/component compatibility for an update.
-pub(crate) fn validate_field_names(meshes: &[(&str, &UMesh)]) -> Result<(), MefikitIOError> {
+pub(super) fn validate_field_names(meshes: &[(&str, &UMesh)]) -> Result<(), MefikitIOError> {
     let mut seen: BTreeMap<String, (String, FieldSupport)> = BTreeMap::new();
     for &(mesh_name, mesh) in meshes {
         for (field_name, support) in mesh_field_names(mesh) {
@@ -478,7 +487,7 @@ pub(crate) fn validate_field_names(meshes: &[(&str, &UMesh)]) -> Result<(), Mefi
 }
 
 /// Copies groups present on `existing` that are absent from `merged`.
-pub(crate) fn preserve_missing_groups(existing: &UMesh, merged: &mut UMesh) {
+pub(super) fn preserve_missing_groups(existing: &UMesh, merged: &mut UMesh) {
     let incoming_groups: BTreeSet<String> = merged.group_names().into_iter().collect();
     for group_name in existing.group_names() {
         if !incoming_groups.contains(&group_name) {
@@ -490,7 +499,7 @@ pub(crate) fn preserve_missing_groups(existing: &UMesh, merged: &mut UMesh) {
 
 /// Merges an incoming update mesh with unloaded fields, node fields and groups
 /// from the existing mesh.
-pub(crate) fn merge_mesh_entries(existing: &UMesh, incoming: &UMesh) -> UMesh {
+pub(super) fn merge_mesh_entries(existing: &UMesh, incoming: &UMesh) -> UMesh {
     let mut merged = incoming.clone();
     for (element_type, block) in existing.blocks() {
         if let Some(target) = merged.element_blocks.get_mut(element_type) {
@@ -516,7 +525,7 @@ pub(crate) fn merge_mesh_entries(existing: &UMesh, incoming: &UMesh) -> UMesh {
 
 /// Rejects update-mode rewrites when the existing file contains element types
 /// this reader skipped and the rewrite would silently drop.
-pub(crate) fn reject_unsupported_update_geometry(
+pub(super) fn reject_unsupported_update_geometry(
     structure: &FileStructure,
     format: &str,
 ) -> Result<(), MefikitIOError> {
@@ -538,7 +547,7 @@ pub(crate) fn reject_unsupported_update_geometry(
 /// memory; those entries are indexed against the original geometry, so replacing
 /// the geometry with a different topology or coordinate table would produce an
 /// inconsistent file.
-pub(crate) fn validate_update_geometry(
+pub(super) fn validate_update_geometry(
     existing: &UMesh,
     incoming: &UMesh,
     mesh_name: &str,
@@ -593,7 +602,7 @@ pub(crate) fn validate_update_geometry(
 }
 
 /// Writes named meshes through a temporary file and atomically replaces the target.
-pub(crate) fn write_atomic<F>(path: &Path, f: F) -> Result<(), MefikitIOError>
+pub(super) fn write_atomic<F>(path: &Path, f: F) -> Result<(), MefikitIOError>
 where
     F: FnOnce(&Path) -> Result<(), MefikitIOError>,
 {

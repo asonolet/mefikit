@@ -92,7 +92,8 @@ fn transfer_expr<'py>(
         Arc::clone(op).expr(&vm, pyf.inner, field_nature(extensive), def_val)
     } else {
         Arc::clone(op).expr(&guard.inner, pyf.inner, field_nature(extensive), def_val)
-    };
+    }
+    .map_err(PyValueError::new_err)?;
     Ok(result.into())
 }
 
@@ -120,7 +121,8 @@ fn transfer_eval<'py>(
         op.eval(&vm, pyf.inner, field_nature(extensive), def_val)
     } else {
         op.eval(&guard.inner, pyf.inner, field_nature(extensive), def_val)
-    };
+    }
+    .map_err(PyValueError::new_err)?;
     let dict = PyDict::new(py);
     for (et, arr) in field.0.iter() {
         dict.set_item(etype_to_str(*et), np::PyArray::from_array(py, arr))?;

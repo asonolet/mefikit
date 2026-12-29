@@ -460,7 +460,10 @@ impl PyUMesh {
     ) -> PyResult<BTreeMap<String, Bound<'py, np::PyArray<f64, nd::IxDyn>>>> {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
         validate_field_expr(&self.inner, &expr.inner, dim)?;
-        let f = self.inner.eval_field(dim, expr.into());
+        let f = self
+            .inner
+            .eval_field(dim, expr.into())
+            .map_err(PyValueError::new_err)?;
         Ok(f.0
             .into_iter()
             .map(|(et, v)| (etype_to_str(et), np::PyArray::from_owned_array(py, v)))

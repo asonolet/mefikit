@@ -290,7 +290,7 @@ pub fn write(path: impl AsRef<std::path::Path>, mesh: &UMeshView) -> Result<(), 
     })
 }
 
-pub(crate) fn write_general_info(file: &File) -> hdf5_metno::Result<()> {
+pub(super) fn write_general_info(file: &File) -> hdf5_metno::Result<()> {
     let info = file.create_group("INFOS_GENERALES")?;
 
     // 3.0.8 keeps every reader in the legacy field API. A 4.1+ declaration
@@ -303,7 +303,7 @@ pub(crate) fn write_general_info(file: &File) -> hdf5_metno::Result<()> {
     Ok(())
 }
 
-pub(crate) fn write_scalar_attr<T: hdf5_metno::H5Type>(
+pub(super) fn write_scalar_attr<T: hdf5_metno::H5Type>(
     obj: &hdf5_metno::Location,
     name: &str,
     value: T,
@@ -336,7 +336,7 @@ fn write_mesh(file: &File, mesh: &UMeshView) -> Result<(), MefikitIOError> {
     write_mesh_named(file, "mesh", mesh)
 }
 
-pub(crate) fn write_mesh_named(
+pub(super) fn write_mesh_named(
     file: &File,
     mesh_name: &str,
     mesh: &UMeshView,
@@ -750,7 +750,7 @@ struct NodeFieldWriteGroup {
 }
 
 /// Write all fields of one mesh, grouping time-series steps under one MED field.
-pub(crate) fn write_fields_named(
+pub(super) fn write_fields_named(
     file: &File,
     mesh_name: &str,
     mesh: &UMeshView,
@@ -898,7 +898,7 @@ fn validate_med_label(kind: &str, value: u64) -> Result<(), MefikitIOError> {
     })
 }
 
-pub(crate) fn validate_med_name(kind: &str, name: &str) -> Result<(), MefikitIOError> {
+pub(super) fn validate_med_name(kind: &str, name: &str) -> Result<(), MefikitIOError> {
     if name.is_empty() || name.contains('/') || name.contains('\0') || name == "." || name == ".." {
         return Err(MefikitIOError::Encode(format!(
             "MED {kind} name {name:?} is not a valid HDF5 group name"
@@ -925,7 +925,7 @@ pub(crate) fn validate_med_name(kind: &str, name: &str) -> Result<(), MefikitIOE
     Ok(())
 }
 
-pub(crate) fn validate_med_names(mesh_name: &str, mesh: &UMeshView) -> Result<(), MefikitIOError> {
+pub(super) fn validate_med_names(mesh_name: &str, mesh: &UMeshView) -> Result<(), MefikitIOError> {
     validate_med_name("mesh", mesh_name)?;
     for group_name in mesh.group_names() {
         validate_med_name("group", &group_name)?;
@@ -1599,7 +1599,7 @@ fn write_block(
 // Reader
 // ---------------------------------------------------------------------------
 
-pub(crate) fn med_name_to_element_type(name: &str) -> Option<ElementType> {
+pub(super) fn med_name_to_element_type(name: &str) -> Option<ElementType> {
     match name {
         "PO1" => Some(ElementType::VERTEX),
         "SE2" => Some(ElementType::SEG2),
@@ -1621,7 +1621,7 @@ pub(crate) fn med_name_to_element_type(name: &str) -> Option<ElementType> {
     }
 }
 
-pub(crate) fn read_scalar_attr_i64(
+pub(super) fn read_scalar_attr_i64(
     loc: &hdf5_metno::Location,
     name: &str,
 ) -> Result<i64, MefikitIOError> {
@@ -1630,7 +1630,7 @@ pub(crate) fn read_scalar_attr_i64(
 }
 
 /// Reads and validates a MED mesh spatial dimension (`ESP`).
-pub(crate) fn read_space_dimension(
+pub(super) fn read_space_dimension(
     med_mesh: &Group,
     mesh_name: &str,
 ) -> Result<usize, MefikitIOError> {
@@ -1643,18 +1643,18 @@ pub(crate) fn read_space_dimension(
     Ok(raw as usize)
 }
 
-pub(crate) fn read_optional_attr<T: hdf5_metno::H5Type>(
+pub(super) fn read_optional_attr<T: hdf5_metno::H5Type>(
     loc: &hdf5_metno::Location,
     name: &str,
 ) -> Option<T> {
     loc.attr(name).ok()?.read_scalar::<T>().ok()
 }
 
-pub(crate) type Fas = (BTreeMap<i64, Vec<String>>, BTreeMap<i64, Vec<String>>);
+pub(super) type Fas = (BTreeMap<i64, Vec<String>>, BTreeMap<i64, Vec<String>>);
 
 /// Parse FAS/<mesh_name>/NOEUD and FAS/<mesh_name>/ELEME into
 /// { family_id → [group_name, ...] }.
-pub(crate) fn read_fas(fas_root: &Group, mesh_name: &str) -> Result<Fas, MefikitIOError> {
+pub(super) fn read_fas(fas_root: &Group, mesh_name: &str) -> Result<Fas, MefikitIOError> {
     let mesh_fas = match fas_root.group(mesh_name) {
         Ok(g) => g,
         Err(_) => return Ok((BTreeMap::new(), BTreeMap::new())),
@@ -1666,7 +1666,7 @@ pub(crate) fn read_fas(fas_root: &Group, mesh_name: &str) -> Result<Fas, Mefikit
     Ok((node_fams, elem_fams))
 }
 
-pub(crate) fn read_fas_subgroup(parent: &Group, name: &str) -> BTreeMap<i64, Vec<String>> {
+pub(super) fn read_fas_subgroup(parent: &Group, name: &str) -> BTreeMap<i64, Vec<String>> {
     let sub = match parent.group(name) {
         Ok(g) => g,
         Err(_) => return BTreeMap::new(),
@@ -2012,14 +2012,14 @@ pub fn read(path: impl AsRef<Path>) -> Result<UMesh, MefikitIOError> {
 
 /// Read one named mesh and its fields from an already-open MED file.
 #[cfg(test)]
-pub(crate) fn read_mesh_named(file: &File, mesh_name: &str) -> Result<UMesh, MefikitIOError> {
+pub(super) fn read_mesh_named(file: &File, mesh_name: &str) -> Result<UMesh, MefikitIOError> {
     let mut mesh = read_mesh_base(file, mesh_name)?;
     read_fields_named(file, mesh_name, &mut mesh, None)?;
     Ok(mesh)
 }
 
 /// Read only the topology, coordinates and groups of one named mesh.
-pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, MefikitIOError> {
+pub(super) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, MefikitIOError> {
     let ensemble = file.group("ENS_MAA")?;
     let med_mesh = ensemble.group(mesh_name)?;
 
@@ -2181,7 +2181,7 @@ fn med_is_static_single_step_label(iteration: i64, order: i64) -> bool {
     matches!((iteration, order), (0, 0) | (1, 0) | (1, 1))
 }
 
-pub(crate) fn med_field_is_series(step_labels: &[(i64, i64)]) -> bool {
+pub(super) fn med_field_is_series(step_labels: &[(i64, i64)]) -> bool {
     match step_labels {
         [] => false,
         // Static fields written by mefikit or external MED tools conventionally
@@ -2192,7 +2192,7 @@ pub(crate) fn med_field_is_series(step_labels: &[(i64, i64)]) -> bool {
     }
 }
 
-pub(crate) fn med_field_is_series_in_group(field_grp: &Group, step_labels: &[(i64, i64)]) -> bool {
+pub(super) fn med_field_is_series_in_group(field_grp: &Group, step_labels: &[(i64, i64)]) -> bool {
     read_optional_attr::<i64>(field_grp, MED_SERIES_MARKER).is_some_and(|marker| marker != 0)
         || med_field_is_series(step_labels)
 }
@@ -2273,7 +2273,7 @@ fn read_field_values(prof: &Group, n_components: usize) -> Option<nd::ArrayD<f64
 /// `field_steps` is an optional per-field selection in the file's step order.
 /// `None` reads every step.
 /// Whether a MED field group stores its values on nodes.
-pub(crate) fn field_has_node_support(field_grp: &Group) -> bool {
+pub(super) fn field_has_node_support(field_grp: &Group) -> bool {
     field_grp
         .member_names()
         .unwrap_or_default()
@@ -2416,7 +2416,7 @@ fn read_node_field(
     Ok(())
 }
 
-pub(crate) fn read_fields_named(
+pub(super) fn read_fields_named(
     file: &File,
     mesh_name: &str,
     mesh: &mut UMesh,

@@ -71,7 +71,7 @@ fn single_mesh(file: MeshFile, path: &Path) -> Result<UMesh, MefikitIOError> {
 }
 
 /// Rejects fields that are only defined on part of the blocks of their dimension.
-pub(crate) fn validate_field_coverage(mesh: &UMeshView) -> Result<(), MefikitIOError> {
+fn validate_field_coverage(mesh: &UMeshView) -> Result<(), MefikitIOError> {
     let mut fields = std::collections::BTreeSet::new();
     for (element_type, block) in mesh.blocks() {
         for name in block.fields.keys() {

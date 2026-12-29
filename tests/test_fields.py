@@ -656,6 +656,17 @@ def test_time_series_materializes_constant_array_results(quad2):
     np.testing.assert_allclose(values, [[2.0, 4.0, 6.0], [2.0, 4.0, 6.0]])
 
 
+def test_invalid_field_expressions_raise_value_error(quad2):
+    quad2.fields["A"] = {"QUAD4": np.ones((2, 2))}
+    quad2.fields["B"] = {"QUAD4": np.ones((2, 3))}
+    with pytest.raises(ValueError, match="incompatible shapes"):
+        quad2.eval(mf.Field("A") + mf.Field("B"))
+    with pytest.raises(ValueError, match="incompatible shapes"):
+        quad2.select(mf.Field("A") > mf.Field("B")).ids()
+    with pytest.raises(ValueError, match="out of bounds"):
+        quad2.eval(mf.Field("A")[5])
+
+
 def test_index_rejects_scalar_fields_and_scalar_time_expressions(quad2):
     quad2.fields["S"] = {"QUAD4": np.array([2.0, 3.0])}
     with pytest.raises(BaseException, match=r"scalar|component"):

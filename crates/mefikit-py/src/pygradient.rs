@@ -33,7 +33,10 @@ fn gradient_expr<'py>(
         ));
     }
     let guard = src_mesh.bind(py).borrow();
-    Ok(Arc::clone(op).expr(&guard.inner, pyf.inner, def_val).into())
+    let field = Arc::clone(op)
+        .expr(&guard.inner, pyf.inner, def_val)
+        .map_err(PyValueError::new_err)?;
+    Ok(field.into())
 }
 
 /// Evaluates `expr` on the source mesh and computes its gradient on the target cells eagerly.
@@ -56,7 +59,9 @@ fn gradient_eval<'py>(
         ));
     }
     let guard = src_mesh.bind(py).borrow();
-    let field = op.eval(&guard.inner, pyf.inner, def_val);
+    let field = op
+        .eval(&guard.inner, pyf.inner, def_val)
+        .map_err(PyValueError::new_err)?;
     let dict = PyDict::new(py);
     for (et, arr) in field.0.iter() {
         dict.set_item(etype_to_str(*et), np::PyArray::from_array(py, arr))?;
@@ -191,7 +196,10 @@ impl PyGradient {
             ));
         }
         let guard = self.src_mesh.bind(py).borrow();
-        let grad = self.op.eval_points(&guard.inner, pyf.inner, self.def_val);
+        let grad = self
+            .op
+            .eval_points(&guard.inner, pyf.inner, self.def_val)
+            .map_err(PyValueError::new_err)?;
         Ok(np::PyArray2::from_array(py, &grad))
     }
 }

@@ -100,7 +100,7 @@ impl FileSelection {
         }
         match entry {
             mf::MeshSelection::Fields(fields) => fields,
-            mf::MeshSelection::All => unreachable!("the All variant was just replaced"),
+            _ => unreachable!("the selection variant was just replaced with Fields"),
         }
     }
 }
@@ -168,7 +168,7 @@ impl MeshSelection {
         }
         match selection {
             mf::MeshSelection::Fields(fields) => fields,
-            mf::MeshSelection::All => unreachable!("the All variant was just replaced"),
+            _ => unreachable!("the selection variant was just replaced with Fields"),
         }
     }
 }
@@ -181,12 +181,12 @@ impl ReadOptions {
         subregions_to_groups: bool,
         families_to_groups: bool,
     ) -> Box<Self> {
+        let mut inner = mf::CgnsReadOptions::default();
+        inner.bc_to_groups = bc_to_groups;
+        inner.subregions_to_groups = subregions_to_groups;
+        inner.families_to_groups = families_to_groups;
         Box::new(Self {
-            inner: mf::ReadOptions::Cgns(mf::CgnsReadOptions {
-                bc_to_groups,
-                subregions_to_groups,
-                families_to_groups,
-            }),
+            inner: mf::ReadOptions::Cgns(inner),
         })
     }
 
@@ -289,22 +289,20 @@ impl WriteOptions {
     /// Creates CGNS write options.
     #[must_use]
     pub fn cgns_write(write_manifest: bool) -> Box<Self> {
+        let mut inner = mf::CgnsWriteOptions::default();
+        inner.write_manifest = write_manifest;
         Box::new(Self {
-            inner: mf::WriteOptions::Cgns(mf::CgnsWriteOptions {
-                write_manifest,
-                ..Default::default()
-            }),
+            inner: mf::WriteOptions::Cgns(inner),
         })
     }
 
     /// Creates VTKHDF write options.
     #[must_use]
     pub fn vtkhdf_write(write_manifest: bool) -> Box<Self> {
+        let mut inner = mf::VtkhdfWriteOptions::default();
+        inner.write_manifest = write_manifest;
         Box::new(Self {
-            inner: mf::WriteOptions::Vtkhdf(mf::VtkhdfWriteOptions {
-                write_manifest,
-                ..Default::default()
-            }),
+            inner: mf::WriteOptions::Vtkhdf(inner),
         })
     }
 
