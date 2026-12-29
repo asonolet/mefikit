@@ -1814,6 +1814,34 @@ def test_cgns_update_preserves_field_target_membership_array(tmp_path, manifest)
 
 
 @pytest.mark.parametrize("ext", ["cgns", "vtkhdf"])
+def test_standard_failed_overwrite_preserves_target(tmp_path, ext):
+    path = tmp_path / f"atomic.{ext}"
+    container = mf.MeshFile()
+    container["mesh"] = _mesh()
+    container.write(str(path), mode="overwrite", options=_options(ext))
+    before = path.read_bytes()
+
+    bad_mesh = mf.UMesh(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]))
+    bad_mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    if ext == "cgns":
+        bad = mf.MeshFile()
+        bad["a/b"] = bad_mesh
+    else:
+        bad_mesh.fields["a/b"] = {"QUAD4": np.array([1.0])}
+        bad = mf.MeshFile()
+        bad["mesh"] = bad_mesh
+    with pytest.raises(ValueError):
+        bad.write(str(path), mode="overwrite", options=_options(ext))
+    assert path.read_bytes() == before
+    assert mf.MeshFile.read(str(path))["mesh"].num_elements() == 4
+
+    failed_create = tmp_path / f"failed-create.{ext}"
+    with pytest.raises(ValueError):
+        bad.write(str(failed_create), mode="create", options=_options(ext))
+    assert not failed_create.exists()
+
+
+@pytest.mark.parametrize("ext", ["cgns", "vtkhdf"])
 def test_update_rejects_geometry_change(tmp_path, ext):
     coords = np.array(
         [

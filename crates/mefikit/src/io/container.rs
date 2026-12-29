@@ -7,10 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::cgns_io::{self, CgnsReadOptions, CgnsWriteOptions};
+use super::cgns_file;
+use super::cgns_io::{CgnsReadOptions, CgnsWriteOptions};
 use super::error::MefikitIOError;
-use super::hdfvtk_io::{self, VtkhdfReadOptions, VtkhdfWriteOptions};
+use super::hdfvtk_io::{VtkhdfReadOptions, VtkhdfWriteOptions};
 use super::med_file;
+use super::vtkhdf_file;
 use crate::mesh::{Dimension, UMesh};
 
 /// One time-step selection for a field.
@@ -191,16 +193,16 @@ impl MeshFile {
                 med_file::read_file(path, selection)?.meshes
             }
             ("cgns", None | Some(ReadOptions::Auto)) => {
-                cgns_io::read_file(path, selection, None)?.meshes
+                cgns_file::read_file(path, selection, None)?.meshes
             }
             ("cgns", Some(ReadOptions::Cgns(opts))) => {
-                cgns_io::read_file(path, selection, Some(opts))?.meshes
+                cgns_file::read_file(path, selection, Some(opts))?.meshes
             }
             ("vtkhdf", None | Some(ReadOptions::Auto)) => {
-                hdfvtk_io::read_file(path, selection, None)?.meshes
+                vtkhdf_file::read_file(path, selection, None)?.meshes
             }
             ("vtkhdf", Some(ReadOptions::Vtkhdf(opts))) => {
-                hdfvtk_io::read_file(path, selection, Some(opts))?.meshes
+                vtkhdf_file::read_file(path, selection, Some(opts))?.meshes
             }
             (_, Some(ReadOptions::Cgns(_))) => {
                 return Err(MefikitIOError::InvalidMesh(
@@ -239,16 +241,16 @@ impl MeshFile {
                 med_file::read_mesh_file(path, mesh_name, selection)
             }
             ("cgns", None | Some(ReadOptions::Auto)) => {
-                cgns_io::read_mesh_file(path, mesh_name, selection, None)
+                cgns_file::read_mesh_file(path, mesh_name, selection, None)
             }
             ("cgns", Some(ReadOptions::Cgns(opts))) => {
-                cgns_io::read_mesh_file(path, mesh_name, selection, Some(opts))
+                cgns_file::read_mesh_file(path, mesh_name, selection, Some(opts))
             }
             ("vtkhdf", None | Some(ReadOptions::Auto)) => {
-                hdfvtk_io::read_mesh_file(path, mesh_name, selection, None)
+                vtkhdf_file::read_mesh_file(path, mesh_name, selection, None)
             }
             ("vtkhdf", Some(ReadOptions::Vtkhdf(opts))) => {
-                hdfvtk_io::read_mesh_file(path, mesh_name, selection, Some(opts))
+                vtkhdf_file::read_mesh_file(path, mesh_name, selection, Some(opts))
             }
             (_, Some(ReadOptions::Cgns(_))) => Err(MefikitIOError::InvalidMesh(
                 "CGNS read options used for a non-CGNS file".to_string(),
@@ -276,10 +278,10 @@ impl MeshFile {
             ("med", None | Some(ReadOptions::Auto) | Some(ReadOptions::Med)) => {
                 med_file::inspect_file(path)
             }
-            ("cgns", None | Some(ReadOptions::Auto)) => cgns_io::inspect(path, None),
-            ("cgns", Some(ReadOptions::Cgns(opts))) => cgns_io::inspect(path, Some(opts)),
-            ("vtkhdf", None | Some(ReadOptions::Auto)) => hdfvtk_io::inspect(path, None),
-            ("vtkhdf", Some(ReadOptions::Vtkhdf(opts))) => hdfvtk_io::inspect(path, Some(opts)),
+            ("cgns", None | Some(ReadOptions::Auto)) => cgns_file::inspect(path, None),
+            ("cgns", Some(ReadOptions::Cgns(opts))) => cgns_file::inspect(path, Some(opts)),
+            ("vtkhdf", None | Some(ReadOptions::Auto)) => vtkhdf_file::inspect(path, None),
+            ("vtkhdf", Some(ReadOptions::Vtkhdf(opts))) => vtkhdf_file::inspect(path, Some(opts)),
             (_, Some(ReadOptions::Cgns(_))) => Err(MefikitIOError::InvalidMesh(
                 "CGNS read options used for a non-CGNS file".to_string(),
             )),
@@ -336,15 +338,17 @@ pub fn write_named_meshes_with_options(
             med_file::write_named_meshes(path, mode, meshes)?;
             Ok(WriteReport::default())
         }
-        ("cgns", None | Some(WriteOptions::Auto)) => cgns_io::write_file(path, mode, meshes, None),
+        ("cgns", None | Some(WriteOptions::Auto)) => {
+            cgns_file::write_file(path, mode, meshes, None)
+        }
         ("cgns", Some(WriteOptions::Cgns(opts))) => {
-            cgns_io::write_file(path, mode, meshes, Some(opts))
+            cgns_file::write_file(path, mode, meshes, Some(opts))
         }
         ("vtkhdf", None | Some(WriteOptions::Auto)) => {
-            hdfvtk_io::write_file(path, mode, meshes, None)
+            vtkhdf_file::write_file(path, mode, meshes, None)
         }
         ("vtkhdf", Some(WriteOptions::Vtkhdf(opts))) => {
-            hdfvtk_io::write_file(path, mode, meshes, Some(opts))
+            vtkhdf_file::write_file(path, mode, meshes, Some(opts))
         }
         (_, Some(WriteOptions::Cgns(_))) => Err(MefikitIOError::InvalidMesh(
             "CGNS write options used for a non-CGNS file".to_string(),

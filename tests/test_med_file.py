@@ -813,6 +813,52 @@ def test_med_partial_update_preserves_unloaded_series_steps(tmp_path):
     )
 
 
+def test_med_update_static_field_to_series_replaces_static_step(tmp_path):
+    coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    mesh = mf.UMesh(coords)
+    mesh.add_regular_block("QUAD4", np.array([[0, 1, 2, 3]], dtype=np.uintp))
+    mesh.fields["T"] = {"QUAD4": np.array([1.0])}
+    mesh.node_fields["N"] = np.full(4, 1.0)
+    path = tmp_path / "static-to-series.med"
+    container = mf.MeshFile()
+    container["mesh"] = mesh
+    container.write(str(path))
+
+    loaded = mf.MeshFile.read(str(path))
+    m = loaded["mesh"]
+    del m.fields["T"]
+    del m.node_fields["N"]
+    m.time_series["T"].add({"QUAD4": np.array([2.0])}, time=0.5)
+    m.time_series["T"].add({"QUAD4": np.array([3.0])}, time=1.5)
+    m.node_fields["N_step_0_time_0.5"] = np.full(4, 2.0)
+    m.node_fields["N_step_1_time_1.5"] = np.full(4, 3.0)
+    loaded.write(str(path), mode="update")
+
+    reread = mf.MeshFile.read(str(path))["mesh"]
+    assert reread.time_series["T"].times() == [0.5, 1.5]
+    assert reread.time_series["T"].substeps() == [None, None]
+    assert set(reread.fields) == {
+        "T_step_0_time_0.5",
+        "T_step_1_time_1.5",
+    }
+    np.testing.assert_allclose(
+        [ref.values()["QUAD4"][0] for ref in reread.time_series["T"]],
+        [2.0, 3.0],
+    )
+    assert set(reread.node_fields) == {
+        "N_step_0_time_0.5",
+        "N_step_1_time_1.5",
+    }
+    for name, expected in [
+        ("N_step_0_time_0.5", 2.0),
+        ("N_step_1_time_1.5", 3.0),
+    ]:
+        np.testing.assert_allclose(
+            np.asarray(reread.node_fields[name].numpy()).ravel(),
+            np.full(4, expected),
+        )
+
+
 def test_med_single_step_series_with_explicit_substep_roundtrip(tmp_path):
     coords = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
     mesh = mf.UMesh(coords)

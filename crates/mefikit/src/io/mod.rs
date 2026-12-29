@@ -6,7 +6,9 @@ use crate::mesh::{UMesh, UMeshView};
 use std::path::Path;
 
 mod cell_index;
+mod cgns_file;
 mod cgns_io;
+mod cgns_manifest;
 mod container;
 mod elements_mapping;
 mod error;
@@ -18,6 +20,8 @@ mod med_io;
 mod serde_io;
 mod timeline;
 mod vtk_io;
+mod vtkhdf_file;
+mod vtkhdf_manifest;
 
 pub use cgns_io::{CgnsBcLocation, CgnsGroupTarget, CgnsReadOptions, CgnsWriteOptions};
 pub use container::{
@@ -27,7 +31,6 @@ pub use container::{
 };
 pub use error::MefikitIOError;
 pub use hdfvtk_io::{VtkhdfGroupTarget, VtkhdfReadOptions, VtkhdfWriteOptions};
-pub use manifest::Manifest;
 pub use timeline::{MissingStepFill, TimePoint, TimelinePolicy};
 
 /// Reads a mesh from the given file path.
@@ -44,8 +47,8 @@ pub fn read(path: &Path) -> Result<UMesh, MefikitIOError> {
         "json" => serde_io::read_json(path),
         "yaml" | "yml" => serde_io::read_yaml(path),
         "vtk" | "vtu" => vtk_io::read(path),
-        "vtkhdf" => hdfvtk_io::read(path),
-        "cgns" => cgns_io::read_file(path, None, None).and_then(|file| single_mesh(file, path)),
+        "vtkhdf" => vtkhdf_file::read(path),
+        "cgns" => cgns_file::read_file(path, None, None).and_then(|file| single_mesh(file, path)),
         "med" => med_file::read_file(path, None).and_then(|file| single_mesh(file, path)),
         _ => Err(MefikitIOError::UnsupportedFileExtension(format!(
             "{path:?}"
@@ -102,8 +105,8 @@ pub fn write(path: &Path, mesh: UMeshView) -> Result<(), MefikitIOError> {
         "json" => serde_io::write_json(path, mesh),
         "yaml" | "yml" => serde_io::write_yaml(path, mesh),
         "vtk" | "vtu" => vtk_io::write(path, mesh),
-        "vtkhdf" => hdfvtk_io::write(path, mesh),
-        "cgns" => cgns_io::write_file(
+        "vtkhdf" => vtkhdf_file::write(path, mesh),
+        "cgns" => cgns_file::write_file(
             path,
             WriteMode::Overwrite,
             &[("mesh", &mesh.to_shared())],

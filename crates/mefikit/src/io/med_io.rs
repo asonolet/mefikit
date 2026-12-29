@@ -1177,6 +1177,7 @@ fn write_node_field_group(
         write_field_nom_attr(&field_grp, "NOM", &nom_bytes, nom_len)?;
     }
 
+    let existing_series = existing_field_is_series(&field_grp);
     let marker = group.series
         && group.steps.len() == 1
         && med_group_needs_series_marker(true, group.steps[0].step, group.steps[0].nor);
@@ -1187,11 +1188,7 @@ fn write_node_field_group(
         .iter()
         .map(|step| med_step_key(step.step, step.nor))
         .collect();
-    for child in field_grp.member_names().unwrap_or_default() {
-        if field_grp.group(&child).is_ok() && (!group.series || incoming_keys.contains(&child)) {
-            let _ = field_grp.unlink(&child);
-        }
-    }
+    prune_existing_steps(&field_grp, group.series, existing_series, &incoming_keys);
 
     let n_nodes = mesh.coords().nrows();
     for step in &group.steps {
@@ -1345,6 +1342,7 @@ fn write_field_group(
         write_field_nom_attr(&field_grp, "NOM", &nom_bytes, nom_len)?;
     }
 
+    let existing_series = existing_field_is_series(&field_grp);
     let marker = group.series
         && group.steps.len() == 1
         && med_group_needs_series_marker(true, group.steps[0].step, group.steps[0].nor);
@@ -1355,11 +1353,7 @@ fn write_field_group(
         .iter()
         .map(|step| med_step_key(step.step, step.nor))
         .collect();
-    for child in field_grp.member_names().unwrap_or_default() {
-        if field_grp.group(&child).is_ok() && (!group.series || incoming_keys.contains(&child)) {
-            let _ = field_grp.unlink(&child);
-        }
-    }
+    prune_existing_steps(&field_grp, group.series, existing_series, &incoming_keys);
 
     for step in &group.steps {
         // MED encodes a step as iteration and order, each padded to 20 digits,
@@ -2201,6 +2195,34 @@ pub(crate) fn med_field_is_series(step_labels: &[(i64, i64)]) -> bool {
 pub(crate) fn med_field_is_series_in_group(field_grp: &Group, step_labels: &[(i64, i64)]) -> bool {
     read_optional_attr::<i64>(field_grp, MED_SERIES_MARKER).is_some_and(|marker| marker != 0)
         || med_field_is_series(step_labels)
+}
+
+fn existing_field_is_series(field_grp: &Group) -> bool {
+    let mut labels = Vec::new();
+    for child in field_grp.member_names().unwrap_or_default() {
+        let Ok(step_grp) = field_grp.group(&child) else {
+            continue;
+        };
+        let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
+        let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
+        labels.push((iteration, order));
+    }
+    med_field_is_series_in_group(field_grp, &labels)
+}
+
+fn prune_existing_steps(
+    field_grp: &Group,
+    incoming_series: bool,
+    existing_series: bool,
+    incoming_keys: &BTreeSet<String>,
+) {
+    for child in field_grp.member_names().unwrap_or_default() {
+        if field_grp.group(&child).is_ok()
+            && (!incoming_series || !existing_series || incoming_keys.contains(&child))
+        {
+            let _ = field_grp.unlink(&child);
+        }
+    }
 }
 
 fn set_med_series_marker(field_grp: &Group, present: bool) -> Result<(), MefikitIOError> {
