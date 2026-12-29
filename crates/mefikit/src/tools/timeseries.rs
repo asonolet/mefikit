@@ -358,6 +358,44 @@ where
         Ok(())
     }
 
+    /// Validates that a node-field step `name` has the same trailing shape as
+    /// all other steps of its series on the node support.
+    pub fn validate_node_time_series_step_shape(
+        &self,
+        name: &str,
+        trailing_shape: &[usize],
+    ) -> Result<(), String> {
+        let Some(key) = FieldKey::parse(name) else {
+            return Ok(());
+        };
+        let Some(block) = self.node_block() else {
+            return Ok(());
+        };
+        for (other_name, other) in &block.fields {
+            if other_name == name {
+                continue;
+            }
+            let Some(other_key) = FieldKey::parse(other_name) else {
+                continue;
+            };
+            if other_key.base != key.base {
+                continue;
+            }
+            let other_shape = if other.ndim() == 0 {
+                Vec::new()
+            } else {
+                other.shape()[1..].to_vec()
+            };
+            if other_shape != trailing_shape {
+                return Err(format!(
+                    "step {name:?} has trailing shape {trailing_shape:?}, but step {other_name:?} of time series {:?} has {other_shape:?}; all steps must share the same shape",
+                    key.base
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Validates that every time-series field on this mesh has one consistent trailing
     /// shape across all of its steps.
     pub fn validate_time_series_shapes(&self) -> Result<(), String> {
@@ -377,6 +415,31 @@ where
                         return Err(format!(
                             "step {:?} of time series {:?} has trailing shape {shape:?}, but step {reference:?} has {expected_shape:?}; all steps must share the same shape",
                             step.name, base
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        if let Some(block) = self.node_block() {
+            let mut expected: BTreeMap<String, (Vec<usize>, String)> = BTreeMap::new();
+            for (name, values) in &block.fields {
+                let Some(key) = FieldKey::parse(name) else {
+                    continue;
+                };
+                let shape = if values.ndim() == 0 {
+                    Vec::new()
+                } else {
+                    values.shape()[1..].to_vec()
+                };
+                match expected.get(&key.base) {
+                    None => {
+                        expected.insert(key.base, (shape, name.clone()));
+                    }
+                    Some((expected_shape, reference)) if expected_shape != &shape => {
+                        return Err(format!(
+                            "step {name:?} of time series {:?} has trailing shape {shape:?}, but step {reference:?} has {expected_shape:?}; all steps must share the same shape",
+                            key.base
                         ));
                     }
                     Some(_) => {}
@@ -509,36 +572,50 @@ impl UMesh {
         name: &str,
         values: nd::ArcArrayD<f64>,
     ) -> Result<(), String> {
-        if let Some(key) = FieldKey::parse(name)
-            && values.ndim() > 0
-        {
+        if values.ndim() > 0 {
             let trailing_shape = values.shape()[1..].to_vec();
-            if let Some(block) = self.node_block() {
-                for (other_name, other) in &block.fields {
-                    if other_name == name {
-                        continue;
-                    }
-                    let Some(other_key) = FieldKey::parse(other_name) else {
-                        continue;
-                    };
-                    if other_key.base != key.base {
-                        continue;
-                    }
-                    let other_shape = if other.ndim() == 0 {
-                        Vec::new()
-                    } else {
-                        other.shape()[1..].to_vec()
-                    };
-                    if other_shape != trailing_shape {
-                        return Err(format!(
-                            "step {name:?} has trailing shape {trailing_shape:?}, but step {other_name:?} of time series {:?} has {other_shape:?}; all steps must share the same shape",
-                            key.base
-                        ));
-                    }
-                }
-            }
+            self.validate_node_time_series_step_shape(name, &trailing_shape)?;
         }
         self.set_node_field(name, values)
+    }
+
+    /// Renames a node field while enforcing the shared trailing shape of
+    /// time-series steps.
+    pub fn try_rename_node_field(&mut self, old_name: &str, new_name: &str) -> Result<(), String> {
+        let trailing_shape = {
+            let field = self
+                .node_field(old_name)
+                .ok_or_else(|| format!("no node field named '{old_name}' available"))?;
+            if field.values.ndim() == 0 {
+                Vec::new()
+            } else {
+                field.values.shape()[1..].to_vec()
+            }
+        };
+        self.validate_node_time_series_step_shape(new_name, &trailing_shape)?;
+        self.rename_node_field(old_name, new_name)
+    }
+
+    /// Copies a node field from another mesh while enforcing the shared
+    /// trailing shape of time-series steps.
+    pub fn try_copy_node_field_from(
+        &mut self,
+        name: &str,
+        source: &UMesh,
+        source_name: &str,
+    ) -> Result<(), String> {
+        let trailing_shape = {
+            let field = source
+                .node_field(source_name)
+                .ok_or_else(|| format!("no node field named '{source_name}' available"))?;
+            if field.values.ndim() == 0 {
+                Vec::new()
+            } else {
+                field.values.shape()[1..].to_vec()
+            }
+        };
+        self.validate_node_time_series_step_shape(name, &trailing_shape)?;
+        self.copy_node_field_from(name, source, source_name)
     }
 
     /// Resolves the dimension of an existing time series, or validates/returns
@@ -1481,6 +1558,23 @@ mod tests {
             },
         ];
         assert_eq!(nearest_step(&steps, 0.45).unwrap().step, 1);
+    }
+
+    #[test]
+    fn validate_time_series_shapes_checks_node_series() {
+        let mut mesh = me::make_mesh_2d_quad();
+        let n = mesh.used_nodes().len();
+        mesh.set_node_field(
+            "N_step_0_time_0",
+            nd::Array1::from_elem(n, 1.0).into_dyn().into_shared(),
+        )
+        .unwrap();
+        mesh.set_node_field(
+            "N_step_1_time_1",
+            nd::Array2::from_elem((n, 2), 2.0).into_dyn().into_shared(),
+        )
+        .unwrap();
+        assert!(mesh.validate_time_series_shapes().is_err());
     }
 
     #[test]

@@ -284,7 +284,7 @@ impl PyNodeFieldsMapping {
             let mut target_guard = target_mesh.borrow_mut();
             return target_guard
                 .inner
-                .copy_node_field_from(name, &source_guard.inner, &source.name)
+                .try_copy_node_field_from(name, &source_guard.inner, &source.name)
                 .map_err(PyValueError::new_err);
         }
         if let Ok(source) = value.extract::<String>() {
@@ -336,7 +336,7 @@ impl PyNodeFieldsMapping {
             let mut guard = mesh.borrow_mut();
             guard
                 .inner
-                .rename_node_field(old_name, new_name)
+                .try_rename_node_field(old_name, new_name)
                 .map_err(PyValueError::new_err)
         })
     }

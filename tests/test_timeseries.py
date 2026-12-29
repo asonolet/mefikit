@@ -656,6 +656,16 @@ def test_interpolate_linear_previous_nearest_and_clamp(quad2):
         s.interpolate(0.5, extrapolate="zero")
 
 
+def test_interpolate_method_and_extrapolate_are_keyword_only(quad2):
+    s = quad2.time_series["T"]
+    s.append(1.0, time=0.0)
+    s.append(2.0, time=1.0)
+    with pytest.raises(TypeError):
+        s.interpolate(0.5, "linear")
+    with pytest.raises(TypeError):
+        s.interpolate(0.5, "linear", "clamp")
+
+
 def test_interpolate_rejects_ambiguous_duplicate_time(quad2):
     s = quad2.time_series["T"]
     s.append(1.0, time=0.5)

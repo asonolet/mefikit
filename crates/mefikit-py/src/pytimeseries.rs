@@ -480,7 +480,7 @@ impl PyTimeSeries {
         self.pop_at(py, -1)
     }
 
-    #[pyo3(signature = (time, method="linear", extrapolate="error"))]
+    #[pyo3(signature = (time, *, method="linear", extrapolate="error"))]
     pub fn interpolate(&self, time: f64, method: &str, extrapolate: &str) -> PyResult<PyField> {
         let method = InterpolationMethod::parse(method).map_err(PyValueError::new_err)?;
         let extrapolate = Extrapolation::parse(extrapolate).map_err(PyValueError::new_err)?;

@@ -609,6 +609,29 @@ def test_node_field_reference_and_expression_api():
     assert np.allclose(exported["T"], [2.0, 4.0, 5.0])
 
 
+def test_node_fields_rename_validates_time_series_shape(quad2):
+    quad2.node_fields["N_step_0_time_0"] = np.ones(6)
+    quad2.node_fields["P"] = np.ones((6, 2))
+    with pytest.raises(ValueError, match="shape"):
+        quad2.node_fields.rename("P", "N_step_1_time_1")
+    assert "P" in quad2.node_fields
+    assert "N_step_1_time_1" not in quad2.node_fields
+
+
+def test_node_field_cross_mesh_copy_validates_time_series_shape():
+    source = mf.UMesh(COORDS.copy())
+    source.add_regular_block("QUAD4", BLOCK.copy())
+    source.node_fields["P"] = np.ones((6, 2))
+
+    target = mf.UMesh(COORDS.copy())
+    target.add_regular_block("QUAD4", BLOCK.copy())
+    target.node_fields["N_step_0_time_0"] = np.ones(6)
+
+    with pytest.raises(ValueError, match="shape"):
+        target.node_fields["N_step_1_time_1"] = source.node_fields["P"]
+    assert "N_step_1_time_1" not in target.node_fields
+
+
 def test_field_aware_broadcast_between_element_fields(quad2):
     scalar = np.array([2.0, 3.0])
     vector = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
