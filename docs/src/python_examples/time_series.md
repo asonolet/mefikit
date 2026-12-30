@@ -1,6 +1,12 @@
 # Time series
 
-*Figures are omitted; the API is the focus here.*
+*Figures use PyVista and matplotlib; verbose plotting boilerplate is omitted.*
+
+A transient simulation produces fields at successive times or iterations on the same
+mesh. `UMesh.time_series` groups those fields under a common **base name** and exposes
+them through a time-aware API, while each sample remains an ordinary mesh field. This
+notebook follows a temperature field `T` on a 2D plate through creation, lookup,
+editing, interpolation and integration.
 
 
 ```python
@@ -17,35 +23,32 @@ Step labels are sparse persistent identifiers: they are allocated automatically
 (`max + 1`) or passed explicitly, and are never renumbered. Timestamps must be
 non-decreasing; equal timestamps are allowed.
 
-
-```python
-mesh = mf.build_cmesh(np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3))
-```
-
-
-```python
-mesh.time_series["T"].add(20.0, time=0.0)
-```
-
-
-
-
-    FieldRef("T_step_0_time_0")
-
-
+Let us build a 2D plate and add three snapshots of a temperature field. Inside `add`,
+the expression `mf.T` refers to the sample time, while `mf.X` and `mf.Y` are the cell
+coordinates. The temperature rises with time and forms a smooth hot spot at the centre
+of the plate.
 
 
 ```python
-mesh.time_series["T"].add(40.0, time=0.5)
-mesh.time_series["T"].add(60.0, time=1.0)
+x = np.linspace(0.0, 1.0, 41)
+y = np.linspace(0.0, 1.0, 21)
+mesh = mf.build_cmesh(x, y)
+
+temperature = 20.0 + 30.0 * mf.T + 25.0 * (np.pi * mf.X).sin() * (np.pi * mf.Y).sin()
+s = mesh.time_series["T"]
+for t in (0.0, 0.5, 1.0):
+    s.add(temperature, time=t)
 ```
 
 
 
+![png](time_series_files/time_series_5_0.png)
 
-    FieldRef("T_step_2_time_1")
 
 
+Each `add` call returns a `FieldRef`; the samples are stored as ordinary fields, here
+`T_step_0_time_0`, `T_step_1_time_0.5` and `T_step_2_time_1`. `mesh.time_series` is a
+typed view over those fields.
 
 
 ```python
@@ -73,16 +76,16 @@ mesh.fields.keys()  # the same data, seen as raw steps
 
 ## Step access
 
-`mesh.time_series` maps base names to `TimeSeries` handles. A handle knows its base, the
-dimension it lives on, and its ordered steps. There are three distinct access axes:
-positions `s[i]` are dense chronological indices, `s.at(step, substep=None)` looks up a
-sparse persistent `(step, substep)` identity, and `s.at_time(t)` / `s.nearest(t)` use
-physical time.
+`mesh.time_series` maps base names to `TimeSeries` handles. A handle knows its base,
+the dimension it lives on, and its ordered samples. There are three distinct access
+axes:
 
+- `s[i]` uses a dense chronological index;
+- `s.at(step, substep=None)` looks up a sparse persistent `(step, substep)` identity,
+  and `s.index(step)` converts a label back to its current position;
+- `s.at_time(t)` and `s.nearest(t)` select by physical time.
 
-```python
-s = mesh.time_series["T"]
-```
+Each sample carries both a persistent step label and a timestamp:
 
 
 ```python
@@ -98,88 +101,65 @@ s.base, s.dim()
 
 
 ```python
-s.steps()
+s.steps(), s.times()
 ```
 
 
 
 
-    [0, 1, 2]
+    ([0, 1, 2], [0.0, 0.5, 1.0])
+
+
+
+
+
+![png](time_series_files/time_series_12_0.png)
+
+
+
+`at_time` requires an exact timestamp while `nearest` rounds to the closest one; here
+`nearest(0.7)` selects the sample at `t = 0.5`. Spatial means are shown below to keep
+the outputs compact:
+
+
+```python
+s.at(0).name, s.at_time(0.5).name, s.nearest(0.7).name, s.latest().name
+```
+
+
+
+
+    ('T_step_0_time_0',
+     'T_step_1_time_0.5',
+     'T_step_1_time_0.5',
+     'T_step_2_time_1')
 
 
 
 
 ```python
-s.times()
+s.at(0).mean(), s.at_time(0.5).mean(), s.nearest(0.7).mean(), s.latest().mean()
 ```
 
 
 
 
-    [0.0, 0.5, 1.0]
+    (30.145149847205968, 45.145149847205964, 45.145149847205964, 60.14514984720596)
 
 
+
+Dense positions and persistent labels are independent. Float indexing is rejected:
+time-based lookups go through `at_time()` or `nearest()`.
 
 
 ```python
-s.at(0).numpy()  # persistent step label
+s[1].name, s.at(1).name, s.index(1), s.nearest(0.9).name
 ```
 
 
 
 
-    array([20., 20., 20., 20.])
-
-
-
-
-```python
-s.at_time(0.5).numpy()  # exact time
-```
-
-
-
-
-    array([40., 40., 40., 40.])
-
-
-
-
-```python
-s.nearest(0.7).numpy()  # closest time
-```
-
-
-
-
-    array([40., 40., 40., 40.])
-
-
-
-
-```python
-s.latest().numpy()  # last step
-```
-
-
-
-
-    array([60., 60., 60., 60.])
-
-
-
-
-```python
-s[1]  # positional index -> second chronological sample
-s.at(1)  # persistent step label lookup
-s.index(1)  # current dense position of label 1
-s.nearest(0.9)  # float lookups go through nearest()/at_time()
-```
-
-
-
-
-    FieldRef("T_step_2_time_1")
+    ('T_step_1_time_0.5', 'T_step_1_time_0.5', 1, 'T_step_2_time_1')
 
 
 
@@ -215,37 +195,26 @@ s.items()  # (step, time, FieldRef) triples, chronological
 
 
 ```python
-(len(s), 1 in s, 7 in s)
+len(s), 1 in s, 7 in s, s
 ```
 
 
 
 
-    (3, True, False)
-
-
-
-
-```python
-s  # compact repr
-```
-
-
-
-
-    TimeSeries('T', dim=2) {0:0, 1:0.5, 2:1}
+    (3, True, False, TimeSeries('T', dim=2) {0:0, 1:0.5, 2:1})
 
 
 
 ## Growing a series
 
-`add` appends a new sample at a non-decreasing time. By default it allocates the next
-persistent label (`max step + 1`); `step=` and `substep=` accept explicit labels. Values
-accept the same inputs as `fields`: scalars, arrays, per-block dicts, field expressions.
+`add` appends a new sample at a non-decreasing time and returns its `FieldRef`. By
+default it allocates the next persistent label (`max step + 1`); `step=` and `substep=`
+accept explicit labels. Values accept the same inputs as `fields`: scalars, arrays,
+per-block dicts and field expressions. Let us append a fourth snapshot at `t = 1.5`:
 
 
 ```python
-mesh.time_series["T"].add(np.array([1.0, 2.0, 3.0, 4.0]), time=1.5)
+s.add(temperature, time=1.5)
 ```
 
 
@@ -257,36 +226,32 @@ mesh.time_series["T"].add(np.array([1.0, 2.0, 3.0, 4.0]), time=1.5)
 
 
 ```python
-s.times()
+s.times(), s.at(3).step, s.at(3).mean()
 ```
 
 
 
 
-    [0.0, 0.5, 1.0, 1.5]
+    ([0.0, 0.5, 1.0, 1.5], 3, 75.14514984720594)
 
 
 
 
-```python
-s.at(3).numpy()
-```
 
-
-
-
-    array([1., 2., 3., 4.])
+![png](time_series_files/time_series_25_0.png)
 
 
 
 ## Ordered operations
 
 `append`, `prepend`, `insert` and `slice` keep time ordered non-decreasingly
-(constant times are allowed). Step labels are stable sparse identifiers: they are
-not renumbered when steps are inserted or removed; `s[i]` is always the dense
+(constant times are allowed). Step labels are stable sparse identifiers: they are not
+renumbered when samples are inserted or removed; `s[i]` is always the dense
 chronological position, `s.at(step)` is the label lookup (and `s.index(step)` the
-reverse), and `insert` places the new step chronologically at the given time with an
+reverse), and `insert` places the new sample chronologically at the given time with an
 optional explicit `step`/`substep`.
+
+Let us build a small scalar series out of order:
 
 
 ```python
@@ -319,16 +284,26 @@ early.times(), early.steps()
 
 
 
+
+![png](time_series_files/time_series_29_0.png)
+
+
+
+The shaded interval shows the `S_early` slice (`0 <= t <= 0.5`); its samples keep
+their original labels. Samples can be removed by label (`remove`), positional index
+(`del s[i]`) or popped from either end:
+
+
 ```python
 removed = ordered.pop_back()
 ordered.remove(3)
-removed["QUAD4"], ordered.times(), ordered.steps()
+removed["QUAD4"].mean(), ordered.times(), ordered.steps()
 ```
 
 
 
 
-    (array([2., 2., 2., 2.]), [-1.0, 0.0], [2, 0])
+    (np.float64(2.0), [-1.0, 0.0], [2, 0])
 
 
 
@@ -346,12 +321,12 @@ ordered[0].step, ordered.at(0).time, ordered.index(0)
 
 ## Time interpolation, integration and initialization
 
-`interpolate(t)` returns a lazy `Field` (linear, nearest or previous, with explicit
-extrapolation). `integral(start, end)` and `mean(start, end)` integrate the
-piecewise-linear series over time; arbitrary endpoint times are interpolated.
-`init(times, value)` replaces a series at explicit timestamps, and expressions
-can use the time symbol `mf.T` wherever a time context exists (`init` and
-time-series append/insert operations).
+`interpolate(t)` returns a lazy `Field` (linear by default, or `method="nearest"` /
+`"previous"`, with `extrapolate="clamp"` or error outside the range).
+`integral(start, end)` and `mean(start, end)` integrate the piecewise-linear series
+over time; arbitrary endpoint times are interpolated. `init(times, value)` replaces a
+series at explicit timestamps, and expressions can use the time symbol `mf.T` wherever
+a time context exists (`init` and time-series append/insert operations).
 
 
 ```python
@@ -370,42 +345,43 @@ thermal.times(), thermal.steps(), thermal.substeps()
 
 ```python
 mesh.fields["thermal_mid"] = thermal.interpolate(0.5)
-mesh.fields["thermal_mid"].numpy()
-```
-
-
-
-
-    array([25.25, 25.75, 25.25, 25.75])
-
-
-
-
-```python
 mesh.fields["thermal_avg"] = thermal.mean(0.0, 2.0)
 mesh.fields["thermal_int"] = thermal.integral(0.0, 2.0)
-mesh.fields["thermal_avg"].numpy(), mesh.fields["thermal_int"].numpy()
+(
+    mesh.fields["thermal_mid"].mean(),
+    mesh.fields["thermal_avg"].mean(),
+    mesh.fields["thermal_int"].mean(),
+)
 ```
 
 
 
 
-    (array([30.25, 30.75, 30.25, 30.75]), array([60.5, 61.5, 60.5, 61.5]))
+    (25.5, 30.5, 61.0)
 
 
+
+The curve below tracks the mesh-average temperature over time. The shaded area is
+`integral(0, 2)`, the dashed line is `mean(0, 2)`, and the red point is
+`interpolate(0.5)`.
+
+
+
+![png](time_series_files/time_series_37_0.png)
+
+
+
+The integral equals the mean multiplied by the `0..2` duration, and the interpolated
+sample lies on the segment between its two neighbouring steps.
 
 ## Mutating steps
 
-Timestamps can be rewritten in place subject to chronological order, and steps
-can be removed by label (`remove`), positional index (`del s[i]`), or popped.
+Timestamps can be rewritten in place subject to chronological order, and samples can be
+removed by label (`remove`), positional index (`del s[i]`) or popped.
 
 
 ```python
 s.set_time(0, -0.1)  # re-stamp step 0
-```
-
-
-```python
 s.times()
 ```
 
@@ -419,34 +395,47 @@ s.times()
 
 ```python
 s.remove(1)
-print(s.steps(), s.times())
+s.steps(), s.times()
 ```
 
-    [0, 2, 3] [-0.1, 1.0, 1.5]
 
 
-`del s[i]` removes by positional index; use `s.remove(step)` for label-based removal.
+
+    ([0, 2, 3], [-0.1, 1.0, 1.5])
+
+
+
+`del s[i]` removes by positional index; use `s.remove(step)` for label-based
+removal.
 
 
 ```python
 del s[2]  # positional index -> removes last step
-print(s.steps(), s.times())
+s.steps(), s.times()
 ```
 
-    [0, 2] [-0.1, 1.0]
+
+
+
+    ([0, 2], [-0.1, 1.0])
+
 
 
 ## Renaming a series
 
-Renaming moves every step to a new base name, and the handle follows.
+Renaming moves every sample to a new base name, and the handle follows.
 
 
 ```python
 s.rename("Temperature")
-print(s.base)
+s.base
 ```
 
-    Temperature
+
+
+
+    'Temperature'
+
 
 
 
@@ -492,16 +481,33 @@ time-series helpers.
 
 ```python
 mesh.fields["steady"] = 3.0
-print(sorted(mesh.fields.keys()))
+sorted(mesh.fields.keys())
 ```
 
-    ['S_early_step_0_time_0', 'S_early_step_3_time_0.5', 'S_step_0_time_0', 'S_step_2_time_-1', 'Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1', 'steady', 'thermal_avg', 'thermal_int', 'thermal_mid', 'thermal_step_5_time_0', 'thermal_step_6_time_1', 'thermal_step_7_time_2']
+
+
+
+    ['S_early_step_0_time_0',
+     'S_early_step_3_time_0.5',
+     'S_step_0_time_0',
+     'S_step_2_time_-1',
+     'Temperature_step_0_time_-0.1',
+     'Temperature_step_2_time_1',
+     'steady',
+     'thermal_avg',
+     'thermal_int',
+     'thermal_mid',
+     'thermal_step_5_time_0',
+     'thermal_step_6_time_1',
+     'thermal_step_7_time_2']
+
 
 
 ## Limitations
 
 Time series are a light naming scheme over ordinary fields: each sample is a separate
-field rather than a dedicated temporal mesh object, and mefikit is not a solver or
+field rather than a dedicated temporal mesh object, and mefikit is not a solver or a
 time-stepping engine. Standard I/O maps the series to each format's temporal layout;
 MED iteration (`NDT`) maps to `step` and varying sub-iteration (`NOR`) to the optional
-`substep`.
+`substep`. See the [input/output notebook](./input_output.md) for reading and writing
+series in MED, CGNS and VTKHDF files.
