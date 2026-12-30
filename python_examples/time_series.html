@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-e3a3db45.js";
+            window.path_to_searchindex_js = "../searchindex-226867c7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-3dcbf833.js"></script>
@@ -175,7 +175,12 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="time-series"><a class="header" href="#time-series">Time series</a></h1>
-<p><em>Figures are omitted; the API is the focus here.</em></p>
+<p><em>Figures use PyVista and matplotlib; verbose plotting boilerplate is omitted.</em></p>
+<p>A transient simulation produces fields at successive times or iterations on the same
+mesh. <code>UMesh.time_series</code> groups those fields under a common <strong>base name</strong> and exposes
+them through a time-aware API, while each sample remains an ordinary mesh field. This
+notebook follows a temperature field <code>T</code> on a 2D plate through creation, lookup,
+editing, interpolation and integration.</p>
 <pre><code class="language-python">import numpy as np
 
 import mefikit as mf
@@ -186,17 +191,23 @@ field named <code>"&lt;base&gt;_step_&lt;n&gt;_time_&lt;t&gt;"</code> (optionall
 Step labels are sparse persistent identifiers: they are allocated automatically
 (<code>max + 1</code>) or passed explicitly, and are never renumbered. Timestamps must be
 non-decreasing; equal timestamps are allowed.</p>
-<pre><code class="language-python">mesh = mf.build_cmesh(np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3))
+<p>Let us build a 2D plate and add three snapshots of a temperature field. Inside <code>add</code>,
+the expression <code>mf.T</code> refers to the sample time, while <code>mf.X</code> and <code>mf.Y</code> are the cell
+coordinates. The temperature rises with time and forms a smooth hot spot at the centre
+of the plate.</p>
+<pre><code class="language-python">x = np.linspace(0.0, 1.0, 41)
+y = np.linspace(0.0, 1.0, 21)
+mesh = mf.build_cmesh(x, y)
+
+temperature = 20.0 + 30.0 * mf.T + 25.0 * (np.pi * mf.X).sin() * (np.pi * mf.Y).sin()
+s = mesh.time_series["T"]
+for t in (0.0, 0.5, 1.0):
+    s.add(temperature, time=t)
 </code></pre>
-<pre><code class="language-python">mesh.time_series["T"].add(20.0, time=0.0)
-</code></pre>
-<pre><code>FieldRef("T_step_0_time_0")
-</code></pre>
-<pre><code class="language-python">mesh.time_series["T"].add(40.0, time=0.5)
-mesh.time_series["T"].add(60.0, time=1.0)
-</code></pre>
-<pre><code>FieldRef("T_step_2_time_1")
-</code></pre>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="time_series_files/time_series_5_0.png" alt="png"><span class="img-wrapper"><img src="time_series_files/time_series_5_0.png" alt="png"></span></label></p>
+<p>Each <code>add</code> call returns a <code>FieldRef</code>; the samples are stored as ordinary fields, here
+<code>T_step_0_time_0</code>, <code>T_step_1_time_0.5</code> and <code>T_step_2_time_1</code>. <code>mesh.time_series</code> is a
+typed view over those fields.</p>
 <pre><code class="language-python">mesh.time_series
 </code></pre>
 <pre><code>TimeSeriesMapping(["T"])
@@ -206,47 +217,44 @@ mesh.time_series["T"].add(60.0, time=1.0)
 <pre><code>['T_step_0_time_0', 'T_step_1_time_0.5', 'T_step_2_time_1']
 </code></pre>
 <h2 id="step-access"><a class="header" href="#step-access">Step access</a></h2>
-<p><code>mesh.time_series</code> maps base names to <code>TimeSeries</code> handles. A handle knows its base, the
-dimension it lives on, and its ordered steps. There are three distinct access axes:
-positions <code>s[i]</code> are dense chronological indices, <code>s.at(step, substep=None)</code> looks up a
-sparse persistent <code>(step, substep)</code> identity, and <code>s.at_time(t)</code> / <code>s.nearest(t)</code> use
-physical time.</p>
-<pre><code class="language-python">s = mesh.time_series["T"]
-</code></pre>
+<p><code>mesh.time_series</code> maps base names to <code>TimeSeries</code> handles. A handle knows its base,
+the dimension it lives on, and its ordered samples. There are three distinct access
+axes:</p>
+<ul>
+<li><code>s[i]</code> uses a dense chronological index;</li>
+<li><code>s.at(step, substep=None)</code> looks up a sparse persistent <code>(step, substep)</code> identity,
+and <code>s.index(step)</code> converts a label back to its current position;</li>
+<li><code>s.at_time(t)</code> and <code>s.nearest(t)</code> select by physical time.</li>
+</ul>
+<p>Each sample carries both a persistent step label and a timestamp:</p>
 <pre><code class="language-python">s.base, s.dim()
 </code></pre>
 <pre><code>('T', 2)
 </code></pre>
-<pre><code class="language-python">s.steps()
+<pre><code class="language-python">s.steps(), s.times()
 </code></pre>
-<pre><code>[0, 1, 2]
+<pre><code>([0, 1, 2], [0.0, 0.5, 1.0])
 </code></pre>
-<pre><code class="language-python">s.times()
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="time_series_files/time_series_12_0.png" alt="png"><span class="img-wrapper"><img src="time_series_files/time_series_12_0.png" alt="png"></span></label></p>
+<p><code>at_time</code> requires an exact timestamp while <code>nearest</code> rounds to the closest one; here
+<code>nearest(0.7)</code> selects the sample at <code>t = 0.5</code>. Spatial means are shown below to keep
+the outputs compact:</p>
+<pre><code class="language-python">s.at(0).name, s.at_time(0.5).name, s.nearest(0.7).name, s.latest().name
 </code></pre>
-<pre><code>[0.0, 0.5, 1.0]
+<pre><code>('T_step_0_time_0',
+ 'T_step_1_time_0.5',
+ 'T_step_1_time_0.5',
+ 'T_step_2_time_1')
 </code></pre>
-<pre><code class="language-python">s.at(0).numpy()  # persistent step label
+<pre><code class="language-python">s.at(0).mean(), s.at_time(0.5).mean(), s.nearest(0.7).mean(), s.latest().mean()
 </code></pre>
-<pre><code>array([20., 20., 20., 20.])
+<pre><code>(30.145149847205968, 45.145149847205964, 45.145149847205964, 60.14514984720596)
 </code></pre>
-<pre><code class="language-python">s.at_time(0.5).numpy()  # exact time
+<p>Dense positions and persistent labels are independent. Float indexing is rejected:
+time-based lookups go through <code>at_time()</code> or <code>nearest()</code>.</p>
+<pre><code class="language-python">s[1].name, s.at(1).name, s.index(1), s.nearest(0.9).name
 </code></pre>
-<pre><code>array([40., 40., 40., 40.])
-</code></pre>
-<pre><code class="language-python">s.nearest(0.7).numpy()  # closest time
-</code></pre>
-<pre><code>array([40., 40., 40., 40.])
-</code></pre>
-<pre><code class="language-python">s.latest().numpy()  # last step
-</code></pre>
-<pre><code>array([60., 60., 60., 60.])
-</code></pre>
-<pre><code class="language-python">s[1]  # positional index -&gt; second chronological sample
-s.at(1)  # persistent step label lookup
-s.index(1)  # current dense position of label 1
-s.nearest(0.9)  # float lookups go through nearest()/at_time()
-</code></pre>
-<pre><code>FieldRef("T_step_2_time_1")
+<pre><code>('T_step_1_time_0.5', 'T_step_1_time_0.5', 1, 'T_step_2_time_1')
 </code></pre>
 <p><code>TimeSeries</code> also supports the usual collection protocol.</p>
 <pre><code class="language-python">list(s)  # FieldRefs in chronological order
@@ -261,37 +269,32 @@ s.nearest(0.9)  # float lookups go through nearest()/at_time()
  (1, 0.5, FieldRef("T_step_1_time_0.5")),
  (2, 1.0, FieldRef("T_step_2_time_1"))]
 </code></pre>
-<pre><code class="language-python">(len(s), 1 in s, 7 in s)
+<pre><code class="language-python">len(s), 1 in s, 7 in s, s
 </code></pre>
-<pre><code>(3, True, False)
-</code></pre>
-<pre><code class="language-python">s  # compact repr
-</code></pre>
-<pre><code>TimeSeries('T', dim=2) {0:0, 1:0.5, 2:1}
+<pre><code>(3, True, False, TimeSeries('T', dim=2) {0:0, 1:0.5, 2:1})
 </code></pre>
 <h2 id="growing-a-series"><a class="header" href="#growing-a-series">Growing a series</a></h2>
-<p><code>add</code> appends a new sample at a non-decreasing time. By default it allocates the next
-persistent label (<code>max step + 1</code>); <code>step=</code> and <code>substep=</code> accept explicit labels. Values
-accept the same inputs as <code>fields</code>: scalars, arrays, per-block dicts, field expressions.</p>
-<pre><code class="language-python">mesh.time_series["T"].add(np.array([1.0, 2.0, 3.0, 4.0]), time=1.5)
+<p><code>add</code> appends a new sample at a non-decreasing time and returns its <code>FieldRef</code>. By
+default it allocates the next persistent label (<code>max step + 1</code>); <code>step=</code> and <code>substep=</code>
+accept explicit labels. Values accept the same inputs as <code>fields</code>: scalars, arrays,
+per-block dicts and field expressions. Let us append a fourth snapshot at <code>t = 1.5</code>:</p>
+<pre><code class="language-python">s.add(temperature, time=1.5)
 </code></pre>
 <pre><code>FieldRef("T_step_3_time_1.5")
 </code></pre>
-<pre><code class="language-python">s.times()
+<pre><code class="language-python">s.times(), s.at(3).step, s.at(3).mean()
 </code></pre>
-<pre><code>[0.0, 0.5, 1.0, 1.5]
+<pre><code>([0.0, 0.5, 1.0, 1.5], 3, 75.14514984720594)
 </code></pre>
-<pre><code class="language-python">s.at(3).numpy()
-</code></pre>
-<pre><code>array([1., 2., 3., 4.])
-</code></pre>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="time_series_files/time_series_25_0.png" alt="png"><span class="img-wrapper"><img src="time_series_files/time_series_25_0.png" alt="png"></span></label></p>
 <h2 id="ordered-operations"><a class="header" href="#ordered-operations">Ordered operations</a></h2>
 <p><code>append</code>, <code>prepend</code>, <code>insert</code> and <code>slice</code> keep time ordered non-decreasingly
-(constant times are allowed). Step labels are stable sparse identifiers: they are
-not renumbered when steps are inserted or removed; <code>s[i]</code> is always the dense
+(constant times are allowed). Step labels are stable sparse identifiers: they are not
+renumbered when samples are inserted or removed; <code>s[i]</code> is always the dense
 chronological position, <code>s.at(step)</code> is the label lookup (and <code>s.index(step)</code> the
-reverse), and <code>insert</code> places the new step chronologically at the given time with an
+reverse), and <code>insert</code> places the new sample chronologically at the given time with an
 optional explicit <code>step</code>/<code>substep</code>.</p>
+<p>Let us build a small scalar series out of order:</p>
 <pre><code class="language-python">ordered = mesh.time_series["S"]
 ordered.append(1.0, time=0.0)
 ordered.append(2.0, time=1.0)
@@ -306,23 +309,27 @@ early.times(), early.steps()
 </code></pre>
 <pre><code>([0.0, 0.5], [0, 3])
 </code></pre>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="time_series_files/time_series_29_0.png" alt="png"><span class="img-wrapper"><img src="time_series_files/time_series_29_0.png" alt="png"></span></label></p>
+<p>The shaded interval shows the <code>S_early</code> slice (<code>0 &lt;= t &lt;= 0.5</code>); its samples keep
+their original labels. Samples can be removed by label (<code>remove</code>), positional index
+(<code>del s[i]</code>) or popped from either end:</p>
 <pre><code class="language-python">removed = ordered.pop_back()
 ordered.remove(3)
-removed["QUAD4"], ordered.times(), ordered.steps()
+removed["QUAD4"].mean(), ordered.times(), ordered.steps()
 </code></pre>
-<pre><code>(array([2., 2., 2., 2.]), [-1.0, 0.0], [2, 0])
+<pre><code>(np.float64(2.0), [-1.0, 0.0], [2, 0])
 </code></pre>
 <pre><code class="language-python">ordered[0].step, ordered.at(0).time, ordered.index(0)
 </code></pre>
 <pre><code>(2, 0.0, 1)
 </code></pre>
 <h2 id="time-interpolation-integration-and-initialization"><a class="header" href="#time-interpolation-integration-and-initialization">Time interpolation, integration and initialization</a></h2>
-<p><code>interpolate(t)</code> returns a lazy <code>Field</code> (linear, nearest or previous, with explicit
-extrapolation). <code>integral(start, end)</code> and <code>mean(start, end)</code> integrate the
-piecewise-linear series over time; arbitrary endpoint times are interpolated.
-<code>init(times, value)</code> replaces a series at explicit timestamps, and expressions
-can use the time symbol <code>mf.T</code> wherever a time context exists (<code>init</code> and
-time-series append/insert operations).</p>
+<p><code>interpolate(t)</code> returns a lazy <code>Field</code> (linear by default, or <code>method="nearest"</code> /
+<code>"previous"</code>, with <code>extrapolate="clamp"</code> or error outside the range).
+<code>integral(start, end)</code> and <code>mean(start, end)</code> integrate the piecewise-linear series
+over time; arbitrary endpoint times are interpolated. <code>init(times, value)</code> replaces a
+series at explicit timestamps, and expressions can use the time symbol <code>mf.T</code> wherever
+a time context exists (<code>init</code> and time-series append/insert operations).</p>
 <pre><code class="language-python">thermal = mesh.time_series["thermal"]
 thermal.init([0.0, 1.0, 2.0], mf.T * 10.0 + 20.0 + mf.X, start_step=5)
 thermal.times(), thermal.steps(), thermal.substeps()
@@ -330,42 +337,48 @@ thermal.times(), thermal.steps(), thermal.substeps()
 <pre><code>([0.0, 1.0, 2.0], [5, 6, 7], [None, None, None])
 </code></pre>
 <pre><code class="language-python">mesh.fields["thermal_mid"] = thermal.interpolate(0.5)
-mesh.fields["thermal_mid"].numpy()
-</code></pre>
-<pre><code>array([25.25, 25.75, 25.25, 25.75])
-</code></pre>
-<pre><code class="language-python">mesh.fields["thermal_avg"] = thermal.mean(0.0, 2.0)
+mesh.fields["thermal_avg"] = thermal.mean(0.0, 2.0)
 mesh.fields["thermal_int"] = thermal.integral(0.0, 2.0)
-mesh.fields["thermal_avg"].numpy(), mesh.fields["thermal_int"].numpy()
+(
+    mesh.fields["thermal_mid"].mean(),
+    mesh.fields["thermal_avg"].mean(),
+    mesh.fields["thermal_int"].mean(),
+)
 </code></pre>
-<pre><code>(array([30.25, 30.75, 30.25, 30.75]), array([60.5, 61.5, 60.5, 61.5]))
+<pre><code>(25.5, 30.5, 61.0)
 </code></pre>
+<p>The curve below tracks the mesh-average temperature over time. The shaded area is
+<code>integral(0, 2)</code>, the dashed line is <code>mean(0, 2)</code>, and the red point is
+<code>interpolate(0.5)</code>.</p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="time_series_files/time_series_37_0.png" alt="png"><span class="img-wrapper"><img src="time_series_files/time_series_37_0.png" alt="png"></span></label></p>
+<p>The integral equals the mean multiplied by the <code>0..2</code> duration, and the interpolated
+sample lies on the segment between its two neighbouring steps.</p>
 <h2 id="mutating-steps"><a class="header" href="#mutating-steps">Mutating steps</a></h2>
-<p>Timestamps can be rewritten in place subject to chronological order, and steps
-can be removed by label (<code>remove</code>), positional index (<code>del s[i]</code>), or popped.</p>
+<p>Timestamps can be rewritten in place subject to chronological order, and samples can be
+removed by label (<code>remove</code>), positional index (<code>del s[i]</code>) or popped.</p>
 <pre><code class="language-python">s.set_time(0, -0.1)  # re-stamp step 0
-</code></pre>
-<pre><code class="language-python">s.times()
+s.times()
 </code></pre>
 <pre><code>[-0.1, 0.5, 1.0, 1.5]
 </code></pre>
 <pre><code class="language-python">s.remove(1)
-print(s.steps(), s.times())
+s.steps(), s.times()
 </code></pre>
-<pre><code>[0, 2, 3] [-0.1, 1.0, 1.5]
+<pre><code>([0, 2, 3], [-0.1, 1.0, 1.5])
 </code></pre>
-<p><code>del s[i]</code> removes by positional index; use <code>s.remove(step)</code> for label-based removal.</p>
+<p><code>del s[i]</code> removes by positional index; use <code>s.remove(step)</code> for label-based
+removal.</p>
 <pre><code class="language-python">del s[2]  # positional index -&gt; removes last step
-print(s.steps(), s.times())
+s.steps(), s.times()
 </code></pre>
-<pre><code>[0, 2] [-0.1, 1.0]
+<pre><code>([0, 2], [-0.1, 1.0])
 </code></pre>
 <h2 id="renaming-a-series"><a class="header" href="#renaming-a-series">Renaming a series</a></h2>
-<p>Renaming moves every step to a new base name, and the handle follows.</p>
+<p>Renaming moves every sample to a new base name, and the handle follows.</p>
 <pre><code class="language-python">s.rename("Temperature")
-print(s.base)
+s.base
 </code></pre>
-<pre><code>Temperature
+<pre><code>'Temperature'
 </code></pre>
 <pre><code class="language-python">mesh.time_series
 </code></pre>
@@ -390,16 +403,29 @@ print(s.base)
 <p>Static, non-stepped fields live alongside the series and are untouched by any of the
 time-series helpers.</p>
 <pre><code class="language-python">mesh.fields["steady"] = 3.0
-print(sorted(mesh.fields.keys()))
+sorted(mesh.fields.keys())
 </code></pre>
-<pre><code>['S_early_step_0_time_0', 'S_early_step_3_time_0.5', 'S_step_0_time_0', 'S_step_2_time_-1', 'Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1', 'steady', 'thermal_avg', 'thermal_int', 'thermal_mid', 'thermal_step_5_time_0', 'thermal_step_6_time_1', 'thermal_step_7_time_2']
+<pre><code>['S_early_step_0_time_0',
+ 'S_early_step_3_time_0.5',
+ 'S_step_0_time_0',
+ 'S_step_2_time_-1',
+ 'Temperature_step_0_time_-0.1',
+ 'Temperature_step_2_time_1',
+ 'steady',
+ 'thermal_avg',
+ 'thermal_int',
+ 'thermal_mid',
+ 'thermal_step_5_time_0',
+ 'thermal_step_6_time_1',
+ 'thermal_step_7_time_2']
 </code></pre>
 <h2 id="limitations"><a class="header" href="#limitations">Limitations</a></h2>
 <p>Time series are a light naming scheme over ordinary fields: each sample is a separate
-field rather than a dedicated temporal mesh object, and mefikit is not a solver or
+field rather than a dedicated temporal mesh object, and mefikit is not a solver or a
 time-stepping engine. Standard I/O maps the series to each format’s temporal layout;
 MED iteration (<code>NDT</code>) maps to <code>step</code> and varying sub-iteration (<code>NOR</code>) to the optional
-<code>substep</code>.</p>
+<code>substep</code>. See the <a href="./input_output.html">input/output notebook</a> for reading and writing
+series in MED, CGNS and VTKHDF files.</p>
 
                     </main>
 
