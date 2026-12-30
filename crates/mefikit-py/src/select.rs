@@ -220,7 +220,7 @@ pub(crate) fn resolve_selector(mesh: &mf::UMesh, selector: Selector) -> PyResult
     match selector {
         Selector::Expr(expr) => {
             validate_selection_fields(mesh, &expr, None)?;
-            Ok(mesh.select_ids(expr, None))
+            mesh.select_ids(expr, None).map_err(PyValueError::new_err)
         }
         Selector::Ids(ids) => Ok(ids),
     }
@@ -243,7 +243,9 @@ impl PySelectionResult {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let inner = &mesh.borrow().inner;
-            let eids = inner.select_ids(self.expr.clone(), self.dim);
+            let eids = inner
+                .select_ids(self.expr.clone(), self.dim)
+                .map_err(PyValueError::new_err)?;
             if eids.is_empty() {
                 return Err(PyValueError::new_err("the selection is empty"));
             }
@@ -252,7 +254,9 @@ impl PySelectionResult {
             })?;
             let expr_ref: FieldExpr = fexpr.clone().into();
             validate_field_expr_at(inner, &expr_ref, dim)?;
-            let evaluated = inner.eval_field(Some(dim), fexpr.into());
+            let evaluated = inner
+                .eval_field(Some(dim), fexpr.into())
+                .map_err(PyValueError::new_err)?;
             let mut blocks: Vec<nd::ArrayD<f64>> = Vec::new();
             for (et, arr) in evaluated.0.iter() {
                 let Some(idxs) = eids.get(et) else { continue };
@@ -277,7 +281,9 @@ impl PySelectionResult {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let inner = &mesh.borrow().inner;
-            let eids = inner.select_ids(self.expr.clone(), self.dim);
+            let eids = inner
+                .select_ids(self.expr.clone(), self.dim)
+                .map_err(PyValueError::new_err)?;
             if eids.is_empty() {
                 return Err(PyValueError::new_err("the selection is empty"));
             }
@@ -286,7 +292,9 @@ impl PySelectionResult {
             })?;
             let expr_ref: FieldExpr = fexpr.clone().into();
             validate_field_expr_at(inner, &expr_ref, dim)?;
-            let evaluated = inner.eval_field(Some(dim), fexpr.into());
+            let evaluated = inner
+                .eval_field(Some(dim), fexpr.into())
+                .map_err(PyValueError::new_err)?;
             let measures = mf::measure(&inner.view(), Some(dim));
             let mut blocks: Vec<nd::ArrayD<f64>> = Vec::new();
             for (et, arr) in evaluated.0.iter() {
@@ -318,30 +326,38 @@ impl PySelectionResult {
 
 #[pymethods]
 impl PySelectionResult {
-    pub fn ids<'py>(&self, py: Python<'py>) -> Bound<'py, PyDict> {
+    pub fn ids<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let eids = Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let inner = &mesh.borrow().inner;
-            inner.select_ids(self.expr.clone(), self.dim)
-        });
-        ids_to_pydict(py, &eids)
+            inner
+                .select_ids(self.expr.clone(), self.dim)
+                .map_err(PyValueError::new_err)
+        })?;
+        Ok(ids_to_pydict(py, &eids))
     }
 
     #[pyo3(signature = (with_fields=true))]
-    pub fn to_mesh(&self, with_fields: bool) -> PyUMesh {
+    pub fn to_mesh(&self, with_fields: bool) -> PyResult<PyUMesh> {
         let submesh = Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let inner = &mesh.borrow().inner;
-            inner.select(self.expr.clone(), with_fields, self.dim).1
-        });
-        submesh.into()
+            inner
+                .select(self.expr.clone(), with_fields, self.dim)
+                .map(|(_, submesh)| submesh)
+                .map_err(PyValueError::new_err)
+        })?;
+        Ok(submesh.into())
     }
 
-    pub fn __len__(&self) -> usize {
+    pub fn __len__(&self) -> PyResult<usize> {
         Python::attach(|py| {
             let mesh = self.mesh.bind(py);
             let inner = &mesh.borrow().inner;
-            inner.select_ids(self.expr.clone(), self.dim).len()
+            inner
+                .select_ids(self.expr.clone(), self.dim)
+                .map(|eids| eids.len())
+                .map_err(PyValueError::new_err)
         })
     }
 
@@ -376,6 +392,9 @@ impl PySelectionResult {
     }
 
     pub fn __repr__(&self) -> String {
-        format!("SelectionResult(n_elements={})", self.__len__())
+        match self.__len__() {
+            Ok(n) => format!("SelectionResult(n_elements={n})"),
+            Err(err) => format!("SelectionResult(error={err})"),
+        }
     }
 }

@@ -21,9 +21,11 @@ use crate::tools::gradient::{Gradient, GradientOperator};
 use crate::tools::transfer::{FieldNature, Transfer, TransferOperator};
 
 /// Evaluates a field expression on the source mesh, inferring the source dimension.
-pub(crate) fn eval_source(source_mesh: &UMesh, source: FieldExpr) -> FieldOwnedD {
+pub(crate) fn eval_source(source_mesh: &UMesh, source: FieldExpr) -> Result<FieldOwnedD, String> {
     let src_view = source_mesh.view();
-    source.evaluate(&src_view, None).to_owned()
+    source
+        .evaluate(&src_view, None)
+        .map(|field| field.to_owned())
 }
 
 impl TransferOperator {
@@ -37,14 +39,14 @@ impl TransferOperator {
         source: FieldExpr,
         nature: FieldNature,
         default: f64,
-    ) -> FieldExpr {
-        let source_values = eval_source(source_mesh, source);
-        FieldExpr::Transfer {
+    ) -> Result<FieldExpr, String> {
+        let source_values = eval_source(source_mesh, source)?;
+        Ok(FieldExpr::Transfer {
             source_values,
             op: self,
             default,
             nature,
-        }
+        })
     }
 
     /// Evaluates `source` on `source_mesh` and maps it onto the target cells immediately.
@@ -56,9 +58,9 @@ impl TransferOperator {
         source: FieldExpr,
         nature: FieldNature,
         default: f64,
-    ) -> FieldOwnedD {
-        let source_values = eval_source(source_mesh, source);
-        self.apply(&source_values.view(), nature, default)
+    ) -> Result<FieldOwnedD, String> {
+        let source_values = eval_source(source_mesh, source)?;
+        Ok(self.apply(&source_values.view(), nature, default))
     }
 }
 
@@ -72,21 +74,26 @@ impl GradientOperator {
         source_mesh: &UMesh,
         source: FieldExpr,
         default: f64,
-    ) -> FieldExpr {
+    ) -> Result<FieldExpr, String> {
         let tgt_dim = self.tgt_dim();
-        let source_values = eval_source(source_mesh, source);
-        FieldExpr::Gradient {
+        let source_values = eval_source(source_mesh, source)?;
+        Ok(FieldExpr::Gradient {
             source_values,
             op: self,
             tgt_dim,
             default,
-        }
+        })
     }
 
     /// Evaluates `source` on `source_mesh` and returns its gradient on the target cells immediately.
-    pub fn eval(&self, source_mesh: &UMesh, source: FieldExpr, default: f64) -> FieldOwnedD {
-        let source_values = eval_source(source_mesh, source);
-        self.apply(&source_values.view(), default)
+    pub fn eval(
+        &self,
+        source_mesh: &UMesh,
+        source: FieldExpr,
+        default: f64,
+    ) -> Result<FieldOwnedD, String> {
+        let source_values = eval_source(source_mesh, source)?;
+        Ok(self.apply(&source_values.view(), default))
     }
 
     /// Evaluates `source` on `source_mesh` and returns its gradient at the evaluation points,
@@ -96,9 +103,9 @@ impl GradientOperator {
         source_mesh: &UMesh,
         source: FieldExpr,
         default: f64,
-    ) -> nd::Array2<f64> {
-        let source_values = eval_source(source_mesh, source);
-        self.apply_points(&source_values.view(), default)
+    ) -> Result<nd::Array2<f64>, String> {
+        let source_values = eval_source(source_mesh, source)?;
+        Ok(self.apply_points(&source_values.view(), default))
     }
 }
 
@@ -131,6 +138,8 @@ pub enum FieldExpr {
     Y,
     /// Z coordinate.
     Z,
+    /// Time coordinate (bound when evaluating temporal expressions).
+    Time,
     /// Index into a multi-component field.
     Index(Arc<FieldExpr>, SmallVec<[usize; 2]>),
     /// Surface normal (3-vector for 2D cells in 3D, in-plane 2-vector for 1D cells in 2D).
@@ -311,6 +320,11 @@ pub fn arr<D: nd::Dimension>(arr: nd::Array<f64, D>) -> FieldExpr {
     FieldExpr::Array(arr.into_dyn())
 }
 
+/// Creates a field expression for the time coordinate.
+pub fn time() -> FieldExpr {
+    FieldExpr::Time
+}
+
 /// Creates a field expression for the surface normal (3-vector for 2D cells in 3D,
 /// in-plane 2-vector for 1D cells in 2D).
 pub fn normal() -> FieldExpr {
@@ -405,7 +419,14 @@ impl FieldExpr {
 /// Trait for evaluating field expressions on a mesh.
 pub trait Evaluable {
     /// Evaluates the expression on the given mesh and returns the result as a field.
-    fn evaluate<'a>(&'a self, mesh: &'a UMeshView<'a>, dim: Option<Dimension>) -> FieldCowD<'a>;
+    ///
+    /// Returns an error for invalid expressions such as incompatible component shapes,
+    /// out-of-range component indices, or `mf.T` without a time context.
+    fn evaluate<'a>(
+        &'a self,
+        mesh: &'a UMeshView<'a>,
+        dim: Option<Dimension>,
+    ) -> Result<FieldCowD<'a>, String>;
 }
 
 /// Handles for a referenced field name, all element types (and thus dimensions) that
@@ -443,7 +464,8 @@ fn collect_dim_hints(
         | FieldExpr::Centroid
         | FieldExpr::X
         | FieldExpr::Y
-        | FieldExpr::Z => {}
+        | FieldExpr::Z
+        | FieldExpr::Time => {}
         FieldExpr::Transfer { op, .. } => {
             field_dims.insert(op.tgt_dim());
         }
@@ -462,9 +484,8 @@ fn collect_dim_hints(
 ///   actually store it;
 /// - with no hints, the highest element dimension (the topological dimension) is used.
 ///
-/// If the hints disagree there is no single consistent target, so this panics rather than
-/// silently evaluating parts of the expression on different dimensions.
-pub(crate) fn infer_dim(mesh: &UMeshView, exprs: &[&FieldExpr]) -> Dimension {
+/// Returns an error when the hints disagree or no dimension can be inferred.
+pub(crate) fn infer_dim(mesh: &UMeshView, exprs: &[&FieldExpr]) -> Result<Dimension, String> {
     let mut found_normal = false;
     let mut field_dims: BTreeSet<Dimension> = BTreeSet::new();
     for expr in exprs {
@@ -473,32 +494,113 @@ pub(crate) fn infer_dim(mesh: &UMeshView, exprs: &[&FieldExpr]) -> Dimension {
 
     let mut candidates: BTreeSet<Dimension> = BTreeSet::new();
     if found_normal {
-        let hyper = Dimension::try_from(mesh.space_dimension() - 1)
-            .expect("space dimension minus one is a valid element dimension");
+        let hyper = mesh
+            .space_dimension()
+            .checked_sub(1)
+            .and_then(|value| Dimension::try_from(value).ok())
+            .ok_or_else(|| {
+                format!(
+                    "cannot infer a hypersurface dimension for space dimension {}",
+                    mesh.space_dimension()
+                )
+            })?;
         candidates.insert(hyper);
     }
     candidates.extend(field_dims.iter().copied());
 
     if candidates.len() == 1 {
-        return *candidates.iter().next().unwrap();
+        return candidates
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| "cannot infer a target dimension".to_string());
     }
     if candidates.is_empty() {
-        return mesh
-            .topological_dimension()
-            .expect("cannot infer a target dimension: the mesh has no elements");
+        return mesh.topological_dimension().ok_or_else(|| {
+            "cannot infer a target dimension: the mesh has no elements".to_string()
+        });
     }
-    panic!(
+    Err(format!(
         "cannot infer a single target dimension for this expression: found mixed dimensions \
          {candidates:?} (normals live on the hypersurface and referenced fields on their \
          storage dimension); pass an explicit dimension"
-    );
+    ))
 }
 
-impl Evaluable for FieldExpr {
-    fn evaluate<'a>(&'a self, mesh: &'a UMeshView<'a>, dim: Option<Dimension>) -> FieldCowD<'a> {
+impl FieldExpr {
+    /// Returns `true` when the expression references `mf.T` (or the time symbol).
+    pub fn uses_time(&self) -> bool {
+        match self {
+            FieldExpr::Time => true,
+            FieldExpr::BinaryExpr { left, right, .. } => left.uses_time() || right.uses_time(),
+            FieldExpr::UnaryExpr { expr, .. } | FieldExpr::Index(expr, _) => expr.uses_time(),
+            _ => false,
+        }
+    }
+
+    fn has_element_axis(&self) -> bool {
+        match self {
+            FieldExpr::Array(_) | FieldExpr::Time => false,
+            FieldExpr::BinaryExpr { left, right, .. } => {
+                left.has_element_axis() || right.has_element_axis()
+            }
+            FieldExpr::UnaryExpr { expr, .. } | FieldExpr::Index(expr, _) => {
+                expr.has_element_axis()
+            }
+            _ => true,
+        }
+    }
+
+    fn evaluate_with_time<'a>(
+        &'a self,
+        mesh: &'a UMeshView<'a>,
+        dim: Option<Dimension>,
+        time: Option<f64>,
+    ) -> Result<FieldCowD<'a>, String> {
+        let has_element_axis = self.has_element_axis();
+        let result = self.evaluate_inner(mesh, dim, time)?;
+        if has_element_axis && result.0.values().all(|array| array.ndim() > 0) {
+            return Ok(result);
+        }
+        let mut map = BTreeMap::new();
+        for (element_type, array) in result.0 {
+            let len = mesh.block(element_type).map_or(0, |block| block.len());
+            let array = if has_element_axis {
+                if array.ndim() == 0 {
+                    let value = array.iter().next().copied().unwrap_or(f64::NAN);
+                    nd::ArrayD::from_elem(nd::IxDyn(&[len]), value)
+                } else {
+                    array.into_owned()
+                }
+            } else {
+                let mut shape = Vec::with_capacity(array.ndim() + 1);
+                shape.push(len);
+                shape.extend_from_slice(array.shape());
+                let shape = nd::IxDyn(&shape);
+                array
+                    .broadcast(shape)
+                    .ok_or_else(|| {
+                        format!(
+                            "cannot broadcast scalar expression result {:?} over {len} elements",
+                            array.shape()
+                        )
+                    })?
+                    .to_owned()
+            };
+            map.insert(element_type, array);
+        }
+        Ok(FieldOwnedD::new(map).into())
+    }
+
+    fn evaluate_inner<'a>(
+        &'a self,
+        mesh: &'a UMeshView<'a>,
+        dim: Option<Dimension>,
+        time: Option<f64>,
+    ) -> Result<FieldCowD<'a>, String> {
         let dim = match dim {
             Some(d) => d,
-            None => infer_dim(mesh, &[self]),
+            None => infer_dim(mesh, &[self])?,
         };
         let elems: Vec<_> = mesh
             .element_types()
@@ -506,29 +608,46 @@ impl Evaluable for FieldExpr {
             .cloned()
             .collect();
         match self {
-            FieldExpr::Array(arr) => FieldCowD::from_array(arr.view().into(), elems.as_slice()),
-            FieldExpr::Field(name) => mesh.field(name, Some(dim)).unwrap().into(),
+            FieldExpr::Array(arr) => Ok(FieldCowD::from_array(arr.view().into(), elems.as_slice())),
+            FieldExpr::Field(name) => {
+                mesh.field(name, Some(dim)).map(Into::into).ok_or_else(|| {
+                    format!(
+                        "field {name:?} is not available on dimension {} elements",
+                        u8::from(dim)
+                    )
+                })
+            }
             FieldExpr::BinaryExpr {
                 operator,
                 left,
                 right,
             } => {
-                let left_eval = left.evaluate(mesh, Some(dim));
-                let right_eval = right.evaluate(mesh, Some(dim));
+                let left_has_element_axis = left.has_element_axis();
+                let right_has_element_axis = right.has_element_axis();
+                let left_eval = left.evaluate_inner(mesh, Some(dim), time)?;
+                let right_eval = right.evaluate_inner(mesh, Some(dim), time)?;
+                let binary = |op: &dyn Fn(f64, f64) -> f64| {
+                    left_eval
+                        .map_zip_broadcast_axes(
+                            &right_eval,
+                            left_has_element_axis,
+                            right_has_element_axis,
+                            op,
+                        )
+                        .map(Into::into)
+                };
                 match operator {
-                    BinaryOp::Add => (&left_eval + &right_eval).into(),
-                    BinaryOp::Sub => (&left_eval - &right_eval).into(),
-                    BinaryOp::Mul => (&left_eval * &right_eval).into(),
-                    BinaryOp::Div => (&left_eval / &right_eval).into(),
-                    BinaryOp::Pow => left_eval
-                        .map_zip_broadcast(&right_eval, |a, b| a.powf(b))
-                        .into(),
-                    BinaryOp::MatMul => left_eval.map_matmul(&right_eval).into(),
+                    BinaryOp::Add => binary(&|a, b| a + b),
+                    BinaryOp::Sub => binary(&|a, b| a - b),
+                    BinaryOp::Mul => binary(&|a, b| a * b),
+                    BinaryOp::Div => binary(&|a, b| a / b),
+                    BinaryOp::Pow => binary(&|a, b| a.powf(b)),
+                    BinaryOp::MatMul => Ok(left_eval.map_matmul(&right_eval).into()),
                 }
             }
             FieldExpr::UnaryExpr { operator, expr } => {
-                let expr_eval = expr.evaluate(mesh, Some(dim));
-                match operator {
+                let expr_eval = expr.evaluate_inner(mesh, Some(dim), time)?;
+                Ok(match operator {
                     UnaryOp::Sin => expr_eval.mapv(|x| x.sin()).into(),
                     UnaryOp::Cos => expr_eval.mapv(|x| x.cos()).into(),
                     UnaryOp::Tan => expr_eval.mapv(|x| x.tan()).into(),
@@ -538,109 +657,146 @@ impl Evaluable for FieldExpr {
                     UnaryOp::Ln => expr_eval.mapv(|x| x.ln()).into(),
                     UnaryOp::Log10 => expr_eval.mapv(|x| x.log10()).into(),
                     UnaryOp::Abs => expr_eval.mapv(|x| x.abs()).into(),
-                }
+                })
             }
-            FieldExpr::Measure => FieldOwnedD::new(
+            FieldExpr::Measure => Ok(FieldOwnedD::new(
                 measure(mesh, Some(dim))
                     .into_iter()
                     .map(|(k, v)| (k, v.into_dyn()))
                     .collect(),
             )
-            .into(),
-            FieldExpr::Centroid => FieldOwnedD::new(
+            .into()),
+            FieldExpr::Centroid => Ok(FieldOwnedD::new(
                 centroids(mesh, Some(dim))
                     .into_iter()
                     .map(|(k, v)| (k, v.into_dyn()))
                     .collect(),
             )
-            .into(),
-            FieldExpr::X => FieldOwnedD::new(
+            .into()),
+            FieldExpr::X => Ok(FieldOwnedD::new(
                 x_center(mesh, Some(dim))
                     .into_iter()
                     .map(|(k, v)| (k, v.into_dyn()))
                     .collect(),
             )
-            .into(),
-            FieldExpr::Y => FieldOwnedD::new(
+            .into()),
+            FieldExpr::Y => Ok(FieldOwnedD::new(
                 y_center(mesh, Some(dim))
                     .into_iter()
                     .map(|(k, v)| (k, v.into_dyn()))
                     .collect(),
             )
-            .into(),
-            FieldExpr::Z => FieldOwnedD::new(
+            .into()),
+            FieldExpr::Z => Ok(FieldOwnedD::new(
                 z_center(mesh, Some(dim))
                     .into_iter()
                     .map(|(k, v)| (k, v.into_dyn()))
                     .collect(),
             )
-            .into(),
-            // FieldExpr::Rcyl => mesh.coords().slice(nd::s![.., 0]).to_owned(),
-            // FieldExpr::Rsph => mesh.coords().slice(nd::s![.., 0]).to_owned(),
-            // FieldExpr::Theta => mesh.coords().slice(nd::s![.., 1]).to_owned(),
-            // FieldExpr::Phi => mesh.coords().slice(nd::s![.., 2]).to_owned(),
-            FieldExpr::Index(expr, index) => {
-                let eval = expr.evaluate(mesh, Some(dim));
-                let idx = index[0];
-                FieldOwnedD::new(
-                    eval.0
+            .into()),
+            FieldExpr::Time => {
+                let t = time.ok_or_else(|| {
+                    "field expression uses the time symbol mf.T but no time context was provided"
+                        .to_string()
+                })?;
+                Ok(FieldOwnedD::new(
+                    elems
                         .iter()
-                        .map(|(k, v)| {
-                            let last = v.ndim() - 1;
-                            (*k, v.index_axis(nd::Axis(last), idx).to_owned())
-                        })
+                        .map(|et| (*et, nd::arr0(t).into_dyn()))
                         .collect(),
                 )
-                .into()
+                .into())
             }
-            FieldExpr::Normal => FieldOwnedD::new(
+            FieldExpr::Index(expr, index) => {
+                let eval = expr.evaluate_inner(mesh, Some(dim), time)?;
+                let has_element_axis = expr.has_element_axis();
+                let mut map = BTreeMap::new();
+                for (element_type, v) in &eval.0 {
+                    let mut current = v.view().to_owned();
+                    for &idx in index.iter() {
+                        if current.ndim() == 0 || (has_element_axis && current.ndim() == 1) {
+                            return Err(format!(
+                                "cannot index scalar field or scalar expression with component index {idx}"
+                            ));
+                        }
+                        let axis = current.ndim() - 1;
+                        let len = current.shape()[axis];
+                        if idx >= len {
+                            return Err(format!(
+                                "component index {idx} is out of bounds for component axis of length {len}"
+                            ));
+                        }
+                        current = current.index_axis(nd::Axis(axis), idx).to_owned();
+                    }
+                    map.insert(*element_type, current);
+                }
+                Ok(FieldOwnedD::new(map).into())
+            }
+            FieldExpr::Normal => Ok(FieldOwnedD::new(
                 normals(mesh, Some(dim))
                     .into_iter()
                     .map(|(k, v)| (k, v.into_dyn()))
                     .collect(),
             )
-            .into(),
-            FieldExpr::Nx => FieldOwnedD::new(
+            .into()),
+            FieldExpr::Nx => Ok(FieldOwnedD::new(
                 normal_x(mesh, Some(dim))
                     .into_iter()
                     .map(|(k, v)| (k, v.into_dyn()))
                     .collect(),
             )
-            .into(),
-            FieldExpr::Ny => FieldOwnedD::new(
+            .into()),
+            FieldExpr::Ny => Ok(FieldOwnedD::new(
                 normal_y(mesh, Some(dim))
                     .into_iter()
                     .map(|(k, v)| (k, v.into_dyn()))
                     .collect(),
             )
-            .into(),
-            FieldExpr::Nz => FieldOwnedD::new(
+            .into()),
+            FieldExpr::Nz => Ok(FieldOwnedD::new(
                 normal_z(mesh, Some(dim))
                     .into_iter()
                     .map(|(k, v)| (k, v.into_dyn()))
                     .collect(),
             )
-            .into(),
+            .into()),
             FieldExpr::Transfer {
                 source_values,
                 op,
                 default,
                 nature,
-            } => op.apply(&source_values.view(), *nature, *default).into(),
+            } => Ok(op.apply(&source_values.view(), *nature, *default).into()),
             FieldExpr::Gradient {
                 source_values,
                 op,
                 tgt_dim: _,
                 default,
-            } => op.apply(&source_values.view(), *default).into(),
+            } => Ok(op.apply(&source_values.view(), *default).into()),
         }
+    }
+}
+
+impl Evaluable for FieldExpr {
+    fn evaluate<'a>(
+        &'a self,
+        mesh: &'a UMeshView<'a>,
+        dim: Option<Dimension>,
+    ) -> Result<FieldCowD<'a>, String> {
+        self.evaluate_with_time(mesh, dim, None)
     }
 }
 
 /// Trait for evaluating field expressions on a mesh.
 pub trait MeshEvaluable {
     /// Evaluates an expression and returns the result as a new field.
-    fn eval_field(&self, dim: Option<Dimension>, expr: FieldExpr) -> FieldOwnedD;
+    fn eval_field(&self, dim: Option<Dimension>, expr: FieldExpr) -> Result<FieldOwnedD, String>;
+    /// Evaluates an expression with an optional explicit time for `mf.T`.
+    fn eval_field_at(
+        &self,
+        dim: Option<Dimension>,
+        expr: FieldExpr,
+        time: Option<f64>,
+    ) -> Result<FieldOwnedD, String>;
 }
 
 /// Trait for evaluating and storing field expressions.
@@ -651,7 +807,15 @@ pub trait MeshEvalUpdatable: MeshEvaluable {
         name: &str,
         dim: Option<Dimension>,
         expr: FieldExpr,
-    ) -> Option<FieldArcD>;
+    ) -> Result<Option<FieldArcD>, String>;
+    /// Evaluates an expression with a time context and stores it as a named field.
+    fn eval_update_field_at(
+        &mut self,
+        name: &str,
+        dim: Option<Dimension>,
+        expr: FieldExpr,
+        time: Option<f64>,
+    ) -> Result<Option<FieldArcD>, String>;
 }
 
 impl<N, C, F, G> MeshEvaluable for UMeshBase<N, C, F, G>
@@ -661,8 +825,18 @@ where
     F: nd::Data<Elem = f64>,
     G: nd::Data<Elem = usize>,
 {
-    fn eval_field(&self, dim: Option<Dimension>, expr: FieldExpr) -> FieldOwnedD {
-        expr.evaluate(&self.view(), dim).to_owned()
+    fn eval_field(&self, dim: Option<Dimension>, expr: FieldExpr) -> Result<FieldOwnedD, String> {
+        self.eval_field_at(dim, expr, None)
+    }
+
+    fn eval_field_at(
+        &self,
+        dim: Option<Dimension>,
+        expr: FieldExpr,
+        time: Option<f64>,
+    ) -> Result<FieldOwnedD, String> {
+        expr.evaluate_with_time(&self.view(), dim, time)
+            .map(|field| field.to_owned())
     }
 }
 
@@ -672,9 +846,19 @@ impl MeshEvalUpdatable for UMesh {
         name: &str,
         dim: Option<Dimension>,
         expr: FieldExpr,
-    ) -> Option<FieldArcD> {
-        let field = self.eval_field(dim, expr);
-        self.update_field(name, field.into_shared())
+    ) -> Result<Option<FieldArcD>, String> {
+        self.eval_update_field_at(name, dim, expr, None)
+    }
+
+    fn eval_update_field_at(
+        &mut self,
+        name: &str,
+        dim: Option<Dimension>,
+        expr: FieldExpr,
+        time: Option<f64>,
+    ) -> Result<Option<FieldArcD>, String> {
+        let field = self.eval_field_at(dim, expr, time)?;
+        self.try_update_field(name, field.into_shared())
     }
 }
 
@@ -752,9 +936,14 @@ where
     }
 
     fn eval_node_field(&self, expr: FieldExpr) -> Result<nd::ArcArrayD<f64>, String> {
+        if expr.uses_time() {
+            return Err(
+                "node-field expressions do not have a time context and cannot use mf.T".to_string(),
+            );
+        }
         let temp = self.node_expression_mesh(&expr)?;
         let view = temp.view();
-        let result = expr.evaluate(&view, Some(Dimension::D0));
+        let result = expr.evaluate(&view, Some(Dimension::D0))?;
         let values = result
             .0
             .get(&ElementType::VERTEX)
@@ -773,7 +962,7 @@ impl MeshNodeEvalUpdatable for UMesh {
         let previous = self
             .node_field(name)
             .map(|field| field.values.to_owned().into_shared());
-        self.set_node_field(name, values)?;
+        self.try_set_node_field(name, values)?;
         Ok(previous)
     }
 }
@@ -833,7 +1022,7 @@ mod test {
         let mut m = me::make_imesh_2d(10);
         m.measure_update("M", None);
         let mes_squared5 = field("M").square() * arr(nd::arr0(5.0));
-        m.eval_field(None, mes_squared5);
+        let _ = m.eval_field(None, mes_squared5).unwrap();
     }
 
     #[test]
@@ -999,7 +1188,7 @@ mod test {
         let mut mesh = me::make_imesh_2d(5);
         mesh.measure_update("area", None);
         let expr = field("area").square();
-        let result = mesh.eval_field(None, expr);
+        let result = mesh.eval_field(None, expr).unwrap();
         assert!(result.0.contains_key(&ElementType::QUAD4));
     }
 
@@ -1011,6 +1200,30 @@ mod test {
         let _result = mesh.eval_update_field("doubled", None, expr);
         // eval_update_field returns None when the field is new (not replaced)
         assert!(mesh.field("doubled", None).is_some());
+    }
+
+    #[test]
+    fn eval_field_at_materializes_constant_arrays_over_elements() {
+        let mesh = me::make_imesh_2d(2);
+        let n = mesh.block(ElementType::QUAD4).unwrap().len();
+        let expr = FieldExpr::Time * arr(nd::array![1.0, 2.0, 3.0]);
+        let result = mesh.eval_field_at(None, expr, Some(2.0)).unwrap();
+        let values = result.0.get(&ElementType::QUAD4).unwrap();
+        assert_eq!(values.shape(), &[n, 3]);
+        assert_eq!(values[[0, 2]], 6.0);
+    }
+
+    #[test]
+    fn index_scalar_field_is_rejected() {
+        let mut mesh = me::make_imesh_2d(2);
+        let n = mesh.block(ElementType::QUAD4).unwrap().len();
+        let values = nd::Array1::from_elem(n, 1.0).into_dyn().into_shared();
+        mesh.update_field(
+            "S",
+            FieldArcD::new(BTreeMap::from([(ElementType::QUAD4, values)])),
+        );
+        let err = mesh.eval_field(None, field("S").index(&[0])).unwrap_err();
+        assert!(err.contains("scalar"));
     }
 
     #[test]
@@ -1059,7 +1272,7 @@ mod test {
             nd::arr2(&[[0, 1, 3, 2]]).to_shared(),
             None,
         );
-        let result = mesh.eval_field(None, normal());
+        let result = mesh.eval_field(None, normal()).unwrap();
         let block = result.0.get(&ElementType::QUAD4).unwrap();
         assert_eq!(block.shape(), &[1, 3]);
         assert!((block[[0, 2]] - 1.0).abs() < 1e-12);
@@ -1077,7 +1290,7 @@ mod test {
         mesh.update_field("quad_val", FieldArcD::new(quad_field));
 
         let expr = normal() * field("quad_val");
-        let result = mesh.eval_field(None, expr);
+        let result = mesh.eval_field(None, expr).unwrap();
         assert!(
             result.0.contains_key(&ElementType::QUAD4),
             "expected a QUAD4 result block"
@@ -1094,8 +1307,7 @@ mod test {
     }
 
     #[test]
-    #[should_panic(expected = "mixed")]
-    fn infer_dim_mixed_normal_and_volume_field_panics() {
+    fn infer_dim_mixed_normal_and_volume_field_is_error() {
         // A volume field on HEX8 combined with Normal cannot be evaluated at a single
         // uniform dimension, so inference must error.
         let mut mesh = hex8_quad4_mesh();
@@ -1106,7 +1318,18 @@ mod test {
         mesh.update_field("vol_val", FieldArcD::new(hex_field));
 
         let expr = normal() * field("vol_val");
-        let _ = mesh.eval_field(None, expr);
+        let err = mesh.eval_field(None, expr).unwrap_err();
+        assert!(err.contains("found mixed dimensions"), "{err}");
+        assert!(err.contains("D2") && err.contains("D3"), "{err}");
+    }
+
+    #[test]
+    fn eval_field_with_time_symbol_without_context_is_error() {
+        let mesh = me::make_imesh_2d(2);
+        let err = mesh.eval_field(None, FieldExpr::Time).unwrap_err();
+        assert!(err.contains("mf.T"), "{err}");
+        let err = mesh.eval_field_at(None, FieldExpr::Time, None).unwrap_err();
+        assert!(err.contains("mf.T"), "{err}");
     }
 
     #[test]
@@ -1120,7 +1343,7 @@ mod test {
         mesh.update_field("quad_val", FieldArcD::new(quad_field));
 
         let expr = nz() * field("quad_val");
-        let result = mesh.eval_field(Some(Dimension::D2), expr);
+        let result = mesh.eval_field(Some(Dimension::D2), expr).unwrap();
         assert!(result.0.contains_key(&ElementType::QUAD4));
         assert!(!result.0.contains_key(&ElementType::HEX8));
         assert_abs_diff_eq!(result.0[&ElementType::QUAD4][0], 2.0, epsilon = 1e-12);
@@ -1149,11 +1372,17 @@ mod test {
             TransferMethod::ConservativeP0,
         ));
 
-        let from_expr = target.eval_field(
-            Some(Dimension::D2),
-            Arc::clone(&op).expr(&source, field("f"), FieldNature::Intensive, 0.0),
-        );
-        let from_eval = op.eval(&source, field("f"), FieldNature::Intensive, 0.0);
+        let from_expr = target
+            .eval_field(
+                Some(Dimension::D2),
+                Arc::clone(&op)
+                    .expr(&source, field("f"), FieldNature::Intensive, 0.0)
+                    .unwrap(),
+            )
+            .unwrap();
+        let from_eval = op
+            .eval(&source, field("f"), FieldNature::Intensive, 0.0)
+            .unwrap();
 
         assert_eq!(
             from_expr.0[&ElementType::QUAD4],
@@ -1175,15 +1404,19 @@ mod test {
         ));
 
         // rho * 2 is computed on the source mesh, so every target cell receives 6.0.
-        let result = target.eval_field(
-            Some(Dimension::D2),
-            Arc::clone(&op).expr(
-                &source,
-                field("f") * arr(nd::arr0(2.0)),
-                FieldNature::Intensive,
-                0.0,
-            ),
-        );
+        let result = target
+            .eval_field(
+                Some(Dimension::D2),
+                Arc::clone(&op)
+                    .expr(
+                        &source,
+                        field("f") * arr(nd::arr0(2.0)),
+                        FieldNature::Intensive,
+                        0.0,
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(result.0[&ElementType::QUAD4].iter().all(|&v| v == 6.0));
     }
 
@@ -1201,8 +1434,12 @@ mod test {
         ));
 
         // Each 0.25-measure target cell lies entirely inside the single 1.0-measure source cell.
-        let intensive = op.eval(&source, field("f"), FieldNature::Intensive, 0.0);
-        let extensive = op.eval(&source, field("f"), FieldNature::Extensive, 0.0);
+        let intensive = op
+            .eval(&source, field("f"), FieldNature::Intensive, 0.0)
+            .unwrap();
+        let extensive = op
+            .eval(&source, field("f"), FieldNature::Extensive, 0.0)
+            .unwrap();
         assert!(
             intensive.0[&ElementType::QUAD4]
                 .iter()

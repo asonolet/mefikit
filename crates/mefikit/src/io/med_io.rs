@@ -153,8 +153,8 @@
 //! CHA/<field_name>/
 //!   attrs: TYP=6 (MED_FLOAT64), NCO=<n_components>, MAI="mesh",
 //!          UNI="", UNT="", NOM=<16-char × n_components fixed bytes>
-//!   └── 0000000000000000000100000000000000000001/     group — iteration, time
-//!         attrs: NDT=1, NOR=1, PDT=0.0, RDT=-1, ROR=-1
+//!   └── 0000000000000000000100000000000000000000/     group — iteration, time
+//!         attrs: NDT=1, NOR=0, PDT=0.0, RDT=-1, ROR=-1
 //!         └── MAI.<MED_type>/                        group — per element type
 //!               attrs: GAU="", PFL="MED_NO_PROFILE_INTERNAL"
 //!               └── MED_NO_PROFILE_INTERNAL/
@@ -164,10 +164,14 @@
 //!                           attrs: CGT=1
 //! ```
 //!
-//! * `NDT`/`NOR` are the iteration indices, `PDT` the computation time,
-//!   `RDT`/`ROR` the reference time. A single static step with `NDT=NOR=1`
-//!   is written (MED couples `NDT`/`NOR` > 0 with `PDT` a real time, the
-//!   exact pair is a convention; the reference reader accepts them).
+//! * `NDT`/`NOR` are the MED iteration and sub-iteration indices, `PDT` the
+//!   computation time, `RDT`/`ROR` the reference time. mefikit writes `NDT` as
+//!   the field step label and `NOR` as the optional substep (`-1` when absent
+//!   for a time-series step). A plain/static field uses the conventional
+//!   `(NDT=1, NOR=0, PDT=0)` step. External static MED files also use `(0, 0)`
+//!   and `(1, 1)` steps; a single-step series with one of those ambiguous
+//!   labels is marked with an extra `MEFIKIT_SERIES` attribute on the field
+//!   group so it round-trips as a time series.
 //! * `NOM` stores one 16-char name per field component: the field name for a
 //!   scalar field, or `V1`, `V2`, … for multi-component fields. It is a
 //!   fixed-ascii attribute of exactly `16 * NCO` bytes.
@@ -209,6 +213,7 @@
 //! * `<step>` groups and dataset names that look like numbers are just group /
 //!   dataset names — they carry no numeric meaning to HDF5 itself.
 
+use super::container::FieldStepSelection;
 use super::error::MefikitIOError;
 use super::hdf_utils::read_group_attr;
 use crate::mesh::ConnectivityView;
@@ -229,6 +234,7 @@ use hdf5_metno::{Dataset, File, Group};
 use ndarray as nd;
 use ndarray::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::path::Path;
 
 /// Default MED profile name, used both as the `PFL` attribute value and as the
@@ -271,14 +277,20 @@ impl ElementType {
 }
 
 pub fn write(path: impl AsRef<std::path::Path>, mesh: &UMeshView) -> Result<(), MefikitIOError> {
-    let file = hdf5_metno::File::create(path)?;
-    write_general_info(&file)?;
-    write_mesh(&file, mesh)?;
-    write_fields_named(&file, "mesh", mesh)?;
-    Ok(())
+    mesh.validate_time_series_shapes()
+        .map_err(MefikitIOError::InvalidMesh)?;
+    validate_med_names("mesh", mesh)?;
+    let path = path.as_ref();
+    super::container::write_atomic(path, |tmp| {
+        let file = hdf5_metno::File::create(tmp)?;
+        write_general_info(&file)?;
+        write_mesh(&file, mesh)?;
+        write_fields_named(&file, "mesh", mesh)?;
+        Ok(())
+    })
 }
 
-pub(crate) fn write_general_info(file: &File) -> hdf5_metno::Result<()> {
+pub(super) fn write_general_info(file: &File) -> hdf5_metno::Result<()> {
     let info = file.create_group("INFOS_GENERALES")?;
 
     // 3.0.8 keeps every reader in the legacy field API. A 4.1+ declaration
@@ -291,7 +303,7 @@ pub(crate) fn write_general_info(file: &File) -> hdf5_metno::Result<()> {
     Ok(())
 }
 
-pub(crate) fn write_scalar_attr<T: hdf5_metno::H5Type>(
+pub(super) fn write_scalar_attr<T: hdf5_metno::H5Type>(
     obj: &hdf5_metno::Location,
     name: &str,
     value: T,
@@ -324,7 +336,7 @@ fn write_mesh(file: &File, mesh: &UMeshView) -> Result<(), MefikitIOError> {
     write_mesh_named(file, "mesh", mesh)
 }
 
-pub(crate) fn write_mesh_named(
+pub(super) fn write_mesh_named(
     file: &File,
     mesh_name: &str,
     mesh: &UMeshView,
@@ -374,7 +386,7 @@ pub(crate) fn write_mesh_named(
     let mai = timestep.create_group("MAI")?;
     write_scalar_attr(&mai, "CGT", 1i64)?;
 
-    let (family_numbers, num_to_names) = build_family_plan(mesh);
+    let (family_numbers, num_to_names) = build_family_plan(mesh)?;
 
     for (et, block) in mesh.blocks() {
         write_block(&mai, et, &block.view(), &family_numbers[et])?;
@@ -397,12 +409,12 @@ pub(crate) fn write_mesh_named(
 ///
 /// Returns the per-block family numbers (`0` for cells in no named group) and
 /// the global `family number -> group names` map.
-fn build_family_plan(
-    mesh: &UMeshView,
-) -> (
+type FamilyPlan = (
     BTreeMap<ElementType, Array1<i64>>,
     BTreeMap<i64, Vec<String>>,
-) {
+);
+
+fn build_family_plan(mesh: &UMeshView) -> Result<FamilyPlan, MefikitIOError> {
     let mut signature_to_num: BTreeMap<Vec<String>, i64> = BTreeMap::new();
     let mut num_to_names: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut per_block: BTreeMap<ElementType, Array1<i64>> = BTreeMap::new();
@@ -438,13 +450,32 @@ fn build_family_plan(
             })
             .collect();
 
-        let fam_numbers = block
-            .families()
-            .mapv(|fid| if fid == 0 { 0 } else { local_to_global[&fid] });
+        let mut fam_numbers = Array1::<i64>::zeros(block.len());
+        for (index, &fid) in block.families().iter().enumerate() {
+            if fid == 0 {
+                continue;
+            }
+            let Some(&num) = local_to_global.get(&fid) else {
+                return Err(MefikitIOError::InvalidMesh(format!(
+                    "element block {et:?} references family id {fid} with no matching FAS \
+                     family definition; cannot write MED groups"
+                )));
+            };
+            if let Some(slot) = fam_numbers.get_mut(index) {
+                *slot = num;
+            }
+        }
+        if block.families().len() != block.len() {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "element block {et:?} has {} family ids for {} elements",
+                block.families().len(),
+                block.len()
+            )));
+        }
         per_block.insert(et, fam_numbers);
     }
 
-    (per_block, num_to_names)
+    Ok((per_block, num_to_names))
 }
 
 fn write_nodes(timestep: &Group, coords: &ArrayView2<f64>) -> hdf5_metno::Result<()> {
@@ -654,43 +685,72 @@ fn encode_group_name(name: &str) -> [i8; MED_GROUPE_NAME_SIZE] {
 // Field I/O
 // ---------------------------------------------------------------------------
 
-/// MED fixed-width for component names (16 chars each).
+/// MED fixed width for component names (16 chars each).
 const MED_NOM_LEN: usize = 16;
 
 /// MED fixed width for a group (family) name in the GRO/NOM dataset.
 const MED_GROUPE_NAME_SIZE: usize = 80;
 
+/// MED fixed width for the mesh name stored in field `MAI` attributes.
+const MED_MESH_NAME_SIZE: usize = 64;
+
+/// Marker used only when a one-step MED time series uses an NDT/NOR pair
+/// conventionally interpreted as a static field. External MED static fixtures
+/// use (0, 0), (1, 0), and (1, 1), so a single-step series with those labels is
+/// otherwise indistinguishable from a static field.
+const MED_SERIES_MARKER: &str = "MEFIKIT_SERIES";
+
 /// Upper bound on `16 * n_components` for the in-memory `FixedAscii` buffer.
 /// MED caps the number of field components at `MED_NUM_CDT = 32`.
 const MED_NOM_MAX: usize = MED_NOM_LEN * 32;
+
+fn med_step_key(step: u64, nor: i64) -> String {
+    format!("{step:020}{nor:020}")
+}
+
+/// MED order used for an explicit substep or for an absent substep of a series.
+fn med_series_nor(substep: Option<u64>) -> i64 {
+    match substep {
+        Some(substep) => substep as i64,
+        None => -1,
+    }
+}
 
 /// One owned field step used by the multi-mesh writer.
 struct FieldWriteStep {
     step: u64,
     time: f64,
+    substep: Option<u64>,
+    nor: i64,
     types: BTreeMap<ElementType, nd::ArrayD<f64>>,
+    trailing_shape: Vec<usize>,
     n_components: usize,
 }
 
 struct FieldWriteGroup {
     name: String,
+    series: bool,
     steps: Vec<FieldWriteStep>,
 }
 
 struct NodeFieldWriteStep {
     step: u64,
     time: f64,
+    substep: Option<u64>,
+    nor: i64,
     values: nd::ArrayD<f64>,
+    trailing_shape: Vec<usize>,
     n_components: usize,
 }
 
 struct NodeFieldWriteGroup {
     name: String,
+    series: bool,
     steps: Vec<NodeFieldWriteStep>,
 }
 
 /// Write all fields of one mesh, grouping time-series steps under one MED field.
-pub(crate) fn write_fields_named(
+pub(super) fn write_fields_named(
     file: &File,
     mesh_name: &str,
     mesh: &UMeshView,
@@ -717,14 +777,15 @@ pub(crate) fn write_fields_named(
         let Some(field) = mesh.field(&name, Some(dim)) else {
             continue;
         };
-        // Plain fields keep the historical (1, 1) MED step identifier.
-        let Some(step) = make_field_step(1, 0.0, &field) else {
+        // Plain fields keep the conventional NDT=1 MED step identifier and NOR=0.
+        let Some(step) = make_field_step(1, 0.0, None, &field) else {
             continue;
         };
         groups.insert(
             (name.clone(), dim),
             FieldWriteGroup {
                 name,
+                series: false,
                 steps: vec![step],
             },
         );
@@ -745,7 +806,10 @@ pub(crate) fn write_fields_named(
             let Some(field) = mesh.field(&step.name, Some(dim)) else {
                 continue;
             };
-            if let Some(write_step) = make_field_step(step.step, step.time, &field) {
+            if let Some(mut write_step) =
+                make_field_step(step.step, step.time, step.substep, &field)
+            {
+                write_step.nor = med_series_nor(step.substep);
                 write_steps.push(write_step);
             }
         }
@@ -754,6 +818,7 @@ pub(crate) fn write_fields_named(
                 (base.clone(), dim),
                 FieldWriteGroup {
                     name: base,
+                    series: true,
                     steps: write_steps,
                 },
             );
@@ -766,6 +831,13 @@ pub(crate) fn write_fields_named(
         return Ok(());
     }
 
+    for group in groups.values() {
+        prepare_med_steps(&group.name, &group.steps)?;
+    }
+    for group in node_groups.values() {
+        prepare_med_node_steps(&group.name, &group.steps)?;
+    }
+
     let cha = group_or_create(file, "CHA")?;
 
     for ((_base, _dim), group) in groups {
@@ -776,6 +848,100 @@ pub(crate) fn write_fields_named(
         write_node_field_group(&cha, mesh_name, mesh, group)?;
     }
 
+    Ok(())
+}
+
+fn prepare_med_steps(field_name: &str, steps: &[FieldWriteStep]) -> Result<(), MefikitIOError> {
+    let mut seen = BTreeSet::new();
+    for step in steps {
+        validate_med_label("step", step.step)?;
+        if let Some(substep) = step.substep {
+            validate_med_label("substep", substep)?;
+        }
+        if !seen.insert((step.step, step.nor)) {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "field {field_name:?} has multiple steps with the same MED iteration/order \
+                 label ({}, {}); MED cannot represent both",
+                step.step, step.nor
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn prepare_med_node_steps(
+    field_name: &str,
+    steps: &[NodeFieldWriteStep],
+) -> Result<(), MefikitIOError> {
+    let mut seen = BTreeSet::new();
+    for step in steps {
+        validate_med_label("step", step.step)?;
+        if let Some(substep) = step.substep {
+            validate_med_label("substep", substep)?;
+        }
+        if !seen.insert((step.step, step.nor)) {
+            return Err(MefikitIOError::InvalidMesh(format!(
+                "node field {field_name:?} has multiple steps with the same MED iteration/order \
+                 label ({}, {}); MED cannot represent both",
+                step.step, step.nor
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_med_label(kind: &str, value: u64) -> Result<(), MefikitIOError> {
+    i64::try_from(value).map(|_| ()).map_err(|_| {
+        MefikitIOError::Encode(format!(
+            "MED {kind} label {value} exceeds the signed 64-bit NDT/NOR range"
+        ))
+    })
+}
+
+pub(super) fn validate_med_name(kind: &str, name: &str) -> Result<(), MefikitIOError> {
+    if name.is_empty() || name.contains('/') || name.contains('\0') || name == "." || name == ".." {
+        return Err(MefikitIOError::Encode(format!(
+            "MED {kind} name {name:?} is not a valid HDF5 group name"
+        )));
+    }
+    if !name.is_ascii() {
+        return Err(MefikitIOError::Encode(format!(
+            "MED {kind} name {name:?} must contain only ASCII characters; MED fixed-width names are ASCII"
+        )));
+    }
+    let max_len = match kind {
+        "mesh" => Some(MED_MESH_NAME_SIZE),
+        "group" => Some(MED_GROUPE_NAME_SIZE),
+        _ => None,
+    };
+    if let Some(max_len) = max_len
+        && name.len() > max_len
+    {
+        return Err(MefikitIOError::Encode(format!(
+            "MED {kind} name {name:?} is {} bytes long; MED fixed-width names are at most {max_len} bytes",
+            name.len()
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_med_names(mesh_name: &str, mesh: &UMeshView) -> Result<(), MefikitIOError> {
+    validate_med_name("mesh", mesh_name)?;
+    for group_name in mesh.group_names() {
+        validate_med_name("group", &group_name)?;
+    }
+    for (_, block) in mesh.blocks() {
+        for name in block.fields.keys() {
+            let base = FieldKey::parse(name).map_or_else(|| name.clone(), |key| key.base);
+            validate_med_name("field", &base)?;
+        }
+    }
+    if let Some(block) = mesh.node_block() {
+        for name in block.fields.keys() {
+            let base = FieldKey::parse(name).map_or_else(|| name.clone(), |key| key.base);
+            validate_med_name("field", &base)?;
+        }
+    }
     Ok(())
 }
 
@@ -823,13 +989,14 @@ fn collect_node_fields(
         let Some(view) = mesh.node_field(&name) else {
             continue;
         };
-        let Some(step) = make_node_field_step(1, 0.0, n_nodes, &view) else {
+        let Some(step) = make_node_field_step(1, 0.0, None, n_nodes, &view) else {
             continue;
         };
         groups.insert(
             name.clone(),
             NodeFieldWriteGroup {
                 name,
+                series: false,
                 steps: vec![step],
             },
         );
@@ -850,16 +1017,25 @@ fn collect_node_fields(
             .map(|(name, key)| TimeStep {
                 step: key.step,
                 time: key.time,
+                substep: key.substep,
                 name: name.clone(),
             })
             .collect();
-        steps.sort_by(|a, b| a.step.cmp(&b.step).then_with(|| a.time.total_cmp(&b.time)));
+        steps.sort_by(|a, b| {
+            a.step
+                .cmp(&b.step)
+                .then_with(|| a.substep.cmp(&b.substep))
+                .then_with(|| a.time.total_cmp(&b.time))
+        });
         let mut write_steps = Vec::with_capacity(steps.len());
         for step in steps {
             let Some(view) = mesh.node_field(&step.name) else {
                 continue;
             };
-            if let Some(write_step) = make_node_field_step(step.step, step.time, n_nodes, &view) {
+            if let Some(mut write_step) =
+                make_node_field_step(step.step, step.time, step.substep, n_nodes, &view)
+            {
+                write_step.nor = med_series_nor(step.substep);
                 write_steps.push(write_step);
             }
         }
@@ -868,6 +1044,7 @@ fn collect_node_fields(
                 base.clone(),
                 NodeFieldWriteGroup {
                     name: base,
+                    series: true,
                     steps: write_steps,
                 },
             );
@@ -895,18 +1072,23 @@ fn collect_node_fields(
 fn make_node_field_step(
     step: u64,
     time: f64,
+    substep: Option<u64>,
     n_nodes: usize,
     field: &crate::mesh::NodeFieldView<'_>,
 ) -> Option<NodeFieldWriteStep> {
     if field.values.ndim() == 0 || field.values.shape()[0] != field.ids.len() {
         return None;
     }
-    let n_components = field.values.shape()[1..].iter().product();
+    let trailing_shape = field.values.shape()[1..].to_vec();
+    let n_components = trailing_shape.iter().product();
     let values = field.to_full_coords_support(n_nodes, f64::NAN).ok()?;
     Some(NodeFieldWriteStep {
         step,
         time,
+        substep,
+        nor: 0,
         values,
+        trailing_shape,
         n_components,
     })
 }
@@ -963,6 +1145,18 @@ fn write_node_field_group(
             group.name
         )));
     }
+    let expected_shape = &group.steps[0].trailing_shape;
+    if let Some(step) = group
+        .steps
+        .iter()
+        .find(|step| &step.trailing_shape != expected_shape)
+    {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "node field {:?} changes its trailing shape between steps: expected {expected_shape:?}, \
+             got {:?} at step {}",
+            group.name, step.trailing_shape, step.step
+        )));
+    }
 
     if let Ok(attr) = field_grp.attr("NCO") {
         let existing = attr.read_scalar::<i64>().unwrap_or(0) as usize;
@@ -983,13 +1177,25 @@ fn write_node_field_group(
         write_field_nom_attr(&field_grp, "NOM", &nom_bytes, nom_len)?;
     }
 
+    let existing_series = existing_field_is_series(&field_grp);
+    let marker = group.series
+        && group.steps.len() == 1
+        && med_group_needs_series_marker(true, group.steps[0].step, group.steps[0].nor);
+    set_med_series_marker(&field_grp, marker)?;
+
+    let incoming_keys: BTreeSet<String> = group
+        .steps
+        .iter()
+        .map(|step| med_step_key(step.step, step.nor))
+        .collect();
+    prune_existing_steps(&field_grp, group.series, existing_series, &incoming_keys);
+
     let n_nodes = mesh.coords().nrows();
     for step in &group.steps {
-        let step_key = format!("{:020}{:020}", step.step, step.step);
-        let _ = field_grp.unlink(&step_key);
+        let step_key = med_step_key(step.step, step.nor);
         let step_grp = field_grp.create_group(&step_key)?;
         write_scalar_attr(&step_grp, "NDT", step.step as i64)?;
-        write_scalar_attr(&step_grp, "NOR", step.step as i64)?;
+        write_scalar_attr(&step_grp, "NOR", step.nor)?;
         write_scalar_attr(&step_grp, "PDT", step.time)?;
         write_scalar_attr(&step_grp, "RDT", -1i64)?;
         write_scalar_attr(&step_grp, "ROR", -1i64)?;
@@ -1021,9 +1227,11 @@ fn write_node_field_group(
 fn make_field_step(
     step: u64,
     time: f64,
+    substep: Option<u64>,
     field: &crate::mesh::FieldView<'_, nd::IxDyn>,
 ) -> Option<FieldWriteStep> {
     let mut types = BTreeMap::new();
+    let mut trailing_shape: Option<Vec<usize>> = None;
     let mut n_components = None;
     for (&et, arr) in &field.0 {
         if arr.ndim() == 0 {
@@ -1033,7 +1241,13 @@ fn make_field_step(
         if n_cells == 0 {
             continue;
         }
-        let components: usize = arr.shape()[1..].iter().product();
+        let shape = arr.shape()[1..].to_vec();
+        let components: usize = shape.iter().product();
+        match &trailing_shape {
+            Some(expected) if expected != &shape => return None,
+            None => trailing_shape = Some(shape),
+            _ => {}
+        }
         match n_components {
             Some(expected) if expected != components => return None,
             None => n_components = Some(components),
@@ -1045,22 +1259,37 @@ fn make_field_step(
     Some(FieldWriteStep {
         step,
         time,
+        substep,
+        nor: 0,
         types,
+        trailing_shape: trailing_shape.unwrap_or_default(),
         n_components: n_components.unwrap_or(1),
     })
 }
 
 fn validate_field_components(group: &FieldWriteGroup) -> Result<(), MefikitIOError> {
-    let expected = group.steps[0].n_components;
+    let expected_components = group.steps[0].n_components;
     if let Some(step) = group
         .steps
         .iter()
-        .find(|step| step.n_components != expected)
+        .find(|step| step.n_components != expected_components)
     {
         return Err(MefikitIOError::InvalidMesh(format!(
-            "field {:?} has {expected} components in its first step but {} in step {}; \
+            "field {:?} has {expected_components} components in its first step but {} in step {}; \
              MED requires one component count per field",
             group.name, step.n_components, step.step
+        )));
+    }
+    let expected_shape = &group.steps[0].trailing_shape;
+    if let Some(step) = group
+        .steps
+        .iter()
+        .find(|step| &step.trailing_shape != expected_shape)
+    {
+        return Err(MefikitIOError::InvalidMesh(format!(
+            "field {:?} changes its trailing shape between steps: expected {expected_shape:?}, \
+             got {:?} at step {}",
+            group.name, step.trailing_shape, step.step
         )));
     }
     Ok(())
@@ -1113,14 +1342,26 @@ fn write_field_group(
         write_field_nom_attr(&field_grp, "NOM", &nom_bytes, nom_len)?;
     }
 
+    let existing_series = existing_field_is_series(&field_grp);
+    let marker = group.series
+        && group.steps.len() == 1
+        && med_group_needs_series_marker(true, group.steps[0].step, group.steps[0].nor);
+    set_med_series_marker(&field_grp, marker)?;
+
+    let incoming_keys: BTreeSet<String> = group
+        .steps
+        .iter()
+        .map(|step| med_step_key(step.step, step.nor))
+        .collect();
+    prune_existing_steps(&field_grp, group.series, existing_series, &incoming_keys);
+
     for step in &group.steps {
         // MED encodes a step as iteration and order, each padded to 20 digits,
         // concatenated without a separator.
-        let step_key = format!("{:020}{:020}", step.step, step.step);
-        let _ = field_grp.unlink(&step_key);
+        let step_key = med_step_key(step.step, step.nor);
         let step_grp = field_grp.create_group(&step_key)?;
         write_scalar_attr(&step_grp, "NDT", step.step as i64)?;
-        write_scalar_attr(&step_grp, "NOR", step.step as i64)?;
+        write_scalar_attr(&step_grp, "NOR", step.nor)?;
         write_scalar_attr(&step_grp, "PDT", step.time)?;
         write_scalar_attr(&step_grp, "RDT", -1i64)?;
         write_scalar_attr(&step_grp, "ROR", -1i64)?;
@@ -1358,7 +1599,7 @@ fn write_block(
 // Reader
 // ---------------------------------------------------------------------------
 
-pub(crate) fn med_name_to_element_type(name: &str) -> Option<ElementType> {
+pub(super) fn med_name_to_element_type(name: &str) -> Option<ElementType> {
     match name {
         "PO1" => Some(ElementType::VERTEX),
         "SE2" => Some(ElementType::SEG2),
@@ -1380,7 +1621,7 @@ pub(crate) fn med_name_to_element_type(name: &str) -> Option<ElementType> {
     }
 }
 
-pub(crate) fn read_scalar_attr_i64(
+pub(super) fn read_scalar_attr_i64(
     loc: &hdf5_metno::Location,
     name: &str,
 ) -> Result<i64, MefikitIOError> {
@@ -1388,18 +1629,32 @@ pub(crate) fn read_scalar_attr_i64(
     Ok(val)
 }
 
-pub(crate) fn read_optional_attr<T: hdf5_metno::H5Type>(
+/// Reads and validates a MED mesh spatial dimension (`ESP`).
+pub(super) fn read_space_dimension(
+    med_mesh: &Group,
+    mesh_name: &str,
+) -> Result<usize, MefikitIOError> {
+    let raw = read_scalar_attr_i64(med_mesh, "ESP")?;
+    if !(1..=3).contains(&raw) {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED mesh {mesh_name:?} has invalid ESP={raw}; expected a spatial dimension between 1 and 3"
+        )));
+    }
+    Ok(raw as usize)
+}
+
+pub(super) fn read_optional_attr<T: hdf5_metno::H5Type>(
     loc: &hdf5_metno::Location,
     name: &str,
 ) -> Option<T> {
     loc.attr(name).ok()?.read_scalar::<T>().ok()
 }
 
-pub(crate) type Fas = (BTreeMap<i64, Vec<String>>, BTreeMap<i64, Vec<String>>);
+pub(super) type Fas = (BTreeMap<i64, Vec<String>>, BTreeMap<i64, Vec<String>>);
 
 /// Parse FAS/<mesh_name>/NOEUD and FAS/<mesh_name>/ELEME into
 /// { family_id → [group_name, ...] }.
-pub(crate) fn read_fas(fas_root: &Group, mesh_name: &str) -> Result<Fas, MefikitIOError> {
+pub(super) fn read_fas(fas_root: &Group, mesh_name: &str) -> Result<Fas, MefikitIOError> {
     let mesh_fas = match fas_root.group(mesh_name) {
         Ok(g) => g,
         Err(_) => return Ok((BTreeMap::new(), BTreeMap::new())),
@@ -1411,7 +1666,7 @@ pub(crate) fn read_fas(fas_root: &Group, mesh_name: &str) -> Result<Fas, Mefikit
     Ok((node_fams, elem_fams))
 }
 
-pub(crate) fn read_fas_subgroup(parent: &Group, name: &str) -> BTreeMap<i64, Vec<String>> {
+pub(super) fn read_fas_subgroup(parent: &Group, name: &str) -> BTreeMap<i64, Vec<String>> {
     let sub = match parent.group(name) {
         Ok(g) => g,
         Err(_) => return BTreeMap::new(),
@@ -1516,9 +1771,56 @@ fn read_nodal_data(timestep: &Group, dim: usize) -> Result<(usize, Array2<f64>),
     let coo_dataset = noe.dataset("COO")?;
     let interlace = disk_interlace(&coo_dataset);
     let coo: Array1<f64> = coo_dataset.read()?;
+    if !coo.len().is_multiple_of(dim) {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED NOE/COO has {} values, which is not divisible by spatial dimension {dim}",
+            coo.len()
+        )));
+    }
     let n_points = coo.len() / dim;
     let coords = disk_matrix(coo.to_vec(), n_points, dim, interlace)?;
     Ok((n_points, coords))
+}
+
+fn med_node_id(value: i64, n_points: usize, context: &str) -> Result<usize, MefikitIOError> {
+    let node = value
+        .checked_sub(1)
+        .and_then(|zero_based| usize::try_from(zero_based).ok())
+        .ok_or_else(|| {
+            MefikitIOError::MalformedFile(format!("MED {context} node id {value} is invalid"))
+        })?;
+    if node >= n_points {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED {context} node id {value} is out of bounds for {n_points} nodes"
+        )));
+    }
+    Ok(node)
+}
+
+fn med_offset(value: i64, context: &str) -> Result<usize, MefikitIOError> {
+    value
+        .checked_sub(1)
+        .and_then(|zero_based| usize::try_from(zero_based).ok())
+        .ok_or_else(|| {
+            MefikitIOError::MalformedFile(format!("MED {context} offset {value} is invalid"))
+        })
+}
+
+fn validate_non_decreasing_offsets(
+    offsets: &[usize],
+    upper_bound: usize,
+    context: &str,
+) -> Result<(), MefikitIOError> {
+    let mut previous = 0usize;
+    for (index, &offset) in offsets.iter().enumerate() {
+        if offset < previous || offset > upper_bound {
+            return Err(MefikitIOError::MalformedFile(format!(
+                "MED {context} offset[{index}] = {offset} is out of bounds or decreasing"
+            )));
+        }
+        previous = offset;
+    }
+    Ok(())
 }
 
 type RegBlock = (Array2<usize>, Option<Array1<i64>>);
@@ -1527,6 +1829,7 @@ fn read_regular_block(
     mai: &Group,
     med_type_name: &str,
     et: ElementType,
+    n_points: usize,
 ) -> Result<RegBlock, MefikitIOError> {
     let grp = mai.group(med_type_name)?;
     let nod_dataset = grp.dataset("NOD")?;
@@ -1535,10 +1838,18 @@ fn read_regular_block(
     let n_nodes = et.num_nodes().ok_or_else(|| {
         MefikitIOError::MalformedFile("element type has variable node count".into())
     })?;
+    if !nod.len().is_multiple_of(n_nodes) {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED {med_type_name} NOD has {} values, not divisible by {n_nodes} nodes per cell",
+            nod.len()
+        )));
+    }
     let n_cells = nod.len() / n_nodes;
 
-    // 1-based → 0-based.
-    let flat: Vec<usize> = nod.iter().map(|&x| (x - 1) as usize).collect();
+    let flat: Vec<usize> = nod
+        .iter()
+        .map(|&x| med_node_id(x, n_points, med_type_name))
+        .collect::<Result<_, _>>()?;
     let conn = disk_matrix(flat, n_cells, n_nodes, interlace)?;
     // The VTK→MED permutation is self-inverse.
     let conn = reorder_connectivity(&conn.view(), et.med_permutation());
@@ -1554,34 +1865,65 @@ fn read_fam_array(grp: &Group) -> Result<Option<Array1<i64>>, MefikitIOError> {
 
 type PolyBlock = (Array1<usize>, Array1<usize>, Option<Array1<i64>>);
 
-fn read_polygon_block(mai: &Group, med_type_name: &str) -> Result<PolyBlock, MefikitIOError> {
+fn read_polygon_block(
+    mai: &Group,
+    med_type_name: &str,
+    n_points: usize,
+) -> Result<PolyBlock, MefikitIOError> {
     let grp = mai.group(med_type_name)?;
     let nod: Array1<i64> = grp.dataset("NOD")?.read()?;
     let inn: Array1<i64> = grp.dataset("INN")?.read()?;
+    if inn.is_empty() || inn[0] != 1 {
+        return Err(MefikitIOError::MalformedFile(format!(
+            "MED {med_type_name} INN must start at the 1-based sentinel 1"
+        )));
+    }
 
-    // 1-based → 0-based.
-    let data: Vec<usize> = nod.iter().map(|&x| (x - 1) as usize).collect();
+    let data: Vec<usize> = nod
+        .iter()
+        .map(|&x| med_node_id(x, n_points, med_type_name))
+        .collect::<Result<_, _>>()?;
     // MED INN has n+1 entries for n polygons: [1, end1+1, ..., endN+1].
     // Subtract 1 then drop leading 0 to get mefikit's n-entry cumulative-end offsets.
-    let offsets: Vec<usize> = inn.iter().skip(1).map(|&x| (x - 1) as usize).collect();
+    let offsets: Vec<usize> = inn
+        .iter()
+        .skip(1)
+        .map(|&x| med_offset(x, med_type_name))
+        .collect::<Result<_, _>>()?;
+    validate_non_decreasing_offsets(&offsets, data.len(), med_type_name)?;
 
     let fam = read_fam_array(&grp)?;
 
     Ok((Array1::from_vec(data), Array1::from_vec(offsets), fam))
 }
 
-fn read_polyhedron_block(mai: &Group) -> Result<PolyBlock, MefikitIOError> {
+fn read_polyhedron_block(mai: &Group, n_points: usize) -> Result<PolyBlock, MefikitIOError> {
     let grp = mai.group("POE")?;
     let nod: Array1<i64> = grp.dataset("NOD")?.read()?;
     let inn: Array1<i64> = grp.dataset("INN")?.read()?;
     let ifn: Array1<i64> = grp.dataset("IFN")?.read()?;
+    if inn.is_empty() || inn[0] != 1 || ifn.is_empty() || ifn[0] != 1 {
+        return Err(MefikitIOError::MalformedFile(
+            "MED POE INN and IFN must start at the 1-based sentinel 1".to_string(),
+        ));
+    }
 
-    // 1-based → 0-based for all three arrays.
-    let nod: Vec<usize> = nod.iter().map(|&x| (x - 1) as usize).collect();
+    let nod: Vec<usize> = nod
+        .iter()
+        .map(|&x| med_node_id(x, n_points, "POE"))
+        .collect::<Result<_, _>>()?;
     // MED INN has n_faces+1 entries (leading 1-based sentinel). Convert to 0-based cumulative.
-    let inn: Vec<usize> = inn.iter().map(|&x| (x - 1) as usize).collect();
+    let inn: Vec<usize> = inn
+        .iter()
+        .map(|&x| med_offset(x, "POE INN"))
+        .collect::<Result<_, _>>()?;
     // MED IFN has n_poly+1 entries (leading 1-based sentinel). Convert to 0-based cumulative.
-    let ifn: Vec<usize> = ifn.iter().map(|&x| (x - 1) as usize).collect();
+    let ifn: Vec<usize> = ifn
+        .iter()
+        .map(|&x| med_offset(x, "POE IFN"))
+        .collect::<Result<_, _>>()?;
+    validate_non_decreasing_offsets(&inn, nod.len(), "POE INN")?;
+    validate_non_decreasing_offsets(&ifn, inn.len().saturating_sub(1), "POE IFN")?;
 
     let n_poly = ifn.len() - 1;
 
@@ -1647,6 +1989,7 @@ fn insert_block(
 }
 
 /// Read a MED file into a `UMesh`.
+#[cfg(test)]
 pub fn read(path: impl AsRef<Path>) -> Result<UMesh, MefikitIOError> {
     let file = File::open(path)?;
 
@@ -1660,7 +2003,7 @@ pub fn read(path: impl AsRef<Path>) -> Result<UMesh, MefikitIOError> {
     }
     if mesh_names.len() > 1 {
         return Err(MefikitIOError::MalformedFile(format!(
-            "MED file contains {} meshes; use MedFile.read to load a named mesh",
+            "MED file contains {} meshes; use MeshFile.read to load a named mesh",
             mesh_names.len()
         )));
     }
@@ -1668,19 +2011,20 @@ pub fn read(path: impl AsRef<Path>) -> Result<UMesh, MefikitIOError> {
 }
 
 /// Read one named mesh and its fields from an already-open MED file.
-pub(crate) fn read_mesh_named(file: &File, mesh_name: &str) -> Result<UMesh, MefikitIOError> {
+#[cfg(test)]
+pub(super) fn read_mesh_named(file: &File, mesh_name: &str) -> Result<UMesh, MefikitIOError> {
     let mut mesh = read_mesh_base(file, mesh_name)?;
     read_fields_named(file, mesh_name, &mut mesh, None)?;
     Ok(mesh)
 }
 
 /// Read only the topology, coordinates and groups of one named mesh.
-pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, MefikitIOError> {
+pub(super) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, MefikitIOError> {
     let ensemble = file.group("ENS_MAA")?;
     let med_mesh = ensemble.group(mesh_name)?;
 
     // Spatial dimension.
-    let dim = read_scalar_attr_i64(&med_mesh, "ESP")? as usize;
+    let dim = read_space_dimension(&med_mesh, mesh_name)?;
 
     // Navigate to time-step level. If NOE is not directly under med_mesh,
     // descend into the sole time-step sub-group.
@@ -1702,7 +2046,7 @@ pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, Mefi
     };
 
     // Read coordinates.
-    let (_n_points, coords) = read_nodal_data(&data_level, dim)?;
+    let (n_points, coords) = read_nodal_data(&data_level, dim)?;
 
     let mut mesh = UMesh::new(coords.into_shared());
 
@@ -1732,7 +2076,7 @@ pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, Mefi
 
         let (block, fam) = match et {
             ElementType::PGON => {
-                let (data, offsets, fam) = read_polygon_block(&mai, &med_type_name)?;
+                let (data, offsets, fam) = read_polygon_block(&mai, &med_type_name, n_points)?;
                 let block = ElementBlock::new_poly(
                     et,
                     data.into_shared(),
@@ -1743,7 +2087,7 @@ pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, Mefi
                 (block, fam)
             }
             ElementType::PHED => {
-                let (data, offsets, fam) = read_polyhedron_block(&mai)?;
+                let (data, offsets, fam) = read_polyhedron_block(&mai, n_points)?;
                 let block = ElementBlock::new_poly(
                     et,
                     data.into_shared(),
@@ -1754,7 +2098,7 @@ pub(crate) fn read_mesh_base(file: &File, mesh_name: &str) -> Result<UMesh, Mefi
                 (block, fam)
             }
             _ => {
-                let (conn, fam) = read_regular_block(&mai, &med_type_name, et)?;
+                let (conn, fam) = read_regular_block(&mai, &med_type_name, et, n_points)?;
                 let block = ElementBlock::new_regular(et, conn.into_shared(), None, None);
                 (block, fam)
             }
@@ -1823,9 +2167,89 @@ fn field_step_support(step_grp: &Group, mesh: &UMesh) -> Result<FieldStepSupport
 /// One computation step found in a MED field group.
 struct FieldStep {
     file_index: usize,
-    iteration: i64,
+    step: u64,
     time: f64,
+    substep: Option<u64>,
     group: Group,
+}
+
+fn med_substep(order: i64) -> Option<u64> {
+    u64::try_from(order).ok()
+}
+
+fn med_is_static_single_step_label(iteration: i64, order: i64) -> bool {
+    matches!((iteration, order), (0, 0) | (1, 0) | (1, 1))
+}
+
+pub(super) fn med_field_is_series(step_labels: &[(i64, i64)]) -> bool {
+    match step_labels {
+        [] => false,
+        // Static fields written by mefikit or external MED tools conventionally
+        // use iteration/order labels (0, 0), (1, 0), or (1, 1). A single-step
+        // series using one of those labels carries an explicit marker attribute.
+        [(iteration, order)] => !med_is_static_single_step_label(*iteration, *order),
+        _ => true,
+    }
+}
+
+pub(super) fn med_field_is_series_in_group(field_grp: &Group, step_labels: &[(i64, i64)]) -> bool {
+    read_optional_attr::<i64>(field_grp, MED_SERIES_MARKER).is_some_and(|marker| marker != 0)
+        || med_field_is_series(step_labels)
+}
+
+fn existing_field_is_series(field_grp: &Group) -> bool {
+    let mut labels = Vec::new();
+    for child in field_grp.member_names().unwrap_or_default() {
+        let Ok(step_grp) = field_grp.group(&child) else {
+            continue;
+        };
+        let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
+        let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
+        labels.push((iteration, order));
+    }
+    med_field_is_series_in_group(field_grp, &labels)
+}
+
+fn prune_existing_steps(
+    field_grp: &Group,
+    incoming_series: bool,
+    existing_series: bool,
+    incoming_keys: &BTreeSet<String>,
+) {
+    for child in field_grp.member_names().unwrap_or_default() {
+        if field_grp.group(&child).is_ok()
+            && (!incoming_series || !existing_series || incoming_keys.contains(&child))
+        {
+            let _ = field_grp.unlink(&child);
+        }
+    }
+}
+
+fn set_med_series_marker(field_grp: &Group, present: bool) -> Result<(), MefikitIOError> {
+    if present {
+        match field_grp.attr(MED_SERIES_MARKER) {
+            Ok(attr) => attr.write_scalar(&1i64)?,
+            Err(_) => write_scalar_attr(field_grp, MED_SERIES_MARKER, 1i64)?,
+        }
+    } else if field_grp.attr(MED_SERIES_MARKER).is_ok() {
+        field_grp.delete_attr(MED_SERIES_MARKER)?;
+    }
+    Ok(())
+}
+
+fn med_group_needs_series_marker(series: bool, step: u64, nor: i64) -> bool {
+    series
+        && i64::try_from(step)
+            .map(|iteration| !med_field_is_series(&[(iteration, nor)]))
+            .unwrap_or(false)
+}
+
+fn med_step_number(iteration: i64, file_index: usize) -> u64 {
+    if iteration >= 0 {
+        iteration as u64
+    } else {
+        file_index as u64
+    }
 }
 
 /// Reads one `CO` support, or `None` when it is missing or malformed.
@@ -1846,10 +2270,10 @@ fn read_field_values(prof: &Group, n_components: usize) -> Option<nd::ArrayD<f64
 
 /// Read element-centered fields from the CHA group into a named mesh.
 ///
-/// `selected_steps` is an optional set of zero-based step indices in the
-/// file's step order. `None` reads every step.
+/// `field_steps` is an optional per-field selection in the file's step order.
+/// `None` reads every step.
 /// Whether a MED field group stores its values on nodes.
-pub(crate) fn field_has_node_support(field_grp: &Group) -> bool {
+pub(super) fn field_has_node_support(field_grp: &Group) -> bool {
     field_grp
         .member_names()
         .unwrap_or_default()
@@ -1870,7 +2294,7 @@ fn read_node_field(
     mesh_name: &str,
     mesh: &mut UMesh,
     n_co: usize,
-    field_steps: Option<&BTreeMap<String, BTreeSet<usize>>>,
+    field_steps: Option<&BTreeMap<String, FieldStepSelection>>,
 ) -> Result<(), MefikitIOError> {
     let mut steps: Vec<(usize, i64, i64, f64, Group)> = Vec::new();
     for (index, step_name) in field_grp
@@ -1882,25 +2306,43 @@ fn read_node_field(
         let Ok(step_grp) = field_grp.group(&step_name) else {
             continue;
         };
-        let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(index as i64);
-        let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(index as i64);
+        let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
+        let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
         let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
         steps.push((index, iteration, order, time, step_grp));
     }
     steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
-    let steps: Vec<(usize, i64, i64, f64, Group)> = steps
+    let labels: Vec<(i64, i64)> = steps
+        .iter()
+        .map(|(_, iteration, order, _, _)| (*iteration, *order))
+        .collect();
+    let is_series = med_field_is_series_in_group(field_grp, &labels);
+    let total_steps = steps.len();
+    let steps: Vec<(usize, u64, f64, Option<u64>, Group)> = steps
         .into_iter()
         .enumerate()
         .map(|(file_index, (_, iteration, order, time, group))| {
-            (file_index, iteration, order, time, group)
+            (
+                file_index,
+                med_step_number(iteration, file_index),
+                time,
+                med_substep(order),
+                group,
+            )
         })
         .collect();
-    let total_steps = steps.len();
     if total_steps == 0 {
         return Ok(());
     }
     let chosen: BTreeSet<usize> = match field_steps.and_then(|fields| fields.get(field_name)) {
-        Some(set) => set
+        Some(FieldStepSelection::Static(load)) => {
+            if *load {
+                (0..total_steps).collect()
+            } else {
+                return Ok(());
+            }
+        }
+        Some(FieldStepSelection::Indices(set)) => set
             .iter()
             .copied()
             .filter(|index| *index < total_steps)
@@ -1913,7 +2355,7 @@ fn read_node_field(
 
     let n_nodes = mesh.coords().nrows();
     let used = mesh.used_nodes();
-    for (file_index, iteration, _order, time, step_grp) in steps {
+    for (file_index, step, time, substep, step_grp) in steps {
         if !chosen.contains(&file_index) {
             continue;
         }
@@ -1961,15 +2403,12 @@ fn read_node_field(
             v
         };
 
-        let step_number = if iteration >= 0 {
-            iteration as u64
+        let field_key = if is_series {
+            FieldKey::new(field_name, step, time)
+                .with_substep(substep)
+                .name()
         } else {
-            file_index as u64
-        };
-        let field_key = if total_steps == 1 {
             field_name.to_owned()
-        } else {
-            FieldKey::new(field_name, step_number, time).name()
         };
         mesh.set_node_field(&field_key, values.into_shared())
             .map_err(MefikitIOError::InvalidMesh)?;
@@ -1977,11 +2416,11 @@ fn read_node_field(
     Ok(())
 }
 
-pub(crate) fn read_fields_named(
+pub(super) fn read_fields_named(
     file: &File,
     mesh_name: &str,
     mesh: &mut UMesh,
-    field_steps: Option<&BTreeMap<String, BTreeSet<usize>>>,
+    field_steps: Option<&BTreeMap<String, FieldStepSelection>>,
 ) -> Result<(), MefikitIOError> {
     let cha = match file.group("CHA") {
         Ok(group) => group,
@@ -2040,31 +2479,43 @@ pub(crate) fn read_fields_named(
             let Ok(step_grp) = field_grp.group(&step_name) else {
                 continue;
             };
-            let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(index as i64);
-            let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(index as i64);
+            let iteration = read_optional_attr::<i64>(&step_grp, "NDT").unwrap_or(-1);
+            let order = read_optional_attr::<i64>(&step_grp, "NOR").unwrap_or(-1);
             let time = read_optional_attr::<f64>(&step_grp, "PDT").unwrap_or(0.0);
             steps.push((index, iteration, order, time, step_grp));
         }
         steps.sort_by_key(|(index, iteration, order, _, _)| (*iteration, *order, *index));
+        let labels: Vec<(i64, i64)> = steps
+            .iter()
+            .map(|(_, iteration, order, _, _)| (*iteration, *order))
+            .collect();
+        let is_series = med_field_is_series_in_group(&field_grp, &labels);
+        let total_steps = steps.len();
         let steps: Vec<FieldStep> = steps
             .into_iter()
             .enumerate()
             .map(
-                |(file_index, (_, iteration, _order, time, group))| FieldStep {
+                |(file_index, (_, iteration, order, time, group))| FieldStep {
                     file_index,
-                    iteration,
+                    step: med_step_number(iteration, file_index),
                     time,
+                    substep: med_substep(order),
                     group,
                 },
             )
             .collect();
-
-        let total_steps = steps.len();
         if total_steps == 0 {
             continue;
         }
         let chosen: BTreeSet<usize> = match field_steps.and_then(|fields| fields.get(&field_name)) {
-            Some(set) => set
+            Some(FieldStepSelection::Static(load)) => {
+                if *load {
+                    (0..total_steps).collect()
+                } else {
+                    continue;
+                }
+            }
+            Some(FieldStepSelection::Indices(set)) => set
                 .iter()
                 .copied()
                 .filter(|index| *index < total_steps)
@@ -2114,15 +2565,12 @@ pub(crate) fn read_fields_named(
         }
 
         for step in steps {
-            let step_number = if step.iteration >= 0 {
-                step.iteration as u64
+            let field_key = if is_series {
+                FieldKey::new(field_name.clone(), step.step, step.time)
+                    .with_substep(step.substep)
+                    .name()
             } else {
-                step.file_index as u64
-            };
-            let field_key = if total_steps == 1 {
                 field_name.clone()
-            } else {
-                FieldKey::new(field_name.clone(), step_number, step.time).name()
             };
 
             for member in step.group.member_names().unwrap_or_default() {
@@ -2675,42 +3123,115 @@ mod tests {
         write(&path, &mesh.view()).unwrap();
 
         // Swap the logical step order without changing the HDF5 member order.
-        // `inspect` now sorts the second member first.
+        // Both steps share one iteration and differ only by sub-iteration (NOR):
+        // `(10, 1)` sorts before `(10, 2)`. The sparse MED iteration becomes the
+        // mefikit step label and the varying NOR values become substeps.
         {
             let file = hdf5_metno::File::open_rw(&path).unwrap();
             let field = file.group("CHA").unwrap().group("T").unwrap();
             let names = field.member_names().unwrap();
             let first = field.group(&names[0]).unwrap();
-            first.attr("NDT").unwrap().write_scalar(&2i64).unwrap();
+            first.attr("NDT").unwrap().write_scalar(&10i64).unwrap();
             first.attr("NOR").unwrap().write_scalar(&2i64).unwrap();
             let second = field.group(&names[1]).unwrap();
-            second.attr("NDT").unwrap().write_scalar(&1i64).unwrap();
+            second.attr("NDT").unwrap().write_scalar(&10i64).unwrap();
             second.attr("NOR").unwrap().write_scalar(&1i64).unwrap();
         }
 
         let file = hdf5_metno::File::open(&path).unwrap();
         let field = file.group("CHA").unwrap().group("T").unwrap();
         let mut selected = BTreeMap::new();
-        selected.insert("T".to_string(), BTreeSet::from([0]));
+        selected.insert(
+            "T".to_string(),
+            FieldStepSelection::Indices(BTreeSet::from([0])),
+        );
         let mut mesh0 = me::make_mesh_2d_quad();
         read_node_field(&field, "T", "mesh", &mut mesh0, 1, Some(&selected)).unwrap();
-        let values0 = mesh0.node_field("T_step_1_time_1").unwrap();
+        let values0 = mesh0.node_field("T_step_10_time_1_substep_1").unwrap();
         assert_eq!(
             values0.values,
             Array1::from_elem(n_nodes, 2.0).into_dyn().view()
         );
 
         let mut selected = BTreeMap::new();
-        selected.insert("T".to_string(), BTreeSet::from([1]));
+        selected.insert(
+            "T".to_string(),
+            FieldStepSelection::Indices(BTreeSet::from([1])),
+        );
         let mut mesh1 = me::make_mesh_2d_quad();
         read_node_field(&field, "T", "mesh", &mut mesh1, 1, Some(&selected)).unwrap();
-        let values1 = mesh1.node_field("T_step_2_time_0").unwrap();
+        let values1 = mesh1.node_field("T_step_10_time_0_substep_2").unwrap();
         assert_eq!(
             values1.values,
             Array1::from_elem(n_nodes, 1.0).into_dyn().view()
         );
 
         drop(file);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn test_sparse_med_iterations_and_substep_roundtrip() {
+        let path = PathBuf::from("test_sparse_substep.med");
+        let mut mesh = me::make_mesh_2d_quad();
+        let n = mesh.block(ElementType::QUAD4).unwrap().len();
+        let field_map = |value: f64| {
+            crate::mesh::FieldArcD::new(BTreeMap::from([(
+                ElementType::QUAD4,
+                Array1::from_elem(n, value).into_dyn().into_shared(),
+            )]))
+        };
+        mesh.update_field("T_step_10_time_1_substep_1", field_map(1.0));
+        mesh.update_field("T_step_10_time_0_substep_2", field_map(2.0));
+        mesh.update_field("U_step_7_time_0", field_map(3.0));
+        mesh.update_field("U_step_9_time_0.5", field_map(4.0));
+        write(&path, &mesh.view()).unwrap();
+
+        let read_back = read(&path).unwrap();
+        assert_eq!(
+            read_back
+                .field("T_step_10_time_1_substep_1", None)
+                .unwrap()
+                .0[&ElementType::QUAD4][[0]],
+            1.0
+        );
+        assert_eq!(
+            read_back
+                .field("T_step_10_time_0_substep_2", None)
+                .unwrap()
+                .0[&ElementType::QUAD4][[0]],
+            2.0
+        );
+        assert_eq!(
+            read_back.field("U_step_7_time_0", None).unwrap().0[&ElementType::QUAD4][[0]],
+            3.0
+        );
+        assert_eq!(
+            read_back.field("U_step_9_time_0.5", None).unwrap().0[&ElementType::QUAD4][[0]],
+            4.0
+        );
+
+        // An explicit non-negative MED order becomes the substep, even when uniform.
+        {
+            let file = File::open_rw(&path).unwrap();
+            let u = file.group("CHA").unwrap().group("U").unwrap();
+            for name in u.member_names().unwrap() {
+                let step = u.group(&name).unwrap();
+                step.attr("NOR").unwrap().write_scalar(&3i64).unwrap();
+            }
+        }
+        let uniform = read(&path).unwrap();
+        assert!(uniform.field("U_step_7_time_0_substep_3", None).is_some());
+        assert!(uniform.field("U_step_9_time_0.5_substep_3", None).is_some());
+        let (_, u_steps) = uniform.resolve_time_series("U", None).unwrap();
+        assert_eq!(
+            u_steps
+                .iter()
+                .map(|s| (s.step, s.substep))
+                .collect::<Vec<_>>(),
+            vec![(7, Some(3)), (9, Some(3))]
+        );
+
         std::fs::remove_file(&path).unwrap();
     }
 
@@ -3260,6 +3781,20 @@ mod tests {
         let mesh2 = read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_mesh_eq(&mesh, &mesh2);
+    }
+
+    #[test]
+    fn test_med_single_step_field_classification() {
+        assert!(!med_field_is_series(&[]));
+        assert!(!med_field_is_series(&[(0, 0)]));
+        assert!(med_field_is_series(&[(0, 1)]));
+        assert!(!med_field_is_series(&[(1, 0)]));
+        assert!(!med_field_is_series(&[(1, 1)]));
+        assert!(med_field_is_series(&[(0, 2)]));
+        assert!(med_field_is_series(&[(1, 2)]));
+        assert!(med_field_is_series(&[(0, -1)]));
+        assert!(med_field_is_series(&[(2, 0)]));
+        assert!(med_field_is_series(&[(0, 0), (1, 1)]));
     }
 
     #[test]

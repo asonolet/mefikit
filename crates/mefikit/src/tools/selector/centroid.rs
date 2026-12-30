@@ -109,7 +109,9 @@ mod tests {
             center: [0.5, 0.5],
             r: 0.5,
         };
-        let ids = mesh.select_ids(Selection::CentroidSelection(selection), None);
+        let ids = mesh
+            .select_ids(Selection::CentroidSelection(selection), None)
+            .unwrap();
         // Quad centroid is at (0.5, 0.5) which is within radius 0.5
         assert!(!ids.is_empty());
     }
@@ -121,7 +123,9 @@ mod tests {
             center: [0.5, 0.5],
             r: 0.5,
         };
-        let ids = mesh.select_ids(Selection::CentroidSelection(selection), None);
+        let ids = mesh
+            .select_ids(Selection::CentroidSelection(selection), None)
+            .unwrap();
         assert!(!ids.is_empty());
     }
 
@@ -132,7 +136,7 @@ mod tests {
             min: [0.0, 0.0],
             max: [1.0, 1.0],
         });
-        let ids = mesh.select_ids(selection, None);
+        let ids = mesh.select_ids(selection, None).unwrap();
         assert!(!ids.is_empty());
     }
 
@@ -143,7 +147,7 @@ mod tests {
             min: [0.0, 0.0],
             max: [1.0, 1.0],
         });
-        let ids = mesh.select_ids(selection, None);
+        let ids = mesh.select_ids(selection, None).unwrap();
         assert!(!ids.is_empty());
     }
 }

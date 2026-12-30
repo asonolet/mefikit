@@ -84,6 +84,11 @@ impl PyField {
             inner: FieldExpr::Z,
         }
     }
+    pub fn time() -> Self {
+        Self {
+            inner: mf::fieldexpr::time(),
+        }
+    }
     pub fn measure() -> Self {
         Self {
             inner: FieldExpr::Measure,

@@ -110,6 +110,41 @@
 | I/O from CGNS        | ✔️         | ❌          |                  |
 | I/O from meshio      | ✔️ (python)|             | `UMesh.to_meshio()` |
 
+### 🧭 Planned — VTKHDF partial geometry and partition selection
+
+mefikit currently supports static single-part VTKHDF `UnstructuredGrid`
+geometry with temporal fields. Time-varying geometry and spatial partitions
+(including `PartitionedDataSetCollection`) are not yet supported. Planned work:
+
+- [ ] Parse the standard VTKHDF geometry layout without loading arrays:
+  `Steps/NSteps`, `Values`, `NumberOfParts`, `PartOffsets`, `PointOffsets`,
+  `CellOffsets`, `ConnectivityIdOffsets`, polyhedron offsets, and per-part
+  `NumberOfPoints` / `NumberOfCells` / `NumberOfConnectivityIds` counts.
+- [ ] Extend `MeshSelection` with a geometry selection identifying one
+  `(step, part)` snapshot. Static single-part reads keep the current API with no
+  geometry selection required. When a step has multiple parts, the part must be
+  explicit; negative indices follow the existing selection conventions.
+- [ ] Expose the selection in Python via optional `geometry=` arguments:
+  `MeshFile.read(path, selection, geometry={"mesh": (step, part)})` and
+  `MeshFile.read_mesh(path, "mesh", selection, geometry=(step, part))`.
+- [ ] Support partial reads of static multi-part geometry by loading the chosen
+  part and slicing selected temporal fields over that part.
+- [ ] Support partial reads of time-varying geometry by loading one selected
+  geometry snapshot and its fields at the matching step/part; reject field
+  selections spanning multiple differing geometries.
+- [ ] Report the layout from `inspect` instead of rejecting it: step count,
+  parts per step, whether geometry varies over time, and per-step/part geometry
+  metadata (counts and element types), while preserving existing `MeshInfo`
+  fields for static single-part files.
+- [ ] Add synthetic standard VTKHDF tests covering temporal geometry, spatial
+  partitions, geometry selection validation, and unaffected static
+  single-part / multi-block files.
+- [ ] Document the selection rules and update Python stubs and FFI where
+  exposed.
+
+Out of scope for the first implementation: merging all spatial parts of a step
+into one mesh and supporting temporal `MultiBlockDataSet` geometry slices.
+
 ---
 
 ## 🚀 Stage 7 — Performance, Parallelism, and WASM

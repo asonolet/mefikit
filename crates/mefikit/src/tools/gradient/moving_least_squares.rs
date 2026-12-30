@@ -293,7 +293,7 @@ mod tests {
                 weighting: DistanceWeighting::Constant,
             },
         );
-        let grad = op.eval(&mesh, field("f"), 0.0);
+        let grad = op.eval(&mesh, field("f"), 0.0).unwrap();
         let block = grad.0.get(&ElementType::QUAD4).unwrap();
         assert_eq!(block.shape()[0], 16);
         assert_eq!(block.shape()[1], 2);
@@ -317,7 +317,7 @@ mod tests {
             },
         );
         assert!(!op.has_cell_target());
-        let g = op.eval_points(&mesh, field("f"), 0.0);
+        let g = op.eval_points(&mesh, field("f"), 0.0).unwrap();
         assert_eq!(g.shape(), &[3, 2]);
         for row in g.rows() {
             assert_relative_eq!(row[0], 2.0, epsilon = 1e-7);

@@ -7,15 +7,16 @@ fallback rules, and algorithms live in the `mefikit` crate and are reused by
 every binding. TRUST keeps its own
 TRUST↔`UMesh` conversion (permutations, polyhedra encoding, boundary/dual
 meshes, sub-domains, joints and parallel file naming); these bindings expose the
-generic mesh, MED and transfer data.
+generic mesh, mesh-file and transfer data.
 
 The C++ surface exposes:
 
 - `mefikit::UMesh`: construction, generic read/write, validation,
   introspection, connectivity, groups, fields, time-series metadata and
   reorientation;
-- `mefikit::MedFile`, `MedSelection`/`MeshSelection`, and the
-  `MedFile::read_mesh`/`write_mesh`/`inspect` methods for named MED I/O;
+- `mefikit::MeshFile`, `FileSelection`/`MeshSelection`, and the
+  `MeshFile::read_mesh`/`write_mesh`/`inspect` methods for named mesh-file I/O
+  (MED, CGNS and VTKHDF);
 - `mefikit::TransferOperator` with one generic `TransferMethod` interface and
   read-only access to the prepared sparse matrix.
 
@@ -32,42 +33,42 @@ const auto pressure = mesh->field_values("pressure",
                                          mefikit::ElementType::TRI3);
 ```
 
-## MED I/O
+## Mesh-file I/O
 
-`mefikit::MedSelection` builds a partial whole-file selection:
+`mefikit::FileSelection` builds a partial whole-file selection:
 
 ```cpp
-auto selection = mefikit::MedSelection::none();
+auto selection = mefikit::FileSelection::none();
 selection->add_mesh_all("fluid");              // all fields and steps
 selection->add_field_step("solid", "T", -1);   // last step only
 selection->add_mesh_geometry("wall");          // no fields
 
-auto loaded = mefikit::MedFile::read("case.med", *selection);
+auto loaded = mefikit::MeshFile::read("case.med", *selection);
 ```
 
-`MedSelection::all()` loads everything. `MedSelection::none()` loads nothing
+`FileSelection::all()` loads everything. `FileSelection::none()` loads nothing
 unless meshes are added.
 
 `mefikit::MeshSelection` is the per-mesh counterpart used by
-`MedFile::read_mesh`, and matches the core/Python `read_mesh` semantics:
+`MeshFile::read_mesh`, and matches the core/Python `read_mesh` semantics:
 
 ```cpp
 auto mesh_selection = mefikit::MeshSelection::none(); // geometry only
 mesh_selection->add_field_step("T", -1);              // last step only
 
-auto fluid = mefikit::MedFile::read_mesh("case.med", "fluid", *mesh_selection);
+auto fluid = mefikit::MeshFile::read_mesh("case.med", "fluid", *mesh_selection);
 auto all_selection = mefikit::MeshSelection::all();
-auto all_fields = mefikit::MedFile::read_mesh("case.med", "fluid", *all_selection);
+auto all_fields = mefikit::MeshFile::read_mesh("case.med", "fluid", *all_selection);
 ```
 
 `MeshSelection::all()` loads every field and step; `MeshSelection::none()`
 loads only geometry and groups.
 
-`mefikit::MedFile` is a multi-mesh container:
+`mefikit::MeshFile` is a multi-mesh container:
 
 ```cpp
-auto all = mefikit::MedSelection::all();
-auto file = mefikit::MedFile::read("case.med", *all);
+auto all = mefikit::FileSelection::all();
+auto file = mefikit::MeshFile::read("case.med", *all);
 for (const auto &name : file->keys()) {
   const mefikit::UMesh &mesh = file->mesh(name);
   // ...
@@ -75,22 +76,49 @@ for (const auto &name : file->keys()) {
 // C++ uses keys() + mesh(name) instead of Python values()/items(): cxx cannot
 // put opaque UMesh handles in a vector.
 
-auto output = mefikit::MedFile::empty();
+auto output = mefikit::MeshFile::empty();
 output->insert("fluid", *fluid);
-output->write("output.med", mefikit::MedWriteMode::Overwrite);
+output->write("output.med", mefikit::WriteMode::Overwrite);
 ```
 
-`MedWriteMode::Update` replaces only the meshes present in the container;
+`WriteMode::Update` replaces only the meshes present in the container;
 `Create` refuses an existing file and `Overwrite` replaces it. A field-only
 append API does not exist, so incremental output either rewrites the mesh or
 buffers fields in the `UMesh`.
 
-`MedFile::inspect` returns a `MedFileStructure` with mesh and field metadata,
-including unsupported MED element type names and field steps. There is no
-field-only read API; use `MedSelection`/`MeshSelection` to load only the fields
-and steps you need. The metadata values match the Python/Rust structures; cxx
-represents maps and optional dimensions as `Vec<MedElementCount>` and
-`OptionalDimension`.
+CGNS and VTKHDF conversions use `WriteOptions`/`ReadOptions` builders together
+with `MeshFile::write_with_options`, `write_mesh_with_options`,
+`read_with_options`, `read_mesh_with_options` and `inspect_with_options`:
+
+```cpp
+auto options = mefikit::WriteOptions::vtkhdf_write(true);
+options->set_vtkhdf_group("wall",
+                          mefikit::VtkhdfGroupTargetKind::CellMask, "");
+const auto warnings = mefikit::MeshFile::write_mesh_with_options(
+    "case.vtkhdf", "fluid", mefikit::WriteMode::Overwrite, *mesh, *options);
+
+auto read_options = mefikit::ReadOptions::vtkhdf_read();
+read_options->add_cell_mask_field("group_inlet");
+auto loaded = mefikit::MeshFile::read_mesh_with_options(
+    "third_party.vtkhdf", "fluid", *mefikit::MeshSelection::all(),
+    *read_options);
+```
+
+The same builders expose CGNS BC/subregion/family targets, timeline policies
+and VTKHDF missing-step fills; `set_timeline_explicit` takes parallel step,
+time and substep vectors (`-1` means no substep). The `write*_with_options`
+methods return the write warnings as a `Vec<String>`.
+
+`MeshFile::inspect` returns a `FileStructure` with mesh and field metadata,
+including canonical mefikit element type names, opaque unsupported format
+element labels and field steps. Static fields have `is_series == false` and an
+empty `steps` list; time-series fields list their samples in field step order
+as `StepInfo { index, time, substep, has_substep }`. `FileFieldInfo::support`
+distinguishes cell and node fields (`SupportKind::Cell`/`Node`). There is no
+field-only read API; use `FileSelection`/`MeshSelection` to load only the
+fields and steps you need. The metadata values match the Python/Rust
+structures; cxx represents maps and optional dimensions as
+`Vec<ElementTypeCount>` and `OptionalDimension`.
 
 ## Mesh accessors and editing
 
@@ -114,7 +142,7 @@ auto fixed = mesh->reorient();       // new mesh with canonical winding
 `nodes_per_element(et)` returns the fixed node count, or 0 for poly types.
 `UMesh::read` and `UMesh::write` dispatch on the file extension for the
 formats supported by mefikit and operate on one mesh. Use
-`MedFile::read_mesh`/`write_mesh` or the `MedFile` container when the MED mesh
+`MeshFile::read_mesh`/`write_mesh` or the `MeshFile` container when the mesh
 name and field/step selection matter.
 
 `reorient()` returns a new mesh whose elements follow the canonical winding
@@ -226,9 +254,9 @@ are zero-copy slices into the Rust object. They are invalidated by any mutable
 operation on that object and by destruction. cxx cannot express this lifetime
 in C++, so the caller must not keep them across mutations.
 
-`MedFile::mesh` and `MedFile::mesh_mut` likewise borrow a mesh from the
+`MeshFile::mesh` and `MeshFile::mesh_mut` likewise borrow a mesh from the
 container. The reference is invalidated by any mutation of the container.
-`MedFile::insert` clones the mesh (cheap for mefikit's Arc-backed arrays) and
+`MeshFile::insert` clones the mesh (cheap for mefikit's Arc-backed arrays) and
 does not take ownership of the C++ handle.
 
 Fallible calls report failures as `rust::Error`; they do not call `exit` or

@@ -358,7 +358,9 @@ impl UMesh {
             );
         }
 
-        self.mesh.update_field(name, mf::FieldArcD::new(map));
+        self.mesh
+            .try_update_field(name, mf::FieldArcD::new(map))
+            .map_err(Error::InvalidArgument)?;
         Ok(())
     }
 
@@ -443,7 +445,7 @@ impl UMesh {
         let array =
             nd::Array2::from_shape_vec((n_support, n_components), values.as_slice().to_vec())?;
         self.mesh
-            .set_node_field(name, array.into_dyn().into_shared())
+            .try_set_node_field(name, array.into_dyn().into_shared())
             .map_err(Error::InvalidArgument)
     }
 
@@ -737,6 +739,8 @@ impl UMesh {
                     .map(|step| TimeStepInfo {
                         step: step.step,
                         time: step.time,
+                        substep: step.substep.unwrap_or(0),
+                        has_substep: step.substep.is_some(),
                         name: step.name,
                     })
                     .collect()

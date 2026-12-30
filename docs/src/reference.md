@@ -54,7 +54,7 @@ Unless a tool's own documentation says otherwise, mefikit algorithms assume
 | per-etype values | `ref.values()` | `{etype: array}` |
 | single array | `ref.numpy()` | one array when the mesh has one element type |
 | metadata | `ref.shape`, `ref.dimension()`, `len(ref)` | component shape, mesh dimension, element count |
-| provenance | `ref.name`, `ref.base`, `ref.step`, `ref.time` | for a plain field `base` is the field name; `step`/`time` are `None` unless the name is a time-series step |
+| provenance | `ref.name`, `ref.base`, `ref.step`, `ref.time`, `ref.substep` | for a plain field `base` is the field name; `step`/`time`/`substep` are `None` unless encoded in the name |
 
 Accepted values for creation and writes:
 
@@ -114,30 +114,48 @@ fields; adding used nodes that have no values drops the support.
 ## The time-series mapping
 
 Steps of a transient field are stored as ordinary fields named
-`"<base>_step_<n>_time_<t>"`. The `mesh.time_series` mapping groups them by
-base into `TimeSeries` handles.
+`"<base>_step_<n>_time_<t>"` (optionally suffixed with `"_substep_<s>"` for a
+MED order label). The `mesh.time_series` mapping groups them by base into
+`TimeSeries` handles. `s.substeps()` returns the optional substep values, and
+`FieldRef.substep` exposes the substep of an individual step.
+
+Samples are ordered chronologically by `(time, step, substep)`. Three access axes
+stay distinct: `s[i]` is the dense `0..len(s)-1` index in that order,
+`step`/`substep` are sparse persistent identity labels stored in the field names
+(never renumbered), and `time` is the physical timestamp. Timestamps must be
+finite and non-decreasing; equal timestamps are allowed. The identity of a sample
+is `(step, substep)`. All steps of a series must share the same field shape;
+assigning or adding a step with a different shape is rejected (replace the whole
+series with `init` to change its shape).
 
 | Operation | Call | Notes |
 |---|---|---|
 | list bases | `mesh.time_series.keys()` / `items()` / `len()` / `name in mesh.time_series` | sorted |
 | get a series | `s = mesh.time_series["T"]` | factory: creates a handle even before the series exists |
-| add a step | `mesh.time_series["T"].add(value, time=0.5, dim=None)` | step = max + 1; returns a `FieldRef`; creates the series on first add |
-| series metadata | `s.base`, `s.dim()`, `s.steps()`, `s.times()` | times need not be sorted nor unique |
-| get a step | `s.at(step)` / `s.at_time(t)` | `KeyError` if absent |
-| closest step | `s.nearest(t)` | ties go to the lower step |
-| last step | `s.latest()` | highest step number |
-| add to series | `s.add(value, time=...)` | appends at `max step + 1` |
-| re-stamp | `s.set_time(step, t)` | `ValueError` on name collision |
-| remove | `s.remove(step)` / `del s[step]` | `KeyError` if absent |
+| append a step | `s.add(value, time=0.5, dim=None, step=None, substep=None)` / `s.append(...)` | non-decreasing time; auto label = max + 1; returns a `FieldRef` |
+| prepend a step | `s.prepend(value, time=..., dim=None, step=None, substep=None)` | time must not exceed the first step; auto label = max + 1, or a free lower label when time equals the first step |
+| insert by time | `s.insert(time, value, step=None, dim=None, substep=None)` | chronological; explicit or auto `(step, substep)`; duplicate identity rejected |
+| slice to a new series | `s.slice(name, start=None, end=None)` | copies steps with `start <= time <= end`; preserves step/substep labels |
+| positional access | `s[i]` / `s[-i]` / `for ref in s:` | dense chronological index; returns `FieldRef`s |
+| label access | `s.at(step, substep=None)` / `s.index(step, substep=None)` | sparse persistent `(step, substep)` identity; `index` returns dense position; ambiguous step needs `substep` |
+| series metadata | `s.base`, `s.dim()`, `s.steps()`, `s.times()`, `s.substeps()` | chronological columns; times are non-decreasing and may repeat |
+| get by time | `s.at_time(t)` / `s.nearest(t)` / `s.latest()` | exact / closest / chronologically last step |
+| re-stamp | `s.set_time(step, time, substep=None)` | must preserve neighbouring time order |
+| remove by label | `s.remove(step, substep=None)` | `KeyError` if absent |
+| remove by position | `del s[i]`, `s.pop(index=-1)`, `s.pop_front()`, `s.pop_back()` | returns removed values as `{etype: array}` for `pop` methods |
+| evaluate at time | `s.interpolate(t, method="linear", extrapolate="error")` | lazy `Field`; methods `linear`, `nearest`, `previous`; extrapolation `error` or `clamp` |
+| integrate over time | `s.integral(start=None, end=None)` | lazy `Field`; exact piecewise-linear integral, endpoints interpolated |
+| average over time | `s.mean(start=None, end=None)` | lazy `Field`; time average |
+| initialize/replace | `s.init(times, value, *, steps=None, start_step=0, dim=None)` | value/evaluated expression (`mf.T` allowed) at each timestamp; explicit `steps` allows sparse labels |
 | rename | `s.rename("T2")` | moves every step; the handle follows |
-| iterate | `list(s)` → `(time, FieldRef)`, `s.items()` → `(step, time, FieldRef)` | in step order |
-| index | `s[0]` (step only) | `TypeError` for float keys; use `at_time` / `nearest` for times |
+| iterate | `list(s)` → `FieldRef`s, `s.items()` → `(step, time, FieldRef)` triples | chronological time order |
+| membership | `step in s` | checks persistent step labels |
 
 Static, non-stepped fields are unaffected and live in `mesh.fields` alongside
 the encoded step names. Every `FieldRef` also exposes its provenance: `name` is
 the stored field name, `base` is the series base for a step (or the field name
-for a plain field), and `step`/`time` are the decoded step number and timestamp
-(or `None` for a plain field).
+for a plain field), `step`/`time` are the decoded step number and timestamp,
+and `substep` is the optional MED order label (all `None` for a plain field).
 
 ## The groups mapping
 
@@ -271,7 +289,9 @@ Angles are in radian. `mf.Transform` also offers the `identity`, `translation`,
 also accepts a plain 4x4 numpy array.
 
 Field expressions (notably `mf.M` for the on-the-fly measure) can be evaluated
-without a stored field:
+without a stored field. The time symbol `mf.T` is only valid where a time
+context exists (time-series initialization and append/insert expressions); pure
+spatial evaluation rejects it explicitly:
 
 - `mesh.eval(expr, dim=None)` → `{etype: array}`, e.g. `mf.M` or `mf.Field("T") * 2`
 - `mesh.eval_update(name, expr, dim=None)` stores the result in-place
@@ -300,39 +320,53 @@ has no quadratic polygon type and raises `ValueError` for it. See the
 [Input/Output](./python_examples/input_output.md) notebook and the `.med`
 round-trip in [mefikit vs. medcoupling](./python_examples/compare_medcoupling.md).
 
-### Multi-mesh MED files
+### Multi-mesh mesh files
 
-`mf.MedFile` handles a complete `.med` file: named meshes, the fields of each
-mesh, time steps and element groups. A field belongs to one mesh and one
-topological dimension; field names are file-global, so the same name cannot be
-used on two meshes. `UMesh.read`/`write` remain the single-mesh convenience
-path and expect `.med` files with exactly one mesh.
+`mf.MeshFile` handles a complete `.med`, `.cgns` or `.vtkhdf` file: named
+meshes, the fields of each mesh, node fields, time steps and element groups.
+A field belongs to one mesh and one support (cell dimension or nodes); field
+names are file-global. `UMesh.read`/`write` remain the single-mesh convenience
+path and expect files with exactly one mesh.
 
 | Operation | Call |
 |---|---|
-| read the whole file | `container = mf.MedFile.read(path)` |
-| read one mesh directly | `mesh = mf.MedFile.read_mesh(path, "fluid")` |
-| metadata only | `structure = mf.MedFile.inspect(path)` |
+| read the whole file | `container = mf.MeshFile.read(path)` |
+| read one mesh directly | `mesh = mf.MeshFile.read_mesh(path, "fluid")` |
+| metadata only | `structure = mf.MeshFile.inspect(path)` |
 | write a new file | `container.write(path, mode="create")` |
 | replace a file | `container.write(path, mode="overwrite")` |
 | partial update | `container.write(path, mode="update")` |
 | add / replace a mesh | `container["fluid"] = mesh` |
 | list / index meshes | `container.keys()`, `container["fluid"]` |
 
-`inspect` returns `MedFileStructure` without loading coordinates or field
-arrays. `structure.meshes` maps mesh names to `MedMeshInfo`
-(`space_dimension`, `num_nodes`, `num_cells`, `element_types`,
-`unsupported_element_types`, `groups`); `structure.fields` maps field names to
-`MedFieldInfo` (`mesh_name`, `dimension`, `components`, `steps`). Each
-`MedStepInfo` carries the MED `iteration`, `order` and physical `time`.
-Unsupported MED element types (for example pyramids) are listed in
+`inspect` returns `FileStructure` without loading coordinates or field arrays.
+`structure.meshes` maps mesh names to `MeshInfo` (`space_dimension`,
+`num_nodes`, `num_cells`, `element_types`, `unsupported_element_types`,
+`groups`); `element_types` uses canonical mefikit names (`HEX8`, `QUAD4`, ...)
+for every format. `structure.fields` maps field names to `FieldInfo`
+(`mesh_name`, `support`, `dimension`, `components`, `is_series`, `steps`).
+Static fields have `is_series == false` and an empty `steps` list; time-series
+fields list their samples in the format's canonical order, each `StepInfo`
+carrying the zero-based `index`, physical `time`, and optional `substep`:
+CGNS and VTKHDF list samples chronologically, while MED lists them in MED
+iteration/order (`NDT`/`NOR`) order. The MED writer maps the mefikit step label
+to `NDT` and an explicit substep to `NOR`; an absent substep of a time-series
+step is written as `NOR=-1`. On read, negative or missing `NOR` maps to
+`substep=None`, while non-negative `NOR` maps to `substep=Some(NOR)` (including
+`NOR=0`). Single-step series whose `(NDT, NOR)` label matches the conventional
+static labels `(0, 0)`, `(1, 0)` or `(1, 1)` carry a small `MEFIKIT_SERIES`
+marker attribute so they are not confused with external static fields. CGNS and VTKHDF standard metadata
+contain only the chronological timeline/time values; their optional mefikit
+manifest preserves original sparse `step`/`substep` labels for exact mefikit
+round-trip. Reading a standard CGNS or VTKHDF file without a manifest assigns
+each field dense chronological labels `0..len-1`. Unsupported format element types are listed as opaque labels in
 `unsupported_element_types`; `read` skips them with a warning instead of
 failing.
 
 The `selection` argument of `read` is a dict keyed by mesh name:
 
 ```python
-container = mf.MedFile.read(
+container = mf.MeshFile.read(
     "case.med",
     {
         "fluid": {  # load this mesh ...
@@ -348,11 +382,92 @@ An empty outer dict loads no mesh. A mesh value of `None` loads every field and
 step; an empty dict loads only the mesh geometry and groups. Step selectors
 accept `None`/`...` (all steps), an integer (negative counts from the end), a
 Python `slice`, or a range/sequence of step indices. `read_mesh` takes the
-inner field dict directly: `mf.MedFile.read_mesh(path, "fluid", {"T": 0})`.
+inner field dict directly: `mf.MeshFile.read_mesh(path, "fluid", {"T": 0})`.
+Static fields accept `None`/`...` (load the field) or an empty sequence (skip
+it); selecting a step index or slice on a static field is an error.
 
-Update mode opens an existing file and replaces only the meshes present in the
-container; unloaded meshes and fields keep their on-disk data. Field names must
-be unique across the whole file.
+Update mode opens an existing file and replaces only the meshes/fields present
+in the container; unloaded meshes, fields and steps keep their on-disk data.
+
+### Standard CGNS and VTKHDF I/O
+
+CGNS and VTKHDF files contain standard nodes/datasets only. Element groups are
+converted explicitly at write time through format options:
+
+```python
+container = mf.MeshFile()
+container["fluid"] = mesh
+
+# CGNS: groups become standard ZoneBC_t / ZoneSubRegion_t nodes.
+container.write(
+    "case.cgns",
+    mode="overwrite",
+    options=mf.CgnsWriteOptions(
+        groups={
+            "wall": mf.CgnsBoundaryCondition("BCWall", location="face"),
+            "inlet": mf.CgnsBoundaryCondition("BCInflow", location="vertex"),
+            "source": mf.CgnsSubRegion(),
+        },
+        timeline=mf.TimelinePolicy.auto(),
+    ),
+)
+
+# VTKHDF: groups become standard CellData 0/1 masks.
+container.write(
+    "case.vtkhdf",
+    mode="overwrite",
+    options=mf.VtkhdfWriteOptions(
+        groups={"wall": mf.VtkhdfCellMask(), "source": mf.VtkhdfCellMask()},
+    ),
+)
+```
+
+A VTKHDF `CellData` mask has one 0/1 entry per cell, matching mefikit's
+per-element group membership exactly, including top-dimensional and
+mixed-dimension groups. `PointData` is reserved for node fields.
+
+The resolved mesh timeline is the union of the time-series field steps by
+default, with a warning when fields have different step lists and a documented
+fallback for missing VTKHDF steps (`missing_steps="nan"`, `"previous"`, a
+constant, or `"drop"`); CGNS simply omits a field at timeline steps where it has
+no data. Use `mf.TimelinePolicy.require_common()`,
+`from_field("T")` or `explicit([(0, 0.0), ...])` to control it explicitly.
+Explicit entries accept `(step, time)` or `(step, time, substep)` so
+duplicate-time substeps can be addressed.
+
+CGNS writes `IterationValues` as contiguous timeline indices `0..N-1` and
+VTKHDF writes timestamps in standard `Steps/Values`; substeps are not encoded
+in standard CGNS or VTKHDF metadata. Mefikit-written files also carry a small
+standard-valid manifest (CGNS `Descriptor_t`, VTKHDF top-level `/Mefikit` group
+outside `/VTKHDF`) recording the conversions and original sparse step/substep
+provenance; reading them inverts the conversions and restores original labels
+automatically. For third-party files, reading only standard
+geometry/fields/steps by default; non-standard conversions must be requested
+explicitly:
+
+```python
+container = mf.MeshFile.read(
+    "third_party.cgns",
+    options=mf.CgnsReadOptions(bc_to_groups=True, subregions_to_groups=True),
+)
+container = mf.MeshFile.read(
+    "third_party.vtkhdf",
+    options=mf.VtkhdfReadOptions(cell_mask_fields=["group_wall"]),
+)
+```
+
+The CGNS flags are independent: `bc_to_groups` and `subregions_to_groups`
+convert nodes under their own names, while `families_to_groups` adds groups
+named by `FamilyName` (including family-associated BCs). Manifest-restored BC
+family annotations remain available through `families_to_groups`, and updating
+a manifestless file preserves both family groups and the own names of
+family-associated subregions.
+
+For VTKHDF, manifest-owned cell masks keep their recorded group names even when
+explicit read options also select them. When updating a file, manifest-recorded
+group conversions are preserved unless explicitly overridden or skipped;
+`default_group` applies only to groups not covered by the manifest or explicit
+`groups` map.
 
 ## Field transfers
 

@@ -26,7 +26,7 @@ pub trait Select {
         view: &'a UMeshView<'a>,
         eids: ElementIdsSet,
         dim: Option<Dimension>,
-    ) -> ElementIdsSet;
+    ) -> Result<ElementIdsSet, String>;
 }
 
 /// A selection expression for querying mesh elements.
@@ -297,7 +297,7 @@ impl Select for Selection {
         view: &'a UMeshView<'a>,
         eids_in: ElementIdsSet,
         dim: Option<Dimension>,
-    ) -> ElementIdsSet {
+    ) -> Result<ElementIdsSet, String> {
         match self {
             Self::ElementSelection(elemt_expr) => elemt_expr.select(view, eids_in, dim),
             Self::NodeSelection(nodes_expr) => nodes_expr.select(view, eids_in, dim),
@@ -374,13 +374,13 @@ impl Select for ElementSelection {
         _view: &'a UMeshView<'a>,
         eids_in: ElementIdsSet,
         _dim: Option<Dimension>,
-    ) -> ElementIdsSet {
-        match self {
+    ) -> Result<ElementIdsSet, String> {
+        Ok(match self {
             Self::All => eids_in,
             Self::Types(types) => Self::select_types(types.as_slice(), eids_in),
             Self::Dimensions(dims) => Self::select_dimensions(dims.as_slice(), eids_in),
             Self::InIds(ids) => Self::select_ids(ids.clone(), eids_in),
-        }
+        })
     }
 }
 
@@ -390,14 +390,14 @@ impl Select for NodeSelection {
         view: &'a UMeshView<'a>,
         eids_in: ElementIdsSet,
         _dim: Option<Dimension>,
-    ) -> ElementIdsSet {
-        match self {
+    ) -> Result<ElementIdsSet, String> {
+        Ok(match self {
             Self::BBox { all, min, max } => Self::in_bbox(*all, min, max, view, eids_in),
             Self::Rect { all, min, max } => Self::in_rectangle(*all, min, max, view, eids_in),
             Self::Sphere { all, center, r } => Self::in_sphere(*all, center, *r, view, eids_in),
             Self::Circle { all, center, r } => Self::in_circle(*all, center, *r, view, eids_in),
             Self::Ids { all, ids } => Self::id_in(*all, ids.as_slice(), view, eids_in),
-        }
+        })
     }
 }
 
@@ -407,11 +407,11 @@ impl Select for GroupSelection {
         view: &'a UMeshView<'a>,
         eids_in: ElementIdsSet,
         _dim: Option<Dimension>,
-    ) -> ElementIdsSet {
-        match self {
+    ) -> Result<ElementIdsSet, String> {
+        Ok(match self {
             Self::IncludeGroup(name) => Self::include_group(name, view, eids_in),
             Self::ExcludeGroup(name) => Self::exclude_group(name, view, eids_in),
-        }
+        })
     }
 }
 
@@ -421,7 +421,7 @@ impl Select for FieldSelection {
         view: &'a UMeshView<'a>,
         mut eids_in: ElementIdsSet,
         dim: Option<Dimension>,
-    ) -> ElementIdsSet {
+    ) -> Result<ElementIdsSet, String> {
         let (e1, e2): (&FieldExpr, &FieldExpr) = match self {
             Self::Gt(a, b) => (a, b),
             Self::Geq(a, b) => (a, b),
@@ -432,42 +432,20 @@ impl Select for FieldSelection {
         };
         let dim = match dim {
             Some(d) => d,
-            None => infer_dim(view, &[e1, e2]),
+            None => infer_dim(view, &[e1, e2])?,
         };
+        let f1 = e1.evaluate(view, Some(dim))?;
+        let f2 = e2.evaluate(view, Some(dim))?;
         let eids = match self {
-            Self::Gt(expr1, expr2) => {
-                let f1 = expr1.evaluate(view, Some(dim));
-                let f2 = &expr2.evaluate(view, Some(dim));
-                f1.gt(f2)
-            }
-            Self::Geq(expr1, expr2) => {
-                let f1 = expr1.evaluate(view, Some(dim));
-                let f2 = &expr2.evaluate(view, Some(dim));
-                f1.ge(f2)
-            }
-            Self::Lt(expr1, expr2) => {
-                let f1 = expr1.evaluate(view, Some(dim));
-                let f2 = &expr2.evaluate(view, Some(dim));
-                f1.lt(f2)
-            }
-            Self::Leq(expr1, expr2) => {
-                let f1 = expr1.evaluate(view, Some(dim));
-                let f2 = &expr2.evaluate(view, Some(dim));
-                f1.le(f2)
-            }
-            Self::Eq(expr1, expr2) => {
-                let f1 = expr1.evaluate(view, Some(dim));
-                let f2 = &expr2.evaluate(view, Some(dim));
-                f1.eq(f2)
-            }
-            Self::Neq(expr1, expr2) => {
-                let f1 = expr1.evaluate(view, Some(dim));
-                let f2 = &expr2.evaluate(view, Some(dim));
-                f1.neq(f2)
-            }
+            Self::Gt(..) => f1.try_map_zip_where(&f2, |a, b| a > b)?,
+            Self::Geq(..) => f1.try_map_zip_where(&f2, |a, b| a >= b)?,
+            Self::Lt(..) => f1.try_map_zip_where(&f2, |a, b| a < b)?,
+            Self::Leq(..) => f1.try_map_zip_where(&f2, |a, b| a <= b)?,
+            Self::Eq(..) => f1.try_map_zip_where(&f2, |a, b| a == b)?,
+            Self::Neq(..) => f1.try_map_zip_where(&f2, |a, b| a != b)?,
         };
         eids_in.intersection(&eids.into());
-        eids_in
+        Ok(eids_in)
     }
 }
 
@@ -477,18 +455,15 @@ impl Select for NotExpr {
         view: &'a UMeshView<'a>,
         mut eids_in: ElementIdsSet,
         dim: Option<Dimension>,
-    ) -> ElementIdsSet {
+    ) -> Result<ElementIdsSet, String> {
         let all_ids: ElementIdsSet = ElementIdsSet(
             view.blocks()
                 .map(|(k, v)| (*k, (0..v.len()).collect()))
                 .collect(),
         );
-        let not_sel = self.0.select(view, all_ids, dim);
-        // let mut not_sel = all_ids;
-        // not_sel.difference(&sel);
-        // sel0.intersection(&not_sel);
+        let not_sel = self.0.select(view, all_ids, dim)?;
         eids_in.difference(&not_sel);
-        eids_in
+        Ok(eids_in)
     }
 }
 
@@ -498,38 +473,45 @@ impl Select for BinarayExpr {
         view: &'a UMeshView<'a>,
         eids_in: ElementIdsSet,
         dim: Option<Dimension>,
-    ) -> ElementIdsSet {
+    ) -> Result<ElementIdsSet, String> {
         match self.operator {
             BooleanOp::And => {
                 if self.left.weight() < self.right.weight() {
-                    let selection = self.left.select(view, eids_in, dim);
+                    let selection = self.left.select(view, eids_in, dim)?;
                     self.right.select(view, selection, dim)
                 } else {
-                    let selection = self.right.select(view, eids_in, dim);
+                    let selection = self.right.select(view, eids_in, dim)?;
                     self.left.select(view, selection, dim)
                 }
             }
             BooleanOp::Or => {
-                let (mut sel1, sel2) = thread::scope(move |s| {
-                    let eids_clone = eids_in.clone();
-                    let h1 = s.spawn(move || self.left.select(view, eids_clone, dim));
-                    let h2 = s.spawn(move || self.right.select(view, eids_in, dim));
-                    (h1.join().unwrap(), h2.join().unwrap())
-                });
+                let (mut sel1, sel2) =
+                    thread::scope(|scope| -> Result<(ElementIdsSet, ElementIdsSet), String> {
+                        let eids_clone = eids_in.clone();
+                        let h1 = scope.spawn(move || self.left.select(view, eids_clone, dim));
+                        let h2 = scope.spawn(move || self.right.select(view, eids_in, dim));
+                        let sel1 = h1
+                            .join()
+                            .map_err(|_| "selection evaluation thread panicked".to_string())??;
+                        let sel2 = h2
+                            .join()
+                            .map_err(|_| "selection evaluation thread panicked".to_string())??;
+                        Ok((sel1, sel2))
+                    })?;
                 sel1.union(&sel2);
-                sel1
+                Ok(sel1)
             }
             BooleanOp::Xor => {
-                let mut sel1 = self.left.select(view, eids_in.clone(), dim);
-                let sel2 = self.right.select(view, eids_in, dim);
+                let mut sel1 = self.left.select(view, eids_in.clone(), dim)?;
+                let sel2 = self.right.select(view, eids_in, dim)?;
                 sel1.symmetric_difference(&sel2);
-                sel1
+                Ok(sel1)
             }
             BooleanOp::Diff => {
-                let mut sel1 = self.left.select(view, eids_in.clone(), dim);
-                let sel2 = self.right.select(view, eids_in, dim);
+                let mut sel1 = self.left.select(view, eids_in.clone(), dim)?;
+                let sel2 = self.right.select(view, eids_in, dim)?;
                 sel1.difference(&sel2);
-                sel1
+                Ok(sel1)
             }
         }
     }
@@ -541,13 +523,13 @@ impl Select for CentroidSelection {
         view: &'a UMeshView<'a>,
         eids_in: ElementIdsSet,
         _dim: Option<Dimension>,
-    ) -> ElementIdsSet {
-        match self {
+    ) -> Result<ElementIdsSet, String> {
+        Ok(match self {
             Self::BBox { min, max } => Self::in_bbox(min, max, view, eids_in),
             Self::Rect { min, max } => Self::in_rectangle(min, max, view, eids_in),
             Self::Sphere { center, r } => Self::in_sphere(center, *r, view, eids_in),
             Self::Circle { center, r } => Self::in_circle(center, *r, view, eids_in),
-        }
+        })
     }
 }
 
@@ -557,7 +539,7 @@ pub trait MeshSelect {
     ///
     /// `dim` sets the dimension on which field-value comparisons are evaluated (`None`
     /// infers it). Element/centroid/node selections ignore it.
-    fn select_ids(&self, expr: Selection, dim: Option<Dimension>) -> ElementIds;
+    fn select_ids(&self, expr: Selection, dim: Option<Dimension>) -> Result<ElementIds, String>;
 
     /// Returns matching element IDs and extracts a sub-mesh.
     fn select(
@@ -565,27 +547,29 @@ pub trait MeshSelect {
         expr: Selection,
         with_fields: bool,
         dim: Option<Dimension>,
-    ) -> (ElementIds, Self);
+    ) -> Result<(ElementIds, Self), String>
+    where
+        Self: Sized;
 }
 
 impl MeshSelect for UMesh {
-    fn select_ids(&self, expr: Selection, dim: Option<Dimension>) -> ElementIds {
+    fn select_ids(&self, expr: Selection, dim: Option<Dimension>) -> Result<ElementIds, String> {
         let index: ElementIdsSet = ElementIdsSet(
             self.blocks()
                 .map(|(k, v)| (*k, (0..v.len()).collect()))
                 .collect(),
         );
-        expr.select(&self.view(), index, dim).into()
+        expr.select(&self.view(), index, dim).map(Into::into)
     }
     fn select(
         &self,
         expr: Selection,
         with_fields: bool,
         dim: Option<Dimension>,
-    ) -> (ElementIds, Self) {
-        let eids = self.select_ids(expr, dim);
+    ) -> Result<(ElementIds, Self), String> {
+        let eids = self.select_ids(expr, dim)?;
         let extracted = self.extract(&eids, with_fields);
-        (eids, extracted)
+        Ok((eids, extracted))
     }
 }
 
@@ -607,12 +591,14 @@ mod tests {
         let mesh = me::make_mesh_2d_quad();
         // Here is my cool expression !
         let eps = -1e12;
-        let (_eids, mesh_sel) = mesh.select(
-            (rect([-eps, -eps], [1. + eps, 1. + eps]) | ncircle([0.0, 0.0], 1.0, false))
-                & types(vec![QUAD4]),
-            false,
-            None,
-        );
+        let (_eids, mesh_sel) = mesh
+            .select(
+                (rect([-eps, -eps], [1. + eps, 1. + eps]) | ncircle([0.0, 0.0], 1.0, false))
+                    & types(vec![QUAD4]),
+                false,
+                None,
+            )
+            .unwrap();
         assert_eq!(mesh_sel.num_elements(), 1);
     }
 
@@ -626,7 +612,9 @@ mod tests {
         let two_surf = field("M") * arr(arr0(2.0));
         let threshold = arr(arr0(0.01));
         let expr = two_surf.gt(threshold);
-        let eids = mesh.select_ids(Selection::FieldSelection(expr), None);
+        let eids = mesh
+            .select_ids(Selection::FieldSelection(expr), None)
+            .unwrap();
         assert_eq!(eids.len(), 62)
     }
 
@@ -666,7 +654,9 @@ mod tests {
         // (space_dim - 1 = 2) and select only the QUAD4 boundary face, not HEX8.
         let mesh = hex8_quad4_mesh();
         let sel = nz().gt(arr(nd::arr0(0.9)));
-        let eids = mesh.select_ids(Selection::FieldSelection(sel), None);
+        let eids = mesh
+            .select_ids(Selection::FieldSelection(sel), None)
+            .unwrap();
         assert!(eids.contains_type(ElementType::QUAD4));
         assert!(!eids.contains_type(ElementType::HEX8));
     }
@@ -676,7 +666,9 @@ mod tests {
         // An explicit dim=2 forces the QUAD4 evaluation regardless of inference.
         let mesh = hex8_quad4_mesh();
         let sel = nz().gt(arr(nd::arr0(0.9)));
-        let eids = mesh.select_ids(Selection::FieldSelection(sel), Some(Dimension::D2));
+        let eids = mesh
+            .select_ids(Selection::FieldSelection(sel), Some(Dimension::D2))
+            .unwrap();
         assert!(eids.contains_type(ElementType::QUAD4));
         assert!(!eids.contains_type(ElementType::HEX8));
     }

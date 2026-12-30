@@ -82,11 +82,15 @@ std::vector<std::size_t> ids_of(const rust::Vec<std::size_t> &values) {
   return std::vector<std::size_t>(values.begin(), values.end());
 }
 
-std::string temp_med_path(const char *suffix) {
+std::string temp_path(const char *suffix, const char *extension) {
   const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
   return (std::filesystem::temp_directory_path() /
-          ("mefikit_ffi_" + std::to_string(stamp) + suffix + ".med"))
+          ("mefikit_ffi_" + std::to_string(stamp) + suffix + extension))
       .string();
+}
+
+std::string temp_med_path(const char *suffix) {
+  return temp_path(suffix, ".med");
 }
 
 struct TempFile {
@@ -201,62 +205,68 @@ void test_mesh_accessors_and_med() {
         "next_step");
 
   TempFile file{temp_med_path("_roundtrip")};
-  mefikit::MedFile::write_mesh(file.path, "fluid", mefikit::MedWriteMode::Overwrite,
+  mefikit::MeshFile::write_mesh(file.path, "fluid", mefikit::WriteMode::Overwrite,
                      *mesh);
 
-  auto structure = mefikit::MedFile::inspect(file.path);
+  auto structure = mefikit::MeshFile::inspect(file.path);
   check(contains(structure->mesh_names(), "fluid"), "MED mesh name");
   check(contains(structure->field_names(), "pressure"), "MED pressure");
   check(contains(structure->field_names(), "temperature"), "MED temperature");
   check(structure->meshes().size() == 1, "MED mesh metadata count");
   check(structure->fields().size() == 2, "MED field metadata count");
 
-  const mefikit::MedMeshInfo info = structure->mesh("fluid");
+  const mefikit::MeshInfo info = structure->mesh("fluid");
   check(info.space_dimension == 2 && info.num_nodes == 9 &&
             info.num_cells == 4,
         "MED mesh info");
   check(info.element_types.size() == 1 &&
-            static_cast<std::string>(info.element_types[0].name) == "QU4" &&
+            static_cast<std::string>(info.element_types[0].name) == "QUAD4" &&
             info.element_types[0].count == 4,
-        "MED element types");
+        "mesh element types");
   check(info.groups.size() == 2, "MED groups");
 
-  const mefikit::MedFieldInfo pressure_field = structure->field("pressure");
+  const mefikit::FileFieldInfo pressure_field = structure->field("pressure");
   check(pressure_field.dimension == mefikit::OptionalDimension::D2,
-        "MED field dimension");
-  check(pressure_field.components == 1, "MED field components");
-  check(pressure_field.steps.size() == 1, "MED field steps");
-  const mefikit::MedFieldInfo temperature_field =
+        "field dimension");
+  check(pressure_field.components == 1, "field components");
+  check(!pressure_field.is_series && pressure_field.steps.empty(),
+        "static field has no steps");
+  const mefikit::FileFieldInfo temperature_field =
       structure->field("temperature");
-  check(temperature_field.steps.size() == 2, "MED time-series steps");
+  check(temperature_field.is_series, "time-series field flag");
+  check(temperature_field.steps.size() == 2, "time-series steps");
+  check(temperature_field.steps[0].index == 0 &&
+            temperature_field.steps[1].index == 1,
+        "field step indices");
+  check_close(temperature_field.steps[1].time, 0.5, "field step time");
 
   auto geometry_selection = mefikit::MeshSelection::none();
-  auto geometry = mefikit::MedFile::read_mesh(file.path, "fluid", *geometry_selection);
+  auto geometry = mefikit::MeshFile::read_mesh(file.path, "fluid", *geometry_selection);
   check(geometry->field_names().empty(), "geometry-only fields");
   check(contains(geometry->group_names(), "wall"), "geometry-only groups");
   check(geometry->num_elements() == 4, "geometry-only elements");
 
   auto empty_selection = mefikit::MeshSelection::none();
-  auto unlisted = mefikit::MedFile::read_mesh(file.path, "fluid", *empty_selection);
+  auto unlisted = mefikit::MeshFile::read_mesh(file.path, "fluid", *empty_selection);
   check(unlisted->field_names().empty(), "geometry-only mesh fields");
 
   auto pressure_selection = mefikit::MeshSelection::none();
   pressure_selection->add_field_all("pressure");
-  auto partial = mefikit::MedFile::read_mesh(file.path, "fluid", *pressure_selection);
+  auto partial = mefikit::MeshFile::read_mesh(file.path, "fluid", *pressure_selection);
   check(contains(partial->field_names(), "pressure"), "selected field");
   check(!contains(partial->field_names(), "temperature"),
         "unselected field");
 
   auto loaded_selection = mefikit::MeshSelection::all();
-  auto loaded = mefikit::MedFile::read_mesh(file.path, "fluid", *loaded_selection);
+  auto loaded = mefikit::MeshFile::read_mesh(file.path, "fluid", *loaded_selection);
   check(contains(loaded->field_names(), "pressure"), "loaded field names");
   const auto loaded_pressure =
       loaded->field_values("pressure", mefikit::ElementType::QUAD4);
   check(loaded_pressure.size() == 4, "loaded pressure size");
   check_close(loaded_pressure[2], 3.0, "loaded pressure value");
 
-  auto container_selection = mefikit::MedSelection::all();
-  auto container = mefikit::MedFile::read(file.path, *container_selection);
+  auto container_selection = mefikit::FileSelection::all();
+  auto container = mefikit::MeshFile::read(file.path, *container_selection);
   check(container->len() == 1 && container->contains("fluid"),
         "MED container keys");
   check(container->keys().size() == 1, "MED container key count");
@@ -275,7 +285,7 @@ void test_mesh_accessors_and_med() {
         fluid.field_values("pressure", mefikit::ElementType::QUAD4);
     check_close(values[0], 9.0, "MED container mutable mesh");
   }
-  auto copied = mefikit::MedFile::empty();
+  auto copied = mefikit::MeshFile::empty();
   check(copied->is_empty(), "empty MED container");
   copied->insert("copy", *mesh);
   auto plain = make_grid(1, 0.0, 1.0);
@@ -284,8 +294,8 @@ void test_mesh_accessors_and_med() {
         "MED container insert");
 
   TempFile copy_file{temp_med_path("_copy")};
-  copied->write(copy_file.path, mefikit::MedWriteMode::Overwrite);
-  auto copy_structure = mefikit::MedFile::inspect(copy_file.path);
+  copied->write(copy_file.path, mefikit::WriteMode::Overwrite);
+  auto copy_structure = mefikit::MeshFile::inspect(copy_file.path);
   check(contains(copy_structure->mesh_names(), "copy") &&
             contains(copy_structure->mesh_names(), "plain"),
         "written MED container");
@@ -394,6 +404,90 @@ void test_reorient() {
         "reorient is idempotent");
 }
 
+void test_file_options_and_metadata() {
+  auto mesh = make_grid(1, 0.0, 1.0);
+  mesh->set_field_uniform("pressure", mefikit::ElementType::QUAD4, 1, {2.0});
+  mesh->add_group("wall", mefikit::ElementType::QUAD4, {0});
+
+  auto vtkhdf_write = mefikit::WriteOptions::vtkhdf_write(true);
+  vtkhdf_write->set_vtkhdf_group("wall",
+                                 mefikit::VtkhdfGroupTargetKind::CellMask, "");
+  TempFile vtkhdf{temp_path("_options", ".vtkhdf")};
+  const auto warnings = mefikit::MeshFile::write_mesh_with_options(
+      vtkhdf.path, "mesh", mefikit::WriteMode::Overwrite, *mesh,
+      *vtkhdf_write);
+  check(warnings.empty(), "VTKHDF group write has no warnings");
+  auto structure = mefikit::MeshFile::inspect(vtkhdf.path);
+  check(contains(structure->mesh("mesh").groups, "wall"),
+        "VTKHDF manifest group written");
+  const mefikit::FileFieldInfo pressure = structure->field("pressure");
+  check(pressure.support == mefikit::SupportKind::Cell,
+        "cell field support metadata");
+  check(pressure.dimension == mefikit::OptionalDimension::D2,
+        "cell field dimension metadata");
+  check(!pressure.is_series && pressure.steps.empty(),
+        "static field step metadata");
+
+  auto all = mefikit::FileSelection::all();
+  auto loaded = mefikit::MeshFile::read(vtkhdf.path, *all);
+  check(contains(loaded->mesh("mesh").group_names(), "wall"),
+        "VTKHDF group restored");
+
+  auto cgns_write = mefikit::WriteOptions::cgns_write(true);
+  cgns_write->set_cgns_group(
+      "wall", mefikit::CgnsGroupTargetKind::BoundaryCondition, "BCWall",
+      mefikit::CgnsBcLocation::FaceCenter, "", "");
+  TempFile cgns{temp_path("_options", ".cgns")};
+  mefikit::MeshFile::write_mesh_with_options(
+      cgns.path, "mesh", mefikit::WriteMode::Overwrite, *mesh, *cgns_write);
+  auto cgns_structure = mefikit::MeshFile::inspect(cgns.path);
+  check(contains(cgns_structure->mesh("mesh").groups, "wall"),
+        "CGNS manifest group written");
+
+  auto cgns_read = mefikit::ReadOptions::cgns_read(true, false, false);
+  auto cgns_loaded =
+      mefikit::MeshFile::inspect_with_options(cgns.path, *cgns_read);
+  check(contains(cgns_loaded->mesh("mesh").groups, "wall"),
+        "CGNS read options accepted");
+
+  auto sub_mesh = make_grid(1, 0.0, 1.0);
+  sub_mesh->set_field_uniform("T_step_0_time_0_substep_2",
+                              mefikit::ElementType::QUAD4, 1, {3.0});
+  TempFile substep_file{temp_med_path("_substep")};
+  mefikit::MeshFile::write_mesh(substep_file.path, "mesh",
+                                mefikit::WriteMode::Overwrite, *sub_mesh);
+  auto substep_structure = mefikit::MeshFile::inspect(substep_file.path);
+  const auto substep_field = substep_structure->field("T");
+  check(substep_field.is_series && substep_field.steps.size() == 1,
+        "single-step series metadata");
+  check(substep_field.steps[0].has_substep &&
+            substep_field.steps[0].substep == 2,
+        "MED substep metadata exposed");
+}
+
+void test_ffi_validation_errors() {
+  auto mesh = make_grid(1, 0.0, 1.0);
+  mesh->set_field_uniform("T_step_0_time_0", mefikit::ElementType::QUAD4, 1,
+                          {1.0});
+  bool shape_rejected = false;
+  try {
+    mesh->set_field_uniform("T_step_1_time_1", mefikit::ElementType::QUAD4, 2,
+                            {2.0, 2.0});
+  } catch (const rust::Error &) {
+    shape_rejected = true;
+  }
+  check(shape_rejected, "FFI field setter enforces time-series shape");
+
+  auto options = mefikit::WriteOptions::vtkhdf_write(true);
+  bool nan_rejected = false;
+  try {
+    options->set_missing_steps(mefikit::MissingStepKind::Constant, std::nan(""));
+  } catch (const rust::Error &) {
+    nan_rejected = true;
+  }
+  check(nan_rejected, "NaN missing-step constant is rejected");
+}
+
 void test_node_fields() {
   auto mesh = make_grid(1, 0.0, 1.0);
   check(mesh->node_block_ids().empty(), "fresh mesh has no node fields");
@@ -437,6 +531,8 @@ int main() {
     test_mesh_accessors_and_med();
     test_transfer_matrix();
     test_reorient();
+    test_file_options_and_metadata();
+    test_ffi_validation_errors();
     test_node_fields();
     std::cout << "C++ API: OK\n";
     return 0;

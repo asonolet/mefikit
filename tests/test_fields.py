@@ -281,6 +281,15 @@ def test_field_getitem_selects_component(quad2):
     assert np.allclose(quad2.fields["v0"].values()["QUAD4"].ravel(), [1.0, 3.0])
 
 
+def test_constant_vector_broadcast_is_right_aligned_with_matching_element_count():
+    mesh = mf.build_cmesh([0.0, 1.0, 2.0, 3.0], [0.0, 1.0])
+    values = np.arange(9.0).reshape(3, 3)
+    mesh.fields["V"] = {"QUAD4": values}
+    result = mesh.eval(mf.Field("V") + np.array([10.0, 20.0, 30.0]))["QUAD4"]
+    assert result.shape == (3, 3)
+    np.testing.assert_allclose(result, values + np.array([10.0, 20.0, 30.0]))
+
+
 # --- expressions: matmul / dot ---
 
 
@@ -598,3 +607,117 @@ def test_node_field_reference_and_expression_api():
     assert all(isinstance(value, mf.NodeFieldRef) for value in values)
     exported = mesh.node_fields.to_dict()
     assert np.allclose(exported["T"], [2.0, 4.0, 5.0])
+
+
+def test_node_fields_rename_validates_time_series_shape(quad2):
+    quad2.node_fields["N_step_0_time_0"] = np.ones(6)
+    quad2.node_fields["P"] = np.ones((6, 2))
+    with pytest.raises(ValueError, match="shape"):
+        quad2.node_fields.rename("P", "N_step_1_time_1")
+    assert "P" in quad2.node_fields
+    assert "N_step_1_time_1" not in quad2.node_fields
+
+
+def test_node_field_cross_mesh_copy_validates_time_series_shape():
+    source = mf.UMesh(COORDS.copy())
+    source.add_regular_block("QUAD4", BLOCK.copy())
+    source.node_fields["P"] = np.ones((6, 2))
+
+    target = mf.UMesh(COORDS.copy())
+    target.add_regular_block("QUAD4", BLOCK.copy())
+    target.node_fields["N_step_0_time_0"] = np.ones(6)
+
+    with pytest.raises(ValueError, match="shape"):
+        target.node_fields["N_step_1_time_1"] = source.node_fields["P"]
+    assert "N_step_1_time_1" not in target.node_fields
+
+
+def test_field_aware_broadcast_between_element_fields(quad2):
+    scalar = np.array([2.0, 3.0])
+    vector = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    quad2.fields["S"] = {"QUAD4": scalar}
+    quad2.fields["V"] = {"QUAD4": vector}
+    result = quad2.eval(mf.Field("S") * mf.Field("V"))["QUAD4"]
+    assert result.shape == (2, 3)
+    np.testing.assert_allclose(result, scalar[:, None] * vector)
+
+    column = np.array([[2.5], [4.5]])
+    quad2.fields["C"] = {"QUAD4": column}
+    x = quad2.eval(mf.X)["QUAD4"]
+    moved = quad2.eval(mf.Field("C") + mf.X)["QUAD4"]
+    assert moved.shape == (2, 1)
+    np.testing.assert_allclose(moved, column + x[:, None])
+
+
+def test_time_series_materializes_constant_array_results(quad2):
+    ref = quad2.time_series["T"].add(mf.T * np.array([1.0, 2.0, 3.0]), time=2.0)
+    values = ref.values()["QUAD4"]
+    assert values.shape == (2, 3)
+    np.testing.assert_allclose(values, [[2.0, 4.0, 6.0], [2.0, 4.0, 6.0]])
+
+
+def test_invalid_field_expressions_raise_value_error(quad2):
+    quad2.fields["A"] = {"QUAD4": np.ones((2, 2))}
+    quad2.fields["B"] = {"QUAD4": np.ones((2, 3))}
+    with pytest.raises(ValueError, match="incompatible shapes"):
+        quad2.eval(mf.Field("A") + mf.Field("B"))
+    with pytest.raises(ValueError, match="incompatible shapes"):
+        quad2.select(mf.Field("A") > mf.Field("B")).ids()
+    with pytest.raises(ValueError, match="out of bounds"):
+        quad2.eval(mf.Field("A")[5])
+
+
+def test_index_rejects_scalar_fields_and_scalar_time_expressions(quad2):
+    quad2.fields["S"] = {"QUAD4": np.array([2.0, 3.0])}
+    with pytest.raises(BaseException, match=r"scalar|component"):
+        quad2.eval(mf.Field("S")[0])
+    with pytest.raises(BaseException, match=r"scalar|index"):
+        quad2.time_series["T"].add(mf.T[99], time=1.0)
+
+
+def test_per_block_assignment_rejects_unknown_element_type(quad2):
+    with pytest.raises(ValueError, match=r"TRI3|no .* block"):
+        quad2.fields["bad"] = {
+            "QUAD4": np.array([1.0, 2.0]),
+            "TRI3": np.array([1.0]),
+        }
+    assert "bad" not in quad2.fields
+
+
+def test_field_setitem_per_block_validates_shape_and_coverage(quad2):
+    with pytest.raises(ValueError, match=r"shape|trailing|component"):
+        quad2.fields["T"][{"QUAD4": [0]}] = {"QUAD4": np.array([[5.0, 6.0]])}
+    np.testing.assert_allclose(quad2.fields["T"].values()["QUAD4"], [[10.0], [20.0]])
+
+    mesh = mf.UMesh(COORDS.copy())
+    mesh.add_regular_block("QUAD4", BLOCK.copy())
+    mesh.add_regular_block("TRI3", np.array([[0, 1, 4]], dtype=np.uintp))
+    mesh.fields["T"] = {
+        "QUAD4": np.array([1.0, 2.0]),
+        "TRI3": np.array([3.0]),
+    }
+    selector = mf.sel.ids({"QUAD4": [0], "TRI3": [0]})
+    with pytest.raises(ValueError, match=r"TRI3|cover|missing"):
+        mesh.fields["T"][selector] = {"QUAD4": np.array([5.0])}
+    np.testing.assert_allclose(mesh.fields["T"].values()["QUAD4"], [1.0, 2.0])
+    np.testing.assert_allclose(mesh.fields["T"].values()["TRI3"], [3.0])
+
+
+def test_eval_update_validates_time_series_shape(quad2):
+    quad2.time_series["S"].add(1.0, time=0.0)
+    quad2.fields["V"] = {"QUAD4": np.array([[1.0, 2.0], [3.0, 4.0]])}
+    with pytest.raises(ValueError, match="shape"):
+        quad2.eval_update("S_step_1_time_1", mf.Field("V"))
+    assert quad2.time_series["S"].times() == [0.0]
+    assert "S_step_1_time_1" not in quad2.fields
+
+
+def test_umesh_set_field_validates_time_series_shape(quad2):
+    quad2.time_series["S"].add(1.0, time=0.0)
+    with pytest.raises(ValueError, match="shape"):
+        quad2.set_field(
+            "S_step_1_time_1",
+            {"QUAD4": np.array([[1.0, 2.0], [3.0, 4.0]])},
+        )
+    assert quad2.time_series["S"].times() == [0.0]
+    assert "S_step_1_time_1" not in quad2.fields

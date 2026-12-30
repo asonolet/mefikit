@@ -230,12 +230,15 @@ impl PyUMesh {
         &mut self,
         name: &str,
         field: BTreeMap<String, np::PyReadonlyArray<'_, f64, nd::IxDyn>>,
-    ) {
+    ) -> PyResult<()> {
         let field: BTreeMap<ElementType, _> = field
             .iter()
             .map(|(et, f)| (str_to_etype(et), f.as_array().to_shared()))
             .collect();
-        self.inner.update_field(name, FieldArcD::new(field));
+        self.inner
+            .try_update_field(name, FieldArcD::new(field))
+            .map_err(PyValueError::new_err)?;
+        Ok(())
     }
 
     /// Number of nodes (coordinate rows) of the mesh.
@@ -457,7 +460,10 @@ impl PyUMesh {
     ) -> PyResult<BTreeMap<String, Bound<'py, np::PyArray<f64, nd::IxDyn>>>> {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
         validate_field_expr(&self.inner, &expr.inner, dim)?;
-        let f = self.inner.eval_field(dim, expr.into());
+        let f = self
+            .inner
+            .eval_field(dim, expr.into())
+            .map_err(PyValueError::new_err)?;
         Ok(f.0
             .into_iter()
             .map(|(et, v)| (etype_to_str(et), np::PyArray::from_owned_array(py, v)))
@@ -468,7 +474,9 @@ impl PyUMesh {
     fn eval_update(&mut self, name: &str, expr: PyField, dim: Option<usize>) -> PyResult<()> {
         let dim = dim.map(|d| d.try_into().expect("invalid dimension"));
         validate_field_expr(&self.inner, &expr.inner, dim)?;
-        self.inner.eval_update_field(name, dim, expr.into());
+        self.inner
+            .eval_update_field(name, dim, expr.into())
+            .map_err(PyValueError::new_err)?;
         Ok(())
     }
 

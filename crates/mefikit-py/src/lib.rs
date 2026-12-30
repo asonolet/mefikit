@@ -13,7 +13,7 @@ mod pyfield;
 mod pyfields;
 mod pygradient;
 mod pygroups;
-mod pymedfile;
+mod pymeshfile;
 mod pynodefields;
 mod pytimeseries;
 mod pytransfer;
@@ -66,8 +66,10 @@ mod mefipy {
     use super::pytransfer::PyDistanceWeighting;
 
     #[pymodule_export]
-    use super::pymedfile::{
-        PyMedFieldInfo, PyMedFile, PyMedFileStructure, PyMedMeshInfo, PyMedStepInfo,
+    use super::pymeshfile::{
+        PyCgnsBoundaryCondition, PyCgnsFamily, PyCgnsFieldTarget, PyCgnsReadOptions,
+        PyCgnsSubRegion, PyCgnsWriteOptions, PyFieldInfo, PyFileStructure, PyMeshFile, PyMeshInfo,
+        PyStepInfo, PyTimelinePolicy, PyVtkhdfCellMask, PyVtkhdfReadOptions, PyVtkhdfWriteOptions,
     };
 
     #[pymodule_export]
@@ -112,6 +114,7 @@ mod mefipy {
         m.add("X", PyField::x())?;
         m.add("Y", PyField::y())?;
         m.add("Z", PyField::z())?;
+        m.add("T", PyField::time())?;
 
         // m.add("B", PyFieldExpr::barycenter())?;
         m.add("M", PyField::measure())?;

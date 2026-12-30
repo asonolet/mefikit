@@ -10,8 +10,8 @@ use mefikit::mesh::{Dimension, ElementType};
 use mefikit::prelude as mf;
 use mefikit::tools::{
     MeshSelect,
-    fieldexpr::{FieldExpr, MeshEvalUpdatable, MeshEvaluable},
-    timeseries::FieldNameInfo,
+    fieldexpr::{FieldExpr, MeshEvaluable},
+    timeseries::{FieldNameInfo, field_trailing_shape},
 };
 
 use super::element::{etype_to_str, try_str_to_etype};
@@ -294,6 +294,111 @@ fn broadcast_fill(comp: &nd::ArcArrayD<f64>, n_elem: usize) -> PyResult<nd::ArcA
     Ok(broadcast.to_owned().into_shared())
 }
 
+pub(crate) fn validate_field_expr_time(
+    mesh: &mf::UMesh,
+    expr: &FieldExpr,
+    dim: Option<Dimension>,
+) -> PyResult<()> {
+    validate_field_expr_inner(mesh, expr, dim, true)
+}
+
+pub(crate) fn field_arc_from_broadcast(
+    m: &mf::UMesh,
+    arr: &nd::ArcArrayD<f64>,
+    forced_dim: Option<Dimension>,
+) -> PyResult<mf::FieldArcD> {
+    let dim = match forced_dim {
+        Some(d) => d,
+        None => m.topological_dimension().ok_or_else(|| {
+            PyValueError::new_err("cannot infer a target dimension: the mesh has no elements")
+        })?,
+    };
+    if etypes_at_dim(m, dim).is_empty() {
+        return Err(PyValueError::new_err(format!(
+            "cannot store a field on dimension {}: the mesh has no {} elements",
+            u8::from(dim),
+            u8::from(dim)
+        )));
+    }
+    let total_n = m.num_elements_of_dim(dim);
+    let as_element_array = arr.ndim() >= 1 && arr.shape()[0] == total_n;
+    let map = if as_element_array {
+        split_element_array(m, dim, arr)?
+    } else {
+        let mut map = BTreeMap::new();
+        for et in etypes_at_dim(m, dim) {
+            let n = m.block(et).expect("block exists").len();
+            map.insert(et, broadcast_fill(arr, n)?);
+        }
+        map
+    };
+    Ok(mf::FieldArcD::new(map))
+}
+
+pub(crate) fn field_arc_from_per_block(
+    m: &mf::UMesh,
+    map: BTreeMap<ElementType, nd::ArcArrayD<f64>>,
+    forced_dim: Option<Dimension>,
+) -> PyResult<mf::FieldArcD> {
+    let mut dims: HashSet<u8> = HashSet::new();
+    for et in map.keys() {
+        dims.insert(u8::from(et.dimension()));
+    }
+    if dims.len() != 1 {
+        return Err(PyValueError::new_err(
+            "all element types in a per-block field must share the same dimension",
+        ));
+    }
+    let dim = map.keys().next().expect("non-empty").dimension();
+    if let Some(fd) = forced_dim
+        && fd != dim
+    {
+        return Err(PyValueError::new_err(format!(
+            "per-block field targets dimension {}, but dimension {} was requested",
+            u8::from(dim),
+            u8::from(fd)
+        )));
+    }
+    let expected_types = etypes_at_dim(m, dim);
+    for et in &expected_types {
+        if !map.contains_key(et) {
+            return Err(PyValueError::new_err(format!(
+                "per-block assignment must cover all '{}' blocks at this dimension",
+                etype_to_str(*et)
+            )));
+        }
+    }
+    let mut comp_tail: Option<Vec<usize>> = None;
+    for (et, arr) in map.iter() {
+        let Some(block) = m.block(*et) else {
+            return Err(PyValueError::new_err(format!(
+                "mesh has no '{}' block",
+                etype_to_str(*et)
+            )));
+        };
+        let n = block.len();
+        if arr.ndim() < 1 || arr.shape()[0] != n {
+            return Err(PyValueError::new_err(format!(
+                "block '{}' expects an array with {} elements along its first axis, got shape {:?}",
+                etype_to_str(*et),
+                n,
+                arr.shape()
+            )));
+        }
+        let tail = arr.shape()[1..].to_vec();
+        match &comp_tail {
+            None => comp_tail = Some(tail),
+            Some(prev) if prev != &tail => {
+                return Err(PyValueError::new_err(
+                    "all arrays in a per-block field must share the same trailing shape",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(mf::FieldArcD::new(map))
+}
+
 /// Python exposes separate element-block and node-support field namespaces, so a node-target
 /// transfer is not valid through the element-block API even though `FieldExpr` itself is
 /// target-agnostic.
@@ -326,6 +431,28 @@ fn selection_targets_nodes(sel: &mf::Selection) -> bool {
             selection_targets_nodes(&binary.left) || selection_targets_nodes(&binary.right)
         }
         mf::Selection::NotExpr(not) => selection_targets_nodes(&not.0),
+        _ => false,
+    }
+}
+
+fn selection_uses_time(sel: &mf::Selection) -> bool {
+    match sel {
+        mf::Selection::FieldSelection(field) => {
+            let (left, right) = match field {
+                mf::FieldSelection::Gt(a, b)
+                | mf::FieldSelection::Geq(a, b)
+                | mf::FieldSelection::Lt(a, b)
+                | mf::FieldSelection::Leq(a, b)
+                | mf::FieldSelection::Eq(a, b)
+                | mf::FieldSelection::Neq(a, b) => (a, b),
+                _ => return false,
+            };
+            left.uses_time() || right.uses_time()
+        }
+        mf::Selection::BinarayExpr(binary) => {
+            selection_uses_time(&binary.left) || selection_uses_time(&binary.right)
+        }
+        mf::Selection::NotExpr(not) => selection_uses_time(&not.0),
         _ => false,
     }
 }
@@ -386,10 +513,11 @@ fn validate_field_references(
     Ok(())
 }
 
-pub(crate) fn validate_field_expr(
+pub(crate) fn validate_field_expr_inner(
     mesh: &mf::UMesh,
     expr: &FieldExpr,
     dim: Option<Dimension>,
+    allow_time: bool,
 ) -> PyResult<()> {
     if expr_targets_nodes(expr) {
         return Err(PyValueError::new_err(
@@ -397,9 +525,23 @@ pub(crate) fn validate_field_expr(
              eval_node",
         ));
     }
+    if expr.uses_time() && !allow_time {
+        return Err(PyValueError::new_err(
+            "expression uses mf.T, which requires a time context; use a time-series operation or \
+             pass an explicit time",
+        ));
+    }
     let mut references = Vec::new();
     expr.field_references(&mut references);
     validate_field_references(mesh, &references, dim)
+}
+
+pub(crate) fn validate_field_expr(
+    mesh: &mf::UMesh,
+    expr: &FieldExpr,
+    dim: Option<Dimension>,
+) -> PyResult<()> {
+    validate_field_expr_inner(mesh, expr, dim, false)
 }
 
 pub(crate) fn validate_field_expr_at(
@@ -419,6 +561,11 @@ pub(crate) fn validate_selection_fields(
         return Err(PyValueError::new_err(
             "selection references a transfer that targets node fields; selectors only see fields \
              stored on element blocks",
+        ));
+    }
+    if selection_uses_time(sel) {
+        return Err(PyValueError::new_err(
+            "selection expressions cannot use mf.T, which requires a time context",
         ));
     }
     let mut references = Vec::new();
@@ -507,7 +654,9 @@ fn assign_broadcast_at(
         } else {
             split_element_array(m, dim, arr)?
         };
-        m.update_field(name, mf::FieldArcD::new(map));
+        let field = mf::FieldArcD::new(map);
+        m.try_update_field(name, field)
+            .map_err(PyValueError::new_err)?;
         return Ok(());
     }
     let dim = match forced_dim {
@@ -533,7 +682,9 @@ fn assign_broadcast_at(
         }
         map
     };
-    m.update_field(name, mf::FieldArcD::new(map));
+    let field = mf::FieldArcD::new(map);
+    m.try_update_field(name, field)
+        .map_err(PyValueError::new_err)?;
     Ok(())
 }
 
@@ -543,57 +694,9 @@ fn assign_per_block_at(
     map: BTreeMap<ElementType, nd::ArcArrayD<f64>>,
     forced_dim: Option<Dimension>,
 ) -> PyResult<()> {
-    let mut dims: HashSet<u8> = HashSet::new();
-    for et in map.keys() {
-        dims.insert(u8::from(et.dimension()));
-    }
-    if dims.len() != 1 {
-        return Err(PyValueError::new_err(
-            "all element types in a per-block field must share the same dimension",
-        ));
-    }
-    let dim = map.keys().next().expect("non-empty").dimension();
-    if let Some(fd) = forced_dim
-        && fd != dim
-    {
-        return Err(PyValueError::new_err(format!(
-            "per-block field targets dimension {}, but dimension {} was requested",
-            u8::from(dim),
-            u8::from(fd)
-        )));
-    }
-    let expected_types = etypes_at_dim(m, dim);
-    for et in &expected_types {
-        if !map.contains_key(et) {
-            return Err(PyValueError::new_err(format!(
-                "per-block assignment must cover all '{}' blocks at this dimension",
-                etype_to_str(*et)
-            )));
-        }
-    }
-    let mut comp_tail: Option<Vec<usize>> = None;
-    for (et, arr) in map.iter() {
-        let n = m.block(*et).expect("block exists").len();
-        if arr.ndim() < 1 || arr.shape()[0] != n {
-            return Err(PyValueError::new_err(format!(
-                "block '{}' expects an array with {} elements along its first axis, got shape {:?}",
-                etype_to_str(*et),
-                n,
-                arr.shape()
-            )));
-        }
-        let tail = arr.shape()[1..].to_vec();
-        match &comp_tail {
-            None => comp_tail = Some(tail),
-            Some(prev) if prev != &tail => {
-                return Err(PyValueError::new_err(
-                    "all arrays in a per-block field must share the same trailing shape",
-                ));
-            }
-            _ => {}
-        }
-    }
-    m.update_field(name, mf::FieldArcD::new(map));
+    let field = field_arc_from_per_block(m, map, forced_dim)?;
+    m.try_update_field(name, field)
+        .map_err(PyValueError::new_err)?;
     Ok(())
 }
 
@@ -603,10 +706,27 @@ pub(crate) fn assign_field_at(
     value: FieldValue,
     forced_dim: Option<Dimension>,
 ) -> PyResult<()> {
+    assign_field_at_time(m, name, value, forced_dim, None)
+}
+
+pub(crate) fn assign_field_at_time(
+    m: &mut mf::UMesh,
+    name: &str,
+    value: FieldValue,
+    forced_dim: Option<Dimension>,
+    time: Option<f64>,
+) -> PyResult<()> {
     match value {
         FieldValue::Expr(expr) => {
-            validate_field_expr(m, &expr, forced_dim)?;
-            m.eval_update_field(name, forced_dim, *expr);
+            validate_field_expr_inner(m, &expr, forced_dim, time.is_some())?;
+            let field = m
+                .eval_field_at(forced_dim, *expr, time)
+                .map_err(PyValueError::new_err)?;
+            field
+                .dimension()
+                .ok_or_else(|| PyValueError::new_err("cannot store an empty field expression"))?;
+            m.try_update_field(name, field.into_shared())
+                .map_err(PyValueError::new_err)?;
             Ok(())
         }
         FieldValue::Broadcast(arr) => assign_broadcast_at(m, name, &arr, forced_dim),
@@ -747,10 +867,22 @@ impl PyFieldsMapping {
             if dims.is_empty() {
                 return Err(PyKeyError::new_err(old_name.to_string()));
             }
+            if new_name.is_empty() {
+                return Err(PyValueError::new_err("field name must not be empty"));
+            }
             if !find_instances(inner, new_name).is_empty() {
                 return Err(PyValueError::new_err(format!(
                     "field '{new_name}' already exists"
                 )));
+            }
+            for &dim in &dims {
+                let field = inner
+                    .field(old_name, Some(dim))
+                    .ok_or_else(|| PyKeyError::new_err(old_name.to_string()))?;
+                let trailing_shape = field_trailing_shape(&field).map_err(PyValueError::new_err)?;
+                inner
+                    .validate_time_series_step_shape(new_name, dim, &trailing_shape)
+                    .map_err(PyValueError::new_err)?;
             }
             for dim in dims {
                 let field = inner
@@ -828,6 +960,11 @@ impl PyFieldRef {
     }
 
     #[getter]
+    pub fn substep(&self) -> Option<u64> {
+        FieldNameInfo::from_name(&self.name).substep
+    }
+
+    #[getter]
     pub fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         self.with_resolved(py, |py, _m, _dim, field| {
             let first = field
@@ -890,7 +1027,11 @@ impl PyFieldRef {
         let selector = extract_selector(sel)?;
         self.with_resolved(py, |py, m, dim, field| {
             let eids = match selector {
-                Selector::Expr(expr) => m.select_ids(expr, Some(dim)),
+                Selector::Expr(expr) => {
+                    validate_selection_fields_at(m, &expr, dim)?;
+                    m.select_ids(expr, Some(dim))
+                        .map_err(PyValueError::new_err)?
+                }
                 Selector::Ids(ids) => ids,
             };
             let dict = PyDict::new(py);
@@ -937,7 +1078,9 @@ impl PyFieldRef {
             let eids = match selector {
                 Selector::Expr(expr) => {
                     validate_selection_fields_at(inner, &expr, dim)?;
-                    inner.select_ids(expr, Some(dim))
+                    inner
+                        .select_ids(expr, Some(dim))
+                        .map_err(PyValueError::new_err)?
                 }
                 Selector::Ids(ids) => ids,
             };
@@ -959,7 +1102,9 @@ impl PyFieldRef {
             let source = match value {
                 FieldValue::Expr(expr) => {
                     validate_field_expr_at(inner, &expr, dim)?;
-                    let evaluated = inner.eval_field(Some(dim), *expr);
+                    let evaluated = inner
+                        .eval_field(Some(dim), *expr)
+                        .map_err(PyValueError::new_err)?;
                     let mut rows = BTreeMap::new();
                     for (et, idxs) in targets.iter() {
                         let ev = evaluated.0.get(et).ok_or_else(|| {
@@ -974,24 +1119,41 @@ impl PyFieldRef {
                 }
                 FieldValue::PerBlock(map) => {
                     for (et, arr) in map.iter() {
-                        let Some(idxs) = targets.get(et) else {
+                        if !targets.contains_key(et) {
                             return Err(PyValueError::new_err(format!(
                                 "block '{}' does not intersect the selection",
                                 etype_to_str(*et)
                             )));
-                        };
-                        if arr.shape()[0] != idxs.len() {
+                        }
+                        let idxs = targets.get(et).expect("targets checked above");
+                        if arr.ndim() < 1 || arr.shape()[0] != idxs.len() {
                             return Err(PyValueError::new_err(format!(
-                                "block '{}' expects {} selected values, got {}",
+                                "block '{}' expects {} selected values, got shape {:?}",
                                 etype_to_str(*et),
                                 idxs.len(),
-                                arr.shape()[0]
+                                arr.shape()
+                            )));
+                        }
+                        let trailing = arr.shape()[1..].to_vec();
+                        if trailing != comp_shape {
+                            return Err(PyValueError::new_err(format!(
+                                "block '{}' values have trailing shape {:?}, expected {:?}",
+                                etype_to_str(*et),
+                                trailing,
+                                comp_shape
+                            )));
+                        }
+                    }
+                    for et in targets.keys() {
+                        if !map.contains_key(et) {
+                            return Err(PyValueError::new_err(format!(
+                                "per-block assignment must cover selected block '{}'",
+                                etype_to_str(*et)
                             )));
                         }
                     }
                     let rows = map
                         .into_iter()
-                        .filter(|(et, _)| targets.contains_key(et))
                         .map(|(et, arr)| (et, arr.into_owned()))
                         .collect();
                     RowSource::Rows(rows)

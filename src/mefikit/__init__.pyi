@@ -1,7 +1,7 @@
 from collections.abc import Iterator, Sequence
 from enum import IntFlag
 from types import EllipsisType
-from typing import TypeAlias, final
+from typing import Any, Literal, TypeAlias, final
 
 import medcoupling as mc
 import meshio as mio
@@ -37,6 +37,12 @@ from .transfer import (
 
 __all__ = (
     "C",
+    "CgnsBoundaryCondition",
+    "CgnsFamily",
+    "CgnsFieldTarget",
+    "CgnsReadOptions",
+    "CgnsSubRegion",
+    "CgnsWriteOptions",
     "ConformanceChecks",
     "ConformanceReport",
     "ConservativeP0",
@@ -44,18 +50,17 @@ __all__ = (
     "DistanceWeighting",
     "DistributedConservativeP0",
     "Field",
+    "FieldInfo",
     "FieldRef",
     "FieldsMapping",
+    "FileStructure",
     "Gradient",
     "GroupRef",
     "GroupsMapping",
     "InverseDistance",
     "M",
-    "MedFieldInfo",
-    "MedFile",
-    "MedFileStructure",
-    "MedMeshInfo",
-    "MedStepInfo",
+    "MeshFile",
+    "MeshInfo",
     "MovingLeastSquares",
     "NodeFieldRef",
     "NodeFieldsMapping",
@@ -66,11 +71,17 @@ __all__ = (
     "OverlayOperation",
     "Selection",
     "SelectionResult",
+    "StepInfo",
     "SurfaceOverlay",
+    "T",
     "TimeSeries",
     "TimeSeriesMapping",
+    "TimelinePolicy",
     "Transform",
     "UMesh",
+    "VtkhdfCellMask",
+    "VtkhdfReadOptions",
+    "VtkhdfWriteOptions",
     "X",
     "Y",
     "Z",
@@ -147,17 +158,15 @@ _Selector: TypeAlias = (
     Selection | dict[str, Sequence[int]] | str | EllipsisType | slice | None
 )
 
-# Step selection accepted by the MED container: all steps (`None`/`...`), one
+# Step selection accepted by MeshFile: all steps (`None`/`...`), one
 # index (negative counts from the end), a slice with Python semantics, or a
 # range/sequence of indices.
-_MedStepSelection: TypeAlias = int | slice | Sequence[int] | EllipsisType | None
+_StepSelection: TypeAlias = int | slice | Sequence[int] | EllipsisType | None
 # Field selection for one mesh. An empty dict loads no field.
-_MedFieldSelection: TypeAlias = dict[str, _MedStepSelection]
+_FieldSelection: TypeAlias = dict[str, _StepSelection]
 # Whole-file selection. An empty dict loads no mesh; a `None` value for a mesh
 # loads all of its fields and steps.
-_MedFileSelection: TypeAlias = (
-    dict[str, _MedFieldSelection | None] | EllipsisType | None
-)
+_FileSelection: TypeAlias = dict[str, _FieldSelection | None] | EllipsisType | None
 
 @final
 class Selection:
@@ -228,6 +237,7 @@ class Field:
     def __le__(self, other: _FieldInput, /) -> Selection: ...
 
 M: Field
+T: Field
 X: Field
 Y: Field
 Z: Field
@@ -278,6 +288,8 @@ class FieldRef:
     @property
     def time(self) -> float | None: ...
     @property
+    def substep(self) -> int | None: ...
+    @property
     def shape(self) -> tuple[int, ...]: ...
     def dimension(self) -> int: ...
     def len(self) -> int: ...
@@ -317,8 +329,9 @@ class NodeFieldRef:
 
 @final
 class TimeSeriesMapping:
-    # Dict-like view of the mesh time-series fields, keyed by base name. Steps
-    # are stored as fields named "<base>_step_<n>_time_<t>".
+    # Dict-like view of the mesh time-series fields, keyed by base name. Samples
+    # are stored as fields named "<base>_step_<n>_time_<t>" (optionally suffixed
+    # with "_substep_<s>").
     def keys(self) -> list[str]: ...
     def values(self) -> list[TimeSeries]: ...
     def items(self) -> list[tuple[str, TimeSeries]]: ...
@@ -329,7 +342,9 @@ class TimeSeriesMapping:
 
 @final
 class TimeSeries:
-    # A single time-series field: an ordered set of steps sharing a base name.
+    # A single time-series field sharing one base name. Samples are ordered
+    # chronologically by (time, step, substep): `s[i]` is a dense positional
+    # index, while step/substep are sparse persistent identity labels.
     # Indexing a mapping with an unknown base creates a handle; the series only
     # "exists" once its first step is added.
     @property
@@ -337,22 +352,79 @@ class TimeSeries:
     def dim(self) -> int: ...
     def steps(self) -> list[int]: ...
     def times(self) -> list[float]: ...
-    def at(self, step: int) -> FieldRef: ...
+    def substeps(self) -> list[int | None]: ...
+    def at(self, step: int, substep: int | None = None) -> FieldRef: ...
+    def index(self, step: int, substep: int | None = None) -> int: ...
     def at_time(self, time: float) -> FieldRef: ...
     def nearest(self, time: float) -> FieldRef: ...
     def latest(self) -> FieldRef: ...
     def add(
-        self, value: _FieldValue, time: float, dim: int | None = None
+        self,
+        value: _FieldValue,
+        time: float,
+        dim: int | None = None,
+        step: int | None = None,
+        substep: int | None = None,
     ) -> FieldRef: ...
-    def set_time(self, step: int, time: float) -> None: ...
-    def remove(self, step: int) -> None: ...
+    def append(
+        self,
+        value: _FieldValue,
+        time: float,
+        dim: int | None = None,
+        step: int | None = None,
+        substep: int | None = None,
+    ) -> FieldRef: ...
+    def prepend(
+        self,
+        value: _FieldValue,
+        time: float,
+        dim: int | None = None,
+        step: int | None = None,
+        substep: int | None = None,
+    ) -> FieldRef: ...
+    def insert(
+        self,
+        time: float,
+        value: _FieldValue,
+        step: int | None = None,
+        dim: int | None = None,
+        substep: int | None = None,
+    ) -> FieldRef: ...
+    def slice(
+        self, name: str, start: float | None = None, end: float | None = None
+    ) -> TimeSeries: ...
+    def pop(self, index: int = -1) -> dict[str, _ArrayDynF]: ...
+    def pop_front(self) -> dict[str, _ArrayDynF]: ...
+    def pop_back(self) -> dict[str, _ArrayDynF]: ...
+    def set_time(self, step: int, time: float, substep: int | None = None) -> None: ...
+    def interpolate(
+        self,
+        time: float,
+        *,
+        method: Literal["linear", "nearest", "previous"] = "linear",
+        extrapolate: Literal["error", "clamp"] = "error",
+    ) -> Field: ...
+    def integral(
+        self, start: float | None = None, end: float | None = None
+    ) -> Field: ...
+    def mean(self, start: float | None = None, end: float | None = None) -> Field: ...
+    def init(
+        self,
+        times: Sequence[float],
+        value: _FieldValue,
+        *,
+        steps: Sequence[int] | None = None,
+        start_step: int = 0,
+        dim: int | None = None,
+    ) -> None: ...
+    def remove(self, step: int, substep: int | None = None) -> None: ...
     def rename(self, new_base: str) -> None: ...
     def items(self) -> list[tuple[int, float, FieldRef]]: ...
-    def __iter__(self) -> Iterator[tuple[float, FieldRef]]: ...
+    def __iter__(self) -> Iterator[FieldRef]: ...
     def __len__(self) -> int: ...
     def __contains__(self, step: int, /) -> bool: ...
-    def __getitem__(self, step: int, /) -> FieldRef: ...
-    def __delitem__(self, step: int, /) -> None: ...
+    def __getitem__(self, index: int, /) -> FieldRef: ...
+    def __delitem__(self, index: int, /) -> None: ...
 
 @final
 class OverlayOperation:
@@ -446,14 +518,13 @@ class Transform:
     def __matmul__(self, rhs: Transform, /) -> Transform: ...
 
 @final
-class MedStepInfo:
+class StepInfo:
     index: int
-    iteration: int
-    order: int
     time: float
+    substep: int | None
 
 @final
-class MedMeshInfo:
+class MeshInfo:
     name: str
     space_dimension: int
     num_nodes: int
@@ -463,35 +534,123 @@ class MedMeshInfo:
     groups: list[str]
 
 @final
-class MedFieldInfo:
+class FieldInfo:
     name: str
     mesh_name: str
+    support: str
     dimension: int | None
     components: int
-    steps: list[MedStepInfo]
+    is_series: bool
+    steps: list[StepInfo]
 
 @final
-class MedFileStructure:
+class FileStructure:
     @property
-    def meshes(self) -> dict[str, MedMeshInfo]: ...
+    def meshes(self) -> dict[str, MeshInfo]: ...
     @property
-    def fields(self) -> dict[str, MedFieldInfo]: ...
+    def fields(self) -> dict[str, FieldInfo]: ...
     def __len__(self) -> int: ...
 
 @final
-class MedFile:
-    def __new__(cls) -> MedFile: ...
+class TimelinePolicy:
     @staticmethod
-    def read(path: str, selection: _MedFileSelection = ...) -> MedFile: ...
+    def auto() -> TimelinePolicy: ...
+    @staticmethod
+    def require_common() -> TimelinePolicy: ...
+    @staticmethod
+    def from_field(name: str) -> TimelinePolicy: ...
+    @staticmethod
+    def explicit(
+        points: Sequence[tuple[int, float] | tuple[int, float, int | None]],
+    ) -> TimelinePolicy: ...
+
+@final
+class CgnsBoundaryCondition:
+    bc_type: str
+    location: str
+    family: str | None
+    def __new__(
+        cls, bc_type: str, location: str = "face", family: str | None = ...
+    ) -> CgnsBoundaryCondition: ...
+
+@final
+class CgnsSubRegion:
+    def __new__(cls) -> CgnsSubRegion: ...
+
+@final
+class CgnsFamily:
+    bc_type: str | None
+    def __new__(cls, bc_type: str | None = ...) -> CgnsFamily: ...
+
+@final
+class CgnsFieldTarget:
+    name: str | None
+    def __new__(cls, name: str | None = ...) -> CgnsFieldTarget: ...
+
+@final
+class VtkhdfCellMask:
+    name: str | None
+    def __new__(cls, name: str | None = ...) -> VtkhdfCellMask: ...
+
+@final
+class CgnsReadOptions:
+    def __new__(
+        cls,
+        bc_to_groups: bool = ...,
+        subregions_to_groups: bool = ...,
+        families_to_groups: bool = ...,
+    ) -> CgnsReadOptions: ...
+
+@final
+class CgnsWriteOptions:
+    write_manifest: bool
+    def __new__(
+        cls,
+        groups: dict[str, Any] | None = ...,
+        default_group: Any = ...,
+        timeline: TimelinePolicy | str | None = ...,
+        write_manifest: bool = ...,
+    ) -> CgnsWriteOptions: ...
+
+@final
+class VtkhdfReadOptions:
+    def __new__(
+        cls,
+        cell_mask_fields: Sequence[str] | None = ...,
+        cell_mask_prefix: str | None = ...,
+    ) -> VtkhdfReadOptions: ...
+
+@final
+class VtkhdfWriteOptions:
+    write_manifest: bool
+    def __new__(
+        cls,
+        groups: dict[str, Any] | None = ...,
+        default_group: Any = ...,
+        timeline: TimelinePolicy | str | None = ...,
+        missing_steps: str | float | None = ...,
+        write_manifest: bool = ...,
+    ) -> VtkhdfWriteOptions: ...
+
+@final
+class MeshFile:
+    def __new__(cls) -> MeshFile: ...
+    @staticmethod
+    def read(
+        path: str,
+        selection: _FileSelection = ...,
+        options: Any = ...,
+    ) -> MeshFile: ...
     @staticmethod
     def read_mesh(
         path: str,
         mesh: str,
-        selection: _MedFieldSelection | EllipsisType | None = ...,
+        selection: _FieldSelection | EllipsisType | None = ...,
+        options: Any = ...,
     ) -> UMesh: ...
     @staticmethod
-    def inspect(path: str) -> MedFileStructure: ...
-    def write(self, path: str, mode: str = ...) -> None: ...
+    def inspect(path: str, options: Any = ...) -> FileStructure: ...
+    def write(self, path: str, mode: str = ..., options: Any = ...) -> None: ...
     def keys(self) -> list[str]: ...
     def values(self) -> list[UMesh]: ...
     def items(self) -> list[tuple[str, UMesh]]: ...
