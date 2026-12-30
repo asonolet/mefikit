@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-a05c72ae.js";
+            window.path_to_searchindex_js = "../searchindex-e3a3db45.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-3dcbf833.js"></script>
@@ -235,36 +235,28 @@ Cell types present : NORM_HEXA8
 </ul>
 <p>The legacy vtk reader/writer only handles the old binary VTK 2.0 format; the HDF5-based <code>.vtkhdf</code> and <code>.cgns</code> formats are the recommended options for modern, HPC-friendly storage.</p>
 <h2 id="fields-and-groups"><a class="header" href="#fields-and-groups">Fields and groups</a></h2>
-<p>Cell-centered fields and element groups are stored alongside the geometry in every
-format. Coordinates are written once, and each field/group refers to cells through
-the same global cell ordering, so nothing is duplicated per element block:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Format</th><th>Fields</th><th>Groups</th></tr>
-</thead>
-<tbody>
-<tr><td>json</td><td>all (any number of components)</td><td>all</td></tr>
-<tr><td>yaml/yml</td><td>all (any number of components)</td><td>all</td></tr>
-<tr><td>med</td><td>all (any number of components)</td><td>all</td></tr>
-<tr><td>vtkhdf</td><td>scalar/vector, single topological dim</td><td>all (<code>GroupData</code>, 0-based)</td></tr>
-<tr><td>cgns</td><td>scalar only, one solution per dim</td><td>all (<code>ZoneSubRegion_t</code>, 1-based)</td></tr>
-<tr><td>vtk/vtu</td><td>none (legacy reader/writer, geometry only)</td><td>none</td></tr>
-</tbody>
-</table>
-</div>
-<p>Some restrictions apply to the HDF5 formats:</p>
+<p>Cell-centered fields, node fields and element groups are stored alongside the
+geometry in JSON, YAML, MED, VTKHDF and CGNS. Coordinates are written once, and
+each field/group refers to cells through the same global cell ordering, so
+nothing is duplicated per element block.</p>
+<p>CGNS and VTKHDF use standard layouts only:</p>
 <ul>
-<li><strong>VTKHDF</strong> fields are only exported when the mesh has a single topological
-dimension; on mixed-dimension meshes they are skipped.</li>
-<li><strong>CGNS</strong> cell-centered solutions must be scalar, so multi-component fields are
-skipped. Each topological dimension gets its own <code>FlowSolution</code> node with a
-<code>GridLocation</code> matching that dimension (<code>CellCenter</code>, <code>FaceCenter</code> or
-<code>EdgeCenter</code>) and, when needed, a <code>PointList</code>. Groups are written as
-<code>ZoneSubRegion_t</code> nodes; a group spanning several dimensions is split into one
-node per dimension so each node has a single valid <code>GridLocation</code>. Vertex
-fields/groups cannot be represented and are skipped.</li>
+<li><strong>CGNS</strong>: node fields are <code>FlowSolution_t</code> with <code>GridLocation = Vertex</code>;
+cell/face/edge fields use standard <code>FlowSolution_t</code> locations and
+<code>PointList</code>; time steps use <code>BaseIterativeData_t</code>/<code>ZoneIterativeData_t</code>;
+groups are converted explicitly to <code>ZoneBC_t</code>, <code>ZoneSubRegion_t</code>, families or
+domains through <code>CgnsWriteOptions</code>.</li>
+<li><strong>VTKHDF</strong>: node/cell fields are standard <code>PointData</code>/<code>CellData</code>; temporal
+data uses the standard <code>Steps</code> group and offset tables; composite meshes use
+standard <code>MultiBlockDataSet</code> with <code>Assembly</code>. Groups are explicitly converted
+to standard <code>CellData</code> 0/1 masks through <code>VtkhdfWriteOptions</code>; no custom
+group datasets are written and <code>PointData</code> is reserved for node fields.</li>
 </ul>
+<p>Mefikit writes a manifest recording these conversions when <code>write_manifest</code> is
+enabled (default). Reading a mefikit-written file restores groups, names and
+timeline conversions automatically. Third-party files are read as standard
+geometry/fields/steps; converting their BCs, subregions or mask arrays requires
+explicit <code>CgnsReadOptions</code> / <code>VtkhdfReadOptions</code>.</p>
 <pre><code class="language-python">import pathlib
 
 pathlib.Path("data").mkdir(exist_ok=True)
@@ -276,32 +268,32 @@ for ext in ("vtk", "yaml", "json", "vtkhdf", "cgns", "med"):
         volumes != volumes_from_disk
     )  # this is a new instance, with a different memory adress
 </code></pre>
-<h3 id="multi-mesh-med-containers"><a class="header" href="#multi-mesh-med-containers">Multi-mesh MED containers</a></h3>
-<p>A <code>.med</code> file can hold several named meshes with their own fields and time
-steps. Use <code>mf.MedFile</code> for those files; <code>UMesh.read</code>/<code>write</code> only handle
-single-mesh files.</p>
+<h3 id="multi-mesh-files"><a class="header" href="#multi-mesh-files">Multi-mesh files</a></h3>
+<p>A <code>.med</code>, <code>.cgns</code> or <code>.vtkhdf</code> file can hold several named meshes with their
+own fields and time steps. Use <code>mf.MeshFile</code> for those files; <code>UMesh.read</code>/<code>write</code>
+only handle single-mesh files.</p>
 <pre><code class="language-python">volumes.fields["pressure"] = np.linspace(0.0, 1.0, volumes.num_elements())
 volumes.time_series["T"].add(np.linspace(1.0, 2.0, volumes.num_elements()), time=0.0)
 volumes.time_series["T"].add(np.linspace(2.0, 3.0, volumes.num_elements()), time=1.0)
 surface = volumes.boundaries()
 
-container = mf.MedFile()
+container = mf.MeshFile()
 container["fluid"] = volumes
 container["solid"] = surface
 container.write("data/case.med")
 
-structure = mf.MedFile.inspect("data/case.med")
+structure = mf.MeshFile.inspect("data/case.med")
 print(structure.meshes["fluid"].num_cells)
-print([(step.index, step.iteration, step.time) for step in structure.fields["T"].steps])
+print([(step.index, step.time) for step in structure.fields["T"].steps])
 
 # Load only one step of T, and no field of the solid mesh.
-partial = mf.MedFile.read("data/case.med", {"fluid": {"T": -1}, "solid": {}})
+partial = mf.MeshFile.read("data/case.med", {"fluid": {"T": -1}, "solid": {}})
 partial.write("data/case.med", mode="update")  # other entries stay untouched
 
-one_mesh = mf.MedFile.read_mesh("data/case.med", "fluid", {"T": 0})
+one_mesh = mf.MeshFile.read_mesh("data/case.med", "fluid", {"T": 0})
 </code></pre>
 <pre><code>16
-[(0, 0, 0.0), (1, 1, 1.0)]
+[(0, 0.0), (1, 1.0)]
 </code></pre>
 
                     </main>

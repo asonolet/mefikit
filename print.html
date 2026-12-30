@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a05c72ae.js";
+            window.path_to_searchindex_js = "searchindex-e3a3db45.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-3dcbf833.js"></script>
@@ -747,7 +747,7 @@ output.</li>
 <tr><td>per-etype values</td><td><code>ref.values()</code></td><td><code>{etype: array}</code></td></tr>
 <tr><td>single array</td><td><code>ref.numpy()</code></td><td>one array when the mesh has one element type</td></tr>
 <tr><td>metadata</td><td><code>ref.shape</code>, <code>ref.dimension()</code>, <code>len(ref)</code></td><td>component shape, mesh dimension, element count</td></tr>
-<tr><td>provenance</td><td><code>ref.name</code>, <code>ref.base</code>, <code>ref.step</code>, <code>ref.time</code></td><td>for a plain field <code>base</code> is the field name; <code>step</code>/<code>time</code> are <code>None</code> unless the name is a time-series step</td></tr>
+<tr><td>provenance</td><td><code>ref.name</code>, <code>ref.base</code>, <code>ref.step</code>, <code>ref.time</code>, <code>ref.substep</code></td><td>for a plain field <code>base</code> is the field name; <code>step</code>/<code>time</code>/<code>substep</code> are <code>None</code> unless encoded in the name</td></tr>
 </tbody>
 </table>
 </div>
@@ -809,8 +809,18 @@ Adding a lower-dimensional block whose nodes are already supported keeps the
 fields; adding used nodes that have no values drops the support.</p>
 <h2 id="the-time-series-mapping"><a class="header" href="#the-time-series-mapping">The time-series mapping</a></h2>
 <p>Steps of a transient field are stored as ordinary fields named
-<code>"&lt;base&gt;_step_&lt;n&gt;_time_&lt;t&gt;"</code>. The <code>mesh.time_series</code> mapping groups them by
-base into <code>TimeSeries</code> handles.</p>
+<code>"&lt;base&gt;_step_&lt;n&gt;_time_&lt;t&gt;"</code> (optionally suffixed with <code>"_substep_&lt;s&gt;"</code> for a
+MED order label). The <code>mesh.time_series</code> mapping groups them by base into
+<code>TimeSeries</code> handles. <code>s.substeps()</code> returns the optional substep values, and
+<code>FieldRef.substep</code> exposes the substep of an individual step.</p>
+<p>Samples are ordered chronologically by <code>(time, step, substep)</code>. Three access axes
+stay distinct: <code>s[i]</code> is the dense <code>0..len(s)-1</code> index in that order,
+<code>step</code>/<code>substep</code> are sparse persistent identity labels stored in the field names
+(never renumbered), and <code>time</code> is the physical timestamp. Timestamps must be
+finite and non-decreasing; equal timestamps are allowed. The identity of a sample
+is <code>(step, substep)</code>. All steps of a series must share the same field shape;
+assigning or adding a step with a different shape is rejected (replace the whole
+series with <code>init</code> to change its shape).</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -819,25 +829,32 @@ base into <code>TimeSeries</code> handles.</p>
 <tbody>
 <tr><td>list bases</td><td><code>mesh.time_series.keys()</code> / <code>items()</code> / <code>len()</code> / <code>name in mesh.time_series</code></td><td>sorted</td></tr>
 <tr><td>get a series</td><td><code>s = mesh.time_series["T"]</code></td><td>factory: creates a handle even before the series exists</td></tr>
-<tr><td>add a step</td><td><code>mesh.time_series["T"].add(value, time=0.5, dim=None)</code></td><td>step = max + 1; returns a <code>FieldRef</code>; creates the series on first add</td></tr>
-<tr><td>series metadata</td><td><code>s.base</code>, <code>s.dim()</code>, <code>s.steps()</code>, <code>s.times()</code></td><td>times need not be sorted nor unique</td></tr>
-<tr><td>get a step</td><td><code>s.at(step)</code> / <code>s.at_time(t)</code></td><td><code>KeyError</code> if absent</td></tr>
-<tr><td>closest step</td><td><code>s.nearest(t)</code></td><td>ties go to the lower step</td></tr>
-<tr><td>last step</td><td><code>s.latest()</code></td><td>highest step number</td></tr>
-<tr><td>add to series</td><td><code>s.add(value, time=...)</code></td><td>appends at <code>max step + 1</code></td></tr>
-<tr><td>re-stamp</td><td><code>s.set_time(step, t)</code></td><td><code>ValueError</code> on name collision</td></tr>
-<tr><td>remove</td><td><code>s.remove(step)</code> / <code>del s[step]</code></td><td><code>KeyError</code> if absent</td></tr>
+<tr><td>append a step</td><td><code>s.add(value, time=0.5, dim=None, step=None, substep=None)</code> / <code>s.append(...)</code></td><td>non-decreasing time; auto label = max + 1; returns a <code>FieldRef</code></td></tr>
+<tr><td>prepend a step</td><td><code>s.prepend(value, time=..., dim=None, step=None, substep=None)</code></td><td>time must not exceed the first step; auto label = max + 1, or a free lower label when time equals the first step</td></tr>
+<tr><td>insert by time</td><td><code>s.insert(time, value, step=None, dim=None, substep=None)</code></td><td>chronological; explicit or auto <code>(step, substep)</code>; duplicate identity rejected</td></tr>
+<tr><td>slice to a new series</td><td><code>s.slice(name, start=None, end=None)</code></td><td>copies steps with <code>start &lt;= time &lt;= end</code>; preserves step/substep labels</td></tr>
+<tr><td>positional access</td><td><code>s[i]</code> / <code>s[-i]</code> / <code>for ref in s:</code></td><td>dense chronological index; returns <code>FieldRef</code>s</td></tr>
+<tr><td>label access</td><td><code>s.at(step, substep=None)</code> / <code>s.index(step, substep=None)</code></td><td>sparse persistent <code>(step, substep)</code> identity; <code>index</code> returns dense position; ambiguous step needs <code>substep</code></td></tr>
+<tr><td>series metadata</td><td><code>s.base</code>, <code>s.dim()</code>, <code>s.steps()</code>, <code>s.times()</code>, <code>s.substeps()</code></td><td>chronological columns; times are non-decreasing and may repeat</td></tr>
+<tr><td>get by time</td><td><code>s.at_time(t)</code> / <code>s.nearest(t)</code> / <code>s.latest()</code></td><td>exact / closest / chronologically last step</td></tr>
+<tr><td>re-stamp</td><td><code>s.set_time(step, time, substep=None)</code></td><td>must preserve neighbouring time order</td></tr>
+<tr><td>remove by label</td><td><code>s.remove(step, substep=None)</code></td><td><code>KeyError</code> if absent</td></tr>
+<tr><td>remove by position</td><td><code>del s[i]</code>, <code>s.pop(index=-1)</code>, <code>s.pop_front()</code>, <code>s.pop_back()</code></td><td>returns removed values as <code>{etype: array}</code> for <code>pop</code> methods</td></tr>
+<tr><td>evaluate at time</td><td><code>s.interpolate(t, method="linear", extrapolate="error")</code></td><td>lazy <code>Field</code>; methods <code>linear</code>, <code>nearest</code>, <code>previous</code>; extrapolation <code>error</code> or <code>clamp</code></td></tr>
+<tr><td>integrate over time</td><td><code>s.integral(start=None, end=None)</code></td><td>lazy <code>Field</code>; exact piecewise-linear integral, endpoints interpolated</td></tr>
+<tr><td>average over time</td><td><code>s.mean(start=None, end=None)</code></td><td>lazy <code>Field</code>; time average</td></tr>
+<tr><td>initialize/replace</td><td><code>s.init(times, value, *, steps=None, start_step=0, dim=None)</code></td><td>value/evaluated expression (<code>mf.T</code> allowed) at each timestamp; explicit <code>steps</code> allows sparse labels</td></tr>
 <tr><td>rename</td><td><code>s.rename("T2")</code></td><td>moves every step; the handle follows</td></tr>
-<tr><td>iterate</td><td><code>list(s)</code> → <code>(time, FieldRef)</code>, <code>s.items()</code> → <code>(step, time, FieldRef)</code></td><td>in step order</td></tr>
-<tr><td>index</td><td><code>s[0]</code> (step only)</td><td><code>TypeError</code> for float keys; use <code>at_time</code> / <code>nearest</code> for times</td></tr>
+<tr><td>iterate</td><td><code>list(s)</code> → <code>FieldRef</code>s, <code>s.items()</code> → <code>(step, time, FieldRef)</code> triples</td><td>chronological time order</td></tr>
+<tr><td>membership</td><td><code>step in s</code></td><td>checks persistent step labels</td></tr>
 </tbody>
 </table>
 </div>
 <p>Static, non-stepped fields are unaffected and live in <code>mesh.fields</code> alongside
 the encoded step names. Every <code>FieldRef</code> also exposes its provenance: <code>name</code> is
 the stored field name, <code>base</code> is the series base for a step (or the field name
-for a plain field), and <code>step</code>/<code>time</code> are the decoded step number and timestamp
-(or <code>None</code> for a plain field).</p>
+for a plain field), <code>step</code>/<code>time</code> are the decoded step number and timestamp,
+and <code>substep</code> is the optional MED order label (all <code>None</code> for a plain field).</p>
 <h2 id="the-groups-mapping"><a class="header" href="#the-groups-mapping">The groups mapping</a></h2>
 <p><code>mesh.groups</code> behaves like a dict keyed by group name. Each entry is a
 <code>GroupRef</code>.</p>
@@ -975,7 +992,9 @@ is left untouched):</p>
 <code>scaling</code>, <code>rotation</code>, <code>reflection</code> and <code>from_matrix</code> constructors; <code>transform</code>
 also accepts a plain 4x4 numpy array.</p>
 <p>Field expressions (notably <code>mf.M</code> for the on-the-fly measure) can be evaluated
-without a stored field:</p>
+without a stored field. The time symbol <code>mf.T</code> is only valid where a time
+context exists (time-series initialization and append/insert expressions); pure
+spatial evaluation rejects it explicitly:</p>
 <ul>
 <li><code>mesh.eval(expr, dim=None)</code> → <code>{etype: array}</code>, e.g. <code>mf.M</code> or <code>mf.Field("T") * 2</code></li>
 <li><code>mesh.eval_update(name, expr, dim=None)</code> stores the result in-place</li>
@@ -1007,21 +1026,21 @@ to PyVista’s quadratic polygon and to MEDCoupling’s <code>QPOLYG</code> cell
 has no quadratic polygon type and raises <code>ValueError</code> for it. See the
 <a href="#input--output-1">Input/Output</a> notebook and the <code>.med</code>
 round-trip in <a href="#mefikit-vs-medcoupling">mefikit vs. medcoupling</a>.</p>
-<h3 id="multi-mesh-med-files"><a class="header" href="#multi-mesh-med-files">Multi-mesh MED files</a></h3>
-<p><code>mf.MedFile</code> handles a complete <code>.med</code> file: named meshes, the fields of each
-mesh, time steps and element groups. A field belongs to one mesh and one
-topological dimension; field names are file-global, so the same name cannot be
-used on two meshes. <code>UMesh.read</code>/<code>write</code> remain the single-mesh convenience
-path and expect <code>.med</code> files with exactly one mesh.</p>
+<h3 id="multi-mesh-mesh-files"><a class="header" href="#multi-mesh-mesh-files">Multi-mesh mesh files</a></h3>
+<p><code>mf.MeshFile</code> handles a complete <code>.med</code>, <code>.cgns</code> or <code>.vtkhdf</code> file: named
+meshes, the fields of each mesh, node fields, time steps and element groups.
+A field belongs to one mesh and one support (cell dimension or nodes); field
+names are file-global. <code>UMesh.read</code>/<code>write</code> remain the single-mesh convenience
+path and expect files with exactly one mesh.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Operation</th><th>Call</th></tr>
 </thead>
 <tbody>
-<tr><td>read the whole file</td><td><code>container = mf.MedFile.read(path)</code></td></tr>
-<tr><td>read one mesh directly</td><td><code>mesh = mf.MedFile.read_mesh(path, "fluid")</code></td></tr>
-<tr><td>metadata only</td><td><code>structure = mf.MedFile.inspect(path)</code></td></tr>
+<tr><td>read the whole file</td><td><code>container = mf.MeshFile.read(path)</code></td></tr>
+<tr><td>read one mesh directly</td><td><code>mesh = mf.MeshFile.read_mesh(path, "fluid")</code></td></tr>
+<tr><td>metadata only</td><td><code>structure = mf.MeshFile.inspect(path)</code></td></tr>
 <tr><td>write a new file</td><td><code>container.write(path, mode="create")</code></td></tr>
 <tr><td>replace a file</td><td><code>container.write(path, mode="overwrite")</code></td></tr>
 <tr><td>partial update</td><td><code>container.write(path, mode="update")</code></td></tr>
@@ -1030,17 +1049,31 @@ path and expect <code>.med</code> files with exactly one mesh.</p>
 </tbody>
 </table>
 </div>
-<p><code>inspect</code> returns <code>MedFileStructure</code> without loading coordinates or field
-arrays. <code>structure.meshes</code> maps mesh names to <code>MedMeshInfo</code>
-(<code>space_dimension</code>, <code>num_nodes</code>, <code>num_cells</code>, <code>element_types</code>,
-<code>unsupported_element_types</code>, <code>groups</code>); <code>structure.fields</code> maps field names to
-<code>MedFieldInfo</code> (<code>mesh_name</code>, <code>dimension</code>, <code>components</code>, <code>steps</code>). Each
-<code>MedStepInfo</code> carries the MED <code>iteration</code>, <code>order</code> and physical <code>time</code>.
-Unsupported MED element types (for example pyramids) are listed in
+<p><code>inspect</code> returns <code>FileStructure</code> without loading coordinates or field arrays.
+<code>structure.meshes</code> maps mesh names to <code>MeshInfo</code> (<code>space_dimension</code>,
+<code>num_nodes</code>, <code>num_cells</code>, <code>element_types</code>, <code>unsupported_element_types</code>,
+<code>groups</code>); <code>element_types</code> uses canonical mefikit names (<code>HEX8</code>, <code>QUAD4</code>, …)
+for every format. <code>structure.fields</code> maps field names to <code>FieldInfo</code>
+(<code>mesh_name</code>, <code>support</code>, <code>dimension</code>, <code>components</code>, <code>is_series</code>, <code>steps</code>).
+Static fields have <code>is_series == false</code> and an empty <code>steps</code> list; time-series
+fields list their samples in the format’s canonical order, each <code>StepInfo</code>
+carrying the zero-based <code>index</code>, physical <code>time</code>, and optional <code>substep</code>:
+CGNS and VTKHDF list samples chronologically, while MED lists them in MED
+iteration/order (<code>NDT</code>/<code>NOR</code>) order. The MED writer maps the mefikit step label
+to <code>NDT</code> and an explicit substep to <code>NOR</code>; an absent substep of a time-series
+step is written as <code>NOR=-1</code>. On read, negative or missing <code>NOR</code> maps to
+<code>substep=None</code>, while non-negative <code>NOR</code> maps to <code>substep=Some(NOR)</code> (including
+<code>NOR=0</code>). Single-step series whose <code>(NDT, NOR)</code> label matches the conventional
+static labels <code>(0, 0)</code>, <code>(1, 0)</code> or <code>(1, 1)</code> carry a small <code>MEFIKIT_SERIES</code>
+marker attribute so they are not confused with external static fields. CGNS and VTKHDF standard metadata
+contain only the chronological timeline/time values; their optional mefikit
+manifest preserves original sparse <code>step</code>/<code>substep</code> labels for exact mefikit
+round-trip. Reading a standard CGNS or VTKHDF file without a manifest assigns
+each field dense chronological labels <code>0..len-1</code>. Unsupported format element types are listed as opaque labels in
 <code>unsupported_element_types</code>; <code>read</code> skips them with a warning instead of
 failing.</p>
 <p>The <code>selection</code> argument of <code>read</code> is a dict keyed by mesh name:</p>
-<pre><code class="language-python">container = mf.MedFile.read(
+<pre><code class="language-python">container = mf.MeshFile.read(
     "case.med",
     {
         "fluid": {  # load this mesh ...
@@ -1055,10 +1088,80 @@ failing.</p>
 step; an empty dict loads only the mesh geometry and groups. Step selectors
 accept <code>None</code>/<code>...</code> (all steps), an integer (negative counts from the end), a
 Python <code>slice</code>, or a range/sequence of step indices. <code>read_mesh</code> takes the
-inner field dict directly: <code>mf.MedFile.read_mesh(path, "fluid", {"T": 0})</code>.</p>
-<p>Update mode opens an existing file and replaces only the meshes present in the
-container; unloaded meshes and fields keep their on-disk data. Field names must
-be unique across the whole file.</p>
+inner field dict directly: <code>mf.MeshFile.read_mesh(path, "fluid", {"T": 0})</code>.
+Static fields accept <code>None</code>/<code>...</code> (load the field) or an empty sequence (skip
+it); selecting a step index or slice on a static field is an error.</p>
+<p>Update mode opens an existing file and replaces only the meshes/fields present
+in the container; unloaded meshes, fields and steps keep their on-disk data.</p>
+<h3 id="standard-cgns-and-vtkhdf-io"><a class="header" href="#standard-cgns-and-vtkhdf-io">Standard CGNS and VTKHDF I/O</a></h3>
+<p>CGNS and VTKHDF files contain standard nodes/datasets only. Element groups are
+converted explicitly at write time through format options:</p>
+<pre><code class="language-python">container = mf.MeshFile()
+container["fluid"] = mesh
+
+# CGNS: groups become standard ZoneBC_t / ZoneSubRegion_t nodes.
+container.write(
+    "case.cgns",
+    mode="overwrite",
+    options=mf.CgnsWriteOptions(
+        groups={
+            "wall": mf.CgnsBoundaryCondition("BCWall", location="face"),
+            "inlet": mf.CgnsBoundaryCondition("BCInflow", location="vertex"),
+            "source": mf.CgnsSubRegion(),
+        },
+        timeline=mf.TimelinePolicy.auto(),
+    ),
+)
+
+# VTKHDF: groups become standard CellData 0/1 masks.
+container.write(
+    "case.vtkhdf",
+    mode="overwrite",
+    options=mf.VtkhdfWriteOptions(
+        groups={"wall": mf.VtkhdfCellMask(), "source": mf.VtkhdfCellMask()},
+    ),
+)
+</code></pre>
+<p>A VTKHDF <code>CellData</code> mask has one 0/1 entry per cell, matching mefikit’s
+per-element group membership exactly, including top-dimensional and
+mixed-dimension groups. <code>PointData</code> is reserved for node fields.</p>
+<p>The resolved mesh timeline is the union of the time-series field steps by
+default, with a warning when fields have different step lists and a documented
+fallback for missing VTKHDF steps (<code>missing_steps="nan"</code>, <code>"previous"</code>, a
+constant, or <code>"drop"</code>); CGNS simply omits a field at timeline steps where it has
+no data. Use <code>mf.TimelinePolicy.require_common()</code>,
+<code>from_field("T")</code> or <code>explicit([(0, 0.0), ...])</code> to control it explicitly.
+Explicit entries accept <code>(step, time)</code> or <code>(step, time, substep)</code> so
+duplicate-time substeps can be addressed.</p>
+<p>CGNS writes <code>IterationValues</code> as contiguous timeline indices <code>0..N-1</code> and
+VTKHDF writes timestamps in standard <code>Steps/Values</code>; substeps are not encoded
+in standard CGNS or VTKHDF metadata. Mefikit-written files also carry a small
+standard-valid manifest (CGNS <code>Descriptor_t</code>, VTKHDF top-level <code>/Mefikit</code> group
+outside <code>/VTKHDF</code>) recording the conversions and original sparse step/substep
+provenance; reading them inverts the conversions and restores original labels
+automatically. For third-party files, reading only standard
+geometry/fields/steps by default; non-standard conversions must be requested
+explicitly:</p>
+<pre><code class="language-python">container = mf.MeshFile.read(
+    "third_party.cgns",
+    options=mf.CgnsReadOptions(bc_to_groups=True, subregions_to_groups=True),
+)
+container = mf.MeshFile.read(
+    "third_party.vtkhdf",
+    options=mf.VtkhdfReadOptions(cell_mask_fields=["group_wall"]),
+)
+</code></pre>
+<p>The CGNS flags are independent: <code>bc_to_groups</code> and <code>subregions_to_groups</code>
+convert nodes under their own names, while <code>families_to_groups</code> adds groups
+named by <code>FamilyName</code> (including family-associated BCs). Manifest-restored BC
+family annotations remain available through <code>families_to_groups</code>, and updating
+a manifestless file preserves both family groups and the own names of
+family-associated subregions.</p>
+<p>For VTKHDF, manifest-owned cell masks keep their recorded group names even when
+explicit read options also select them. When updating a file, manifest-recorded
+group conversions are preserved unless explicitly overridden or skipped;
+<code>default_group</code> applies only to groups not covered by the manifest or explicit
+<code>groups</code> map.</p>
 <h2 id="field-transfers"><a class="header" href="#field-transfers">Field transfers</a></h2>
 <p>Remapping a field from a <strong>source</strong> mesh onto a <strong>target</strong> mesh is done with
 the <code>mf.transfer</code> operators. All of them share the same prepare / apply split:
@@ -1338,36 +1441,28 @@ Cell types present : NORM_HEXA8
 </ul>
 <p>The legacy vtk reader/writer only handles the old binary VTK 2.0 format; the HDF5-based <code>.vtkhdf</code> and <code>.cgns</code> formats are the recommended options for modern, HPC-friendly storage.</p>
 <h2 id="fields-and-groups"><a class="header" href="#fields-and-groups">Fields and groups</a></h2>
-<p>Cell-centered fields and element groups are stored alongside the geometry in every
-format. Coordinates are written once, and each field/group refers to cells through
-the same global cell ordering, so nothing is duplicated per element block:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Format</th><th>Fields</th><th>Groups</th></tr>
-</thead>
-<tbody>
-<tr><td>json</td><td>all (any number of components)</td><td>all</td></tr>
-<tr><td>yaml/yml</td><td>all (any number of components)</td><td>all</td></tr>
-<tr><td>med</td><td>all (any number of components)</td><td>all</td></tr>
-<tr><td>vtkhdf</td><td>scalar/vector, single topological dim</td><td>all (<code>GroupData</code>, 0-based)</td></tr>
-<tr><td>cgns</td><td>scalar only, one solution per dim</td><td>all (<code>ZoneSubRegion_t</code>, 1-based)</td></tr>
-<tr><td>vtk/vtu</td><td>none (legacy reader/writer, geometry only)</td><td>none</td></tr>
-</tbody>
-</table>
-</div>
-<p>Some restrictions apply to the HDF5 formats:</p>
+<p>Cell-centered fields, node fields and element groups are stored alongside the
+geometry in JSON, YAML, MED, VTKHDF and CGNS. Coordinates are written once, and
+each field/group refers to cells through the same global cell ordering, so
+nothing is duplicated per element block.</p>
+<p>CGNS and VTKHDF use standard layouts only:</p>
 <ul>
-<li><strong>VTKHDF</strong> fields are only exported when the mesh has a single topological
-dimension; on mixed-dimension meshes they are skipped.</li>
-<li><strong>CGNS</strong> cell-centered solutions must be scalar, so multi-component fields are
-skipped. Each topological dimension gets its own <code>FlowSolution</code> node with a
-<code>GridLocation</code> matching that dimension (<code>CellCenter</code>, <code>FaceCenter</code> or
-<code>EdgeCenter</code>) and, when needed, a <code>PointList</code>. Groups are written as
-<code>ZoneSubRegion_t</code> nodes; a group spanning several dimensions is split into one
-node per dimension so each node has a single valid <code>GridLocation</code>. Vertex
-fields/groups cannot be represented and are skipped.</li>
+<li><strong>CGNS</strong>: node fields are <code>FlowSolution_t</code> with <code>GridLocation = Vertex</code>;
+cell/face/edge fields use standard <code>FlowSolution_t</code> locations and
+<code>PointList</code>; time steps use <code>BaseIterativeData_t</code>/<code>ZoneIterativeData_t</code>;
+groups are converted explicitly to <code>ZoneBC_t</code>, <code>ZoneSubRegion_t</code>, families or
+domains through <code>CgnsWriteOptions</code>.</li>
+<li><strong>VTKHDF</strong>: node/cell fields are standard <code>PointData</code>/<code>CellData</code>; temporal
+data uses the standard <code>Steps</code> group and offset tables; composite meshes use
+standard <code>MultiBlockDataSet</code> with <code>Assembly</code>. Groups are explicitly converted
+to standard <code>CellData</code> 0/1 masks through <code>VtkhdfWriteOptions</code>; no custom
+group datasets are written and <code>PointData</code> is reserved for node fields.</li>
 </ul>
+<p>Mefikit writes a manifest recording these conversions when <code>write_manifest</code> is
+enabled (default). Reading a mefikit-written file restores groups, names and
+timeline conversions automatically. Third-party files are read as standard
+geometry/fields/steps; converting their BCs, subregions or mask arrays requires
+explicit <code>CgnsReadOptions</code> / <code>VtkhdfReadOptions</code>.</p>
 <pre><code class="language-python">import pathlib
 
 pathlib.Path("data").mkdir(exist_ok=True)
@@ -1379,32 +1474,32 @@ for ext in ("vtk", "yaml", "json", "vtkhdf", "cgns", "med"):
         volumes != volumes_from_disk
     )  # this is a new instance, with a different memory adress
 </code></pre>
-<h3 id="multi-mesh-med-containers"><a class="header" href="#multi-mesh-med-containers">Multi-mesh MED containers</a></h3>
-<p>A <code>.med</code> file can hold several named meshes with their own fields and time
-steps. Use <code>mf.MedFile</code> for those files; <code>UMesh.read</code>/<code>write</code> only handle
-single-mesh files.</p>
+<h3 id="multi-mesh-files"><a class="header" href="#multi-mesh-files">Multi-mesh files</a></h3>
+<p>A <code>.med</code>, <code>.cgns</code> or <code>.vtkhdf</code> file can hold several named meshes with their
+own fields and time steps. Use <code>mf.MeshFile</code> for those files; <code>UMesh.read</code>/<code>write</code>
+only handle single-mesh files.</p>
 <pre><code class="language-python">volumes.fields["pressure"] = np.linspace(0.0, 1.0, volumes.num_elements())
 volumes.time_series["T"].add(np.linspace(1.0, 2.0, volumes.num_elements()), time=0.0)
 volumes.time_series["T"].add(np.linspace(2.0, 3.0, volumes.num_elements()), time=1.0)
 surface = volumes.boundaries()
 
-container = mf.MedFile()
+container = mf.MeshFile()
 container["fluid"] = volumes
 container["solid"] = surface
 container.write("data/case.med")
 
-structure = mf.MedFile.inspect("data/case.med")
+structure = mf.MeshFile.inspect("data/case.med")
 print(structure.meshes["fluid"].num_cells)
-print([(step.index, step.iteration, step.time) for step in structure.fields["T"].steps])
+print([(step.index, step.time) for step in structure.fields["T"].steps])
 
 # Load only one step of T, and no field of the solid mesh.
-partial = mf.MedFile.read("data/case.med", {"fluid": {"T": -1}, "solid": {}})
+partial = mf.MeshFile.read("data/case.med", {"fluid": {"T": -1}, "solid": {}})
 partial.write("data/case.med", mode="update")  # other entries stay untouched
 
-one_mesh = mf.MedFile.read_mesh("data/case.med", "fluid", {"T": 0})
+one_mesh = mf.MeshFile.read_mesh("data/case.med", "fluid", {"T": 0})
 </code></pre>
 <pre><code>16
-[(0, 0, 0.0), (1, 1, 1.0)]
+[(0, 0.0), (1, 1.0)]
 </code></pre>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="mesh-extrusions"><a class="header" href="#mesh-extrusions">Mesh extrusions</a></h1>
@@ -2473,9 +2568,11 @@ another, reusing the same expressions.</p>
 import mefikit as mf
 </code></pre>
 <h2 id="creating-a-time-series"><a class="header" href="#creating-a-time-series">Creating a time series</a></h2>
-<p>A time series is a set of fields sharing a common <strong>base name</strong>, each step stored as a field
-named <code>"&lt;base&gt;_step_&lt;n&gt;_time_&lt;t&gt;"</code>. Steps are numbered automatically (<code>0, 1, 2, ...</code>), and the
-time stamps are yours to choose: they need not be sorted nor unique.</p>
+<p>A time series is a set of fields sharing a common <strong>base name</strong>, each sample stored as a
+field named <code>"&lt;base&gt;_step_&lt;n&gt;_time_&lt;t&gt;"</code> (optionally suffixed with <code>"_substep_&lt;s&gt;"</code>).
+Step labels are sparse persistent identifiers: they are allocated automatically
+(<code>max + 1</code>) or passed explicitly, and are never renumbered. Timestamps must be
+non-decreasing; equal timestamps are allowed.</p>
 <pre><code class="language-python">mesh = mf.build_cmesh(np.linspace(0.0, 1.0, 3), np.linspace(0.0, 1.0, 3))
 </code></pre>
 <pre><code class="language-python">mesh.time_series["T"].add(20.0, time=0.0)
@@ -2497,7 +2594,10 @@ mesh.time_series["T"].add(60.0, time=1.0)
 </code></pre>
 <h2 id="step-access"><a class="header" href="#step-access">Step access</a></h2>
 <p><code>mesh.time_series</code> maps base names to <code>TimeSeries</code> handles. A handle knows its base, the
-dimension it lives on, and its ordered steps.</p>
+dimension it lives on, and its ordered steps. There are three distinct access axes:
+positions <code>s[i]</code> are dense chronological indices, <code>s.at(step, substep=None)</code> looks up a
+sparse persistent <code>(step, substep)</code> identity, and <code>s.at_time(t)</code> / <code>s.nearest(t)</code> use
+physical time.</p>
 <pre><code class="language-python">s = mesh.time_series["T"]
 </code></pre>
 <pre><code class="language-python">s.base, s.dim()
@@ -2512,7 +2612,7 @@ dimension it lives on, and its ordered steps.</p>
 </code></pre>
 <pre><code>[0.0, 0.5, 1.0]
 </code></pre>
-<pre><code class="language-python">s.at(0).numpy()  # exact step
+<pre><code class="language-python">s.at(0).numpy()  # persistent step label
 </code></pre>
 <pre><code>array([20., 20., 20., 20.])
 </code></pre>
@@ -2528,19 +2628,21 @@ dimension it lives on, and its ordered steps.</p>
 </code></pre>
 <pre><code>array([60., 60., 60., 60.])
 </code></pre>
-<pre><code class="language-python">s[1]  # int -&gt; step
+<pre><code class="language-python">s[1]  # positional index -&gt; second chronological sample
+s.at(1)  # persistent step label lookup
+s.index(1)  # current dense position of label 1
 s.nearest(0.9)  # float lookups go through nearest()/at_time()
 </code></pre>
 <pre><code>FieldRef("T_step_2_time_1")
 </code></pre>
 <p><code>TimeSeries</code> also supports the usual collection protocol.</p>
-<pre><code class="language-python">list(s)  # (time, FieldRef) pairs, in step order
+<pre><code class="language-python">list(s)  # FieldRefs in chronological order
 </code></pre>
-<pre><code>[(0.0, FieldRef("T_step_0_time_0")),
- (0.5, FieldRef("T_step_1_time_0.5")),
- (1.0, FieldRef("T_step_2_time_1"))]
+<pre><code>[FieldRef("T_step_0_time_0"),
+ FieldRef("T_step_1_time_0.5"),
+ FieldRef("T_step_2_time_1")]
 </code></pre>
-<pre><code class="language-python">s.items()  # (step, time, FieldRef) triples
+<pre><code class="language-python">s.items()  # (step, time, FieldRef) triples, chronological
 </code></pre>
 <pre><code>[(0, 0.0, FieldRef("T_step_0_time_0")),
  (1, 0.5, FieldRef("T_step_1_time_0.5")),
@@ -2555,8 +2657,9 @@ s.nearest(0.9)  # float lookups go through nearest()/at_time()
 <pre><code>TimeSeries('T', dim=2) {0:0, 1:0.5, 2:1}
 </code></pre>
 <h2 id="growing-a-series"><a class="header" href="#growing-a-series">Growing a series</a></h2>
-<p><code>add</code> appends the next step (<code>max step + 1</code>) with the given time. Values accept the same inputs
-as <code>fields</code>: scalars, arrays, per-block dicts, field expressions,</p>
+<p><code>add</code> appends a new sample at a non-decreasing time. By default it allocates the next
+persistent label (<code>max step + 1</code>); <code>step=</code> and <code>substep=</code> accept explicit labels. Values
+accept the same inputs as <code>fields</code>: scalars, arrays, per-block dicts, field expressions.</p>
 <pre><code class="language-python">mesh.time_series["T"].add(np.array([1.0, 2.0, 3.0, 4.0]), time=1.5)
 </code></pre>
 <pre><code>FieldRef("T_step_3_time_1.5")
@@ -2569,8 +2672,64 @@ as <code>fields</code>: scalars, arrays, per-block dicts, field expressions,</p>
 </code></pre>
 <pre><code>array([1., 2., 3., 4.])
 </code></pre>
+<h2 id="ordered-operations"><a class="header" href="#ordered-operations">Ordered operations</a></h2>
+<p><code>append</code>, <code>prepend</code>, <code>insert</code> and <code>slice</code> keep time ordered non-decreasingly
+(constant times are allowed). Step labels are stable sparse identifiers: they are
+not renumbered when steps are inserted or removed; <code>s[i]</code> is always the dense
+chronological position, <code>s.at(step)</code> is the label lookup (and <code>s.index(step)</code> the
+reverse), and <code>insert</code> places the new step chronologically at the given time with an
+optional explicit <code>step</code>/<code>substep</code>.</p>
+<pre><code class="language-python">ordered = mesh.time_series["S"]
+ordered.append(1.0, time=0.0)
+ordered.append(2.0, time=1.0)
+ordered.prepend(3.0, time=-1.0)
+ordered.insert(0.5, 4.0)
+ordered.times(), ordered.steps()
+</code></pre>
+<pre><code>([-1.0, 0.0, 0.5, 1.0], [2, 0, 3, 1])
+</code></pre>
+<pre><code class="language-python">early = ordered.slice("S_early", start=0.0, end=0.5)
+early.times(), early.steps()
+</code></pre>
+<pre><code>([0.0, 0.5], [0, 3])
+</code></pre>
+<pre><code class="language-python">removed = ordered.pop_back()
+ordered.remove(3)
+removed["QUAD4"], ordered.times(), ordered.steps()
+</code></pre>
+<pre><code>(array([2., 2., 2., 2.]), [-1.0, 0.0], [2, 0])
+</code></pre>
+<pre><code class="language-python">ordered[0].step, ordered.at(0).time, ordered.index(0)
+</code></pre>
+<pre><code>(2, 0.0, 1)
+</code></pre>
+<h2 id="time-interpolation-integration-and-initialization"><a class="header" href="#time-interpolation-integration-and-initialization">Time interpolation, integration and initialization</a></h2>
+<p><code>interpolate(t)</code> returns a lazy <code>Field</code> (linear, nearest or previous, with explicit
+extrapolation). <code>integral(start, end)</code> and <code>mean(start, end)</code> integrate the
+piecewise-linear series over time; arbitrary endpoint times are interpolated.
+<code>init(times, value)</code> replaces a series at explicit timestamps, and expressions
+can use the time symbol <code>mf.T</code> wherever a time context exists (<code>init</code> and
+time-series append/insert operations).</p>
+<pre><code class="language-python">thermal = mesh.time_series["thermal"]
+thermal.init([0.0, 1.0, 2.0], mf.T * 10.0 + 20.0 + mf.X, start_step=5)
+thermal.times(), thermal.steps(), thermal.substeps()
+</code></pre>
+<pre><code>([0.0, 1.0, 2.0], [5, 6, 7], [None, None, None])
+</code></pre>
+<pre><code class="language-python">mesh.fields["thermal_mid"] = thermal.interpolate(0.5)
+mesh.fields["thermal_mid"].numpy()
+</code></pre>
+<pre><code>array([25.25, 25.75, 25.25, 25.75])
+</code></pre>
+<pre><code class="language-python">mesh.fields["thermal_avg"] = thermal.mean(0.0, 2.0)
+mesh.fields["thermal_int"] = thermal.integral(0.0, 2.0)
+mesh.fields["thermal_avg"].numpy(), mesh.fields["thermal_int"].numpy()
+</code></pre>
+<pre><code>(array([30.25, 30.75, 30.25, 30.75]), array([60.5, 61.5, 60.5, 61.5]))
+</code></pre>
 <h2 id="mutating-steps"><a class="header" href="#mutating-steps">Mutating steps</a></h2>
-<p>Timestamps can be rewritten in place, and steps removed again.</p>
+<p>Timestamps can be rewritten in place subject to chronological order, and steps
+can be removed by label (<code>remove</code>), positional index (<code>del s[i]</code>), or popped.</p>
 <pre><code class="language-python">s.set_time(0, -0.1)  # re-stamp step 0
 </code></pre>
 <pre><code class="language-python">s.times()
@@ -2582,8 +2741,8 @@ print(s.steps(), s.times())
 </code></pre>
 <pre><code>[0, 2, 3] [-0.1, 1.0, 1.5]
 </code></pre>
-<p><code>TimeSeries</code> is also subscript-settable / deletable through dunder methods.</p>
-<pre><code class="language-python">del s[3]
+<p><code>del s[i]</code> removes by positional index; use <code>s.remove(step)</code> for label-based removal.</p>
+<pre><code class="language-python">del s[2]  # positional index -&gt; removes last step
 print(s.steps(), s.times())
 </code></pre>
 <pre><code>[0, 2] [-0.1, 1.0]
@@ -2597,11 +2756,22 @@ print(s.base)
 </code></pre>
 <pre><code class="language-python">mesh.time_series
 </code></pre>
-<pre><code>TimeSeriesMapping(["Temperature"])
+<pre><code>TimeSeriesMapping(["S", "S_early", "Temperature", "thermal"])
 </code></pre>
 <pre><code class="language-python">sorted(mesh.fields.keys())
 </code></pre>
-<pre><code>['Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1']
+<pre><code>['S_early_step_0_time_0',
+ 'S_early_step_3_time_0.5',
+ 'S_step_0_time_0',
+ 'S_step_2_time_-1',
+ 'Temperature_step_0_time_-0.1',
+ 'Temperature_step_2_time_1',
+ 'thermal_avg',
+ 'thermal_int',
+ 'thermal_mid',
+ 'thermal_step_5_time_0',
+ 'thermal_step_6_time_1',
+ 'thermal_step_7_time_2']
 </code></pre>
 <h2 id="coexisting-with-plain-fields"><a class="header" href="#coexisting-with-plain-fields">Coexisting with plain fields</a></h2>
 <p>Static, non-stepped fields live alongside the series and are untouched by any of the
@@ -2609,12 +2779,14 @@ time-series helpers.</p>
 <pre><code class="language-python">mesh.fields["steady"] = 3.0
 print(sorted(mesh.fields.keys()))
 </code></pre>
-<pre><code>['Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1', 'steady']
+<pre><code>['S_early_step_0_time_0', 'S_early_step_3_time_0.5', 'S_step_0_time_0', 'S_step_2_time_-1', 'Temperature_step_0_time_-0.1', 'Temperature_step_2_time_1', 'steady', 'thermal_avg', 'thermal_int', 'thermal_mid', 'thermal_step_5_time_0', 'thermal_step_6_time_1', 'thermal_step_7_time_2']
 </code></pre>
 <h2 id="limitations"><a class="header" href="#limitations">Limitations</a></h2>
-<p>Time series are a light naming scheme over ordinary fields: they do <strong>not</strong> model MED’s
-multi-step fields. MED import/export currently only handle the first step of a series; a
-conversion with time-stepping is not provided (yet).</p>
+<p>Time series are a light naming scheme over ordinary fields: each sample is a separate
+field rather than a dedicated temporal mesh object, and mefikit is not a solver or
+time-stepping engine. Standard I/O maps the series to each format’s temporal layout;
+MED iteration (<code>NDT</code>) maps to <code>step</code> and varying sub-iteration (<code>NOR</code>) to the optional
+<code>substep</code>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="selection-tool"><a class="header" href="#selection-tool">Selection tool</a></h1>
 <p><em>Figures use PyVista; verbose plotting boilerplate is omitted.</em></p>
